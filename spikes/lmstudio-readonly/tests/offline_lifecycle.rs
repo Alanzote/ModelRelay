@@ -5,10 +5,11 @@ use std::time::{Duration, Instant};
 const ARCHITECT: &[u8] = include_bytes!("../../../reference/lmstudio/qwen4-q6-512k.load.json");
 const DEVELOPER: &[u8] = include_bytes!("../../../reference/lmstudio/qwen4-q6-64k.load.json");
 fn config() -> Value {
-    profile::convert(DEVELOPER).unwrap()
+    validated().native().clone()
 }
 fn validated() -> profile::ValidatedProfile {
-    profile::ValidatedProfile::from_profile(DEVELOPER).unwrap()
+    profile::ValidatedProfile::with_supplement(DEVELOPER, profile::LoadSupplement::EightCpuThreads)
+        .unwrap()
 }
 fn identity() -> Identity {
     Identity {
@@ -110,7 +111,7 @@ fn complete_profiles_match_independent_stored_sdk_oracle() {
         assert!(
             !profile::native_map(&native)
                 .unwrap()
-                .contains_key("llm.load.cpuThreadPoolSize")
+                .contains_key("llm.load.llama.cpuThreadPoolSize")
         );
         let public: Value = serde_json::from_slice(input).unwrap();
         assert_eq!(
@@ -477,4 +478,53 @@ fn success_identity_and_device_drift_error_after_success_and_oversize_block() {
         .unwrap();
     assert_eq!(e.tick(now + Duration::from_secs(10)), Err(Failure::Timeout));
     assert_eq!(e.status(), Status::Blocked);
+}
+
+#[test]
+fn explicit_eight_thread_supplement_preserves_full_profile_and_requires_exact_map() {
+    const KEY: &str = "llm.load.llama.cpuThreadPoolSize";
+    for input in [ARCHITECT, DEVELOPER] {
+        let base = profile::convert(input).unwrap();
+        let qualified = profile::ValidatedProfile::with_supplement(
+            input,
+            profile::LoadSupplement::EightCpuThreads,
+        )
+        .unwrap();
+        let expected = qualified.native();
+        let mut map = profile::native_map(expected).unwrap();
+        assert_eq!(map.len(), 40);
+        assert_eq!(map.remove(KEY), Some(json!(8)));
+        assert_eq!(map, profile::native_map(&base).unwrap());
+        assert!(profile::compare(expected, expected).unwrap().exact());
+        assert_eq!(profile::compare(expected, &base).unwrap().missing, [KEY]);
+        for value in [json!(4), json!("8"), json!(8.5), json!(null), json!(true)] {
+            let mut actual = expected.clone();
+            actual["fields"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|f| f["key"] == KEY)
+                .unwrap()["value"] = value;
+            assert!(!profile::compare(expected, &actual).unwrap().exact());
+        }
+        let mut actual = expected.clone();
+        actual["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"key":"unknown.hardware","value":8}));
+        assert!(!profile::compare(expected, &actual).unwrap().exact());
+        let mut duplicate = expected.clone();
+        duplicate["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"key":KEY,"value":8}));
+        assert!(profile::compare(expected, &duplicate).is_err());
+        let mut missing = expected.clone();
+        missing["fields"].as_array_mut().unwrap().remove(0);
+        assert!(!profile::compare(expected, &missing).unwrap().exact());
+    }
+    assert!(
+        profile::ValidatedProfile::with_supplement(b"{}", profile::LoadSupplement::EightCpuThreads)
+            .is_err()
+    );
 }

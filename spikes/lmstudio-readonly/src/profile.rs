@@ -242,7 +242,27 @@ pub fn convert(bytes: &[u8]) -> Result<Value, Invalid> {
 pub struct ValidatedProfile {
     native: Value,
 }
+/// Explicit adapter-local requirement from the eight-thread qualification manifest.
+/// This is not a backend default or a public SDK load-profile field.
+#[derive(Clone, Copy, Debug)]
+pub enum LoadSupplement {
+    EightCpuThreads,
+}
 impl ValidatedProfile {
+    /// Validate every public profile field first, then bind the explicitly selected supplement
+    /// into both the load draft and the complete exact verification identity.
+    pub fn with_supplement(bytes: &[u8], supplement: LoadSupplement) -> Result<Self, Invalid> {
+        let mut profile = Self::from_profile(bytes)?;
+        match supplement {
+            LoadSupplement::EightCpuThreads => {
+                profile.native["fields"]
+                    .as_array_mut()
+                    .ok_or(Invalid)?
+                    .push(json!({"key":"llm.load.llama.cpuThreadPoolSize","value":8}));
+            }
+        }
+        Ok(profile)
+    }
     pub fn from_profile(bytes: &[u8]) -> Result<Self, Invalid> {
         Ok(Self {
             native: convert(bytes)?,

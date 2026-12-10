@@ -4,9 +4,10 @@ use crate::offline_lifecycle::{Activity, Experiment, Identity, Observation, Stat
 use std::{net::TcpListener, thread, time::Duration};
 
 fn profile() -> crate::profile::ValidatedProfile {
-    crate::profile::ValidatedProfile::from_profile(include_bytes!(
-        "../../../reference/lmstudio/qwen4-q6-64k.load.json"
-    ))
+    crate::profile::ValidatedProfile::with_supplement(
+        include_bytes!("../../../reference/lmstudio/qwen4-q6-64k.load.json"),
+        crate::profile::LoadSupplement::EightCpuThreads,
+    )
     .unwrap()
 }
 fn info() -> Value {
@@ -178,7 +179,7 @@ fn start(ws: &mut WebSocket<TcpStream>) {
         load["creationParameter"]["loadConfigStack"]["layers"][0]["config"],
         *profile().native()
     );
-    assert_eq!(profile().native()["fields"].as_array().unwrap().len(), 39);
+    assert_eq!(profile().native()["fields"].as_array().unwrap().len(), 40);
 }
 fn completed(ws: &mut WebSocket<TcpStream>) {
     for message in [
