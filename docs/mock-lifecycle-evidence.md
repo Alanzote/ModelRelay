@@ -1,10 +1,10 @@
-# Mock lifecycle transport evidence — 2026-12-10
+# Mock lifecycle transport evidence - 2026-12-10
 
 **PASS for authenticated loopback mocks only; lifecycle feasibility remains PARTIAL.** No installed backend request, model mutation, inference, process/service operation, application configuration change, dependency acquisition or original-project edit occurred. Live lifecycle, R02/R03, integration and production acceptance remain **NOT RUN**.
 
 `spikes/lmstudio-readonly/src/mock_lifecycle.rs` is compiled only by `#[cfg(test)]` inside the existing transport module. Its only connection address is obtained from a listener it owns on `127.0.0.1:0`; callers cannot supply an endpoint. It reuses the private authenticated `Client` and its existing absolute deadline stream rather than exposing lifecycle transport. The argument-free production binary and fixed read-only probe remain structurally read-only. No production mutation endpoint, CLI or runtime was added.
 
-The small common change is an endpoint-agnostic single-threaded `Sequence` shared by the pure read and lifecycle reducers. Clones share one checked monotonic counter; there is no reset method. Only the test-only experiment constructor can share the authenticated client's sequence. The observed test sequence is list RPC 0, load channel 1, list/config RPCs 2–5, unload RPC 6, empty-list RPC 7. The harness owns one synchronous action for the entire cycle, denies observation during Loading/Unloading/Blocked, and never schedules a second operation or reconnects/replays. This establishes one outstanding operation for this harness; a production FIFO queue is not implemented or claimed.
+The small common change is an endpoint-agnostic single-threaded `Sequence` shared by the pure read and lifecycle reducers. Clones share one checked monotonic counter; there is no reset method. Only the test-only experiment constructor can share the authenticated client's sequence. The observed test sequence is list RPC 0, load channel 1, list/config RPCs 2-5, unload RPC 6, empty-list RPC 7. The harness owns one synchronous action for the entire cycle, denies observation during Loading/Unloading/Blocked, and never schedules a second operation or reconnects/replays. This establishes one outstanding operation for this harness; a production FIFO queue is not implemented or claimed.
 
 ## Directly measured mock evidence
 
@@ -20,7 +20,7 @@ Existing pure reducer tests separately cover stale/mismatched generation, reside
 
 ## Source boundary and limits
 
-Read-only installed SDK 2.1.0 inspection confirmed load/cancel/unload declarations at lines 14146–14184, load callback/abort/unload behavior at 8373–8470 and shared channel allocation at 13935–13972. The existing provenance script confirmed the previously recorded SDK hash and golden/profile inputs. No SDK module was executed or implementation copied. The conservative resolved/success/clean-close requirement and omitted-result void acknowledgment remain source-inferred subset policy, not live protocol qualification.
+Read-only installed SDK 2.1.0 inspection confirmed load/cancel/unload declarations at lines 14146-14184, load callback/abort/unload behavior at 8373-8470 and shared channel allocation at 13935-13972. The existing provenance script confirmed the previously recorded SDK hash and golden/profile inputs. No SDK module was executed or implementation copied. The conservative resolved/success/clean-close requirement and omitted-result void acknowledgment remain source-inferred subset policy, not live protocol qualification.
 
 Generation, exclusive use and idle remain explicit synthetic test authority. The harness obtains resident/config observations over the mock socket, but **does not discover real idle, exclusivity or backend generation**. Identifier-only unload still has a TOCTOU limitation. Prior R01's 40th native field remains unqualified and blocks ownership; the mock deliberately supplies exactly the expected 39 fields. No claim of full SDK model-metadata validation, cancellation completion, hardware-effective settings or safe live unload is made.
 
