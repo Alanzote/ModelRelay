@@ -2,6 +2,7 @@
 use crate::{
     Error, UniqueValue,
     profile::{self, LoadSupplement, ValidatedProfile},
+    r02_observer as observer,
     review_manifest::Manifest as Review,
     transport::{Client, ENDPOINT},
 };
@@ -22,7 +23,7 @@ const REFERENCES: [(&str, &[u8]); 2] = [
         include_bytes!("../../../reference/lmstudio/qwen4-q6-64k.load.json"),
     ),
 ];
-pub const TOTAL_SECONDS: u64 = 360;
+pub const TOTAL_SECONDS: u64 = 400;
 pub const LOAD_SECONDS: u64 = 120;
 pub const READ_SECONDS: u64 = 10;
 pub const UNLOAD_SECONDS: u64 = 30;
@@ -42,16 +43,17 @@ fn parse(bytes: &[u8]) -> Result<Value, Error> {
         .map_err(|_| Error::Malformed)
 }
 /// Fixed operation schema: full sources and all native values are bound verbatim.
-pub fn plan(run: &str, model: &str, expires: u64) -> Result<Value, Error> {
+pub fn plan(run: &str, model: &str, expires: u64, observation: &Value) -> Result<Value, Error> {
+    observer::validate(observation)?;
     let review = Review::generate(run, model).map_err(|_| Error::InvalidResult)?;
     Ok(
-        json!({"schema":"modelrelay-r02-executor-v1","run_uuid":run,"model_key":model,"expires_unix":expires,
-        "endpoint":ENDPOINT,"profiles":review.json()["profiles"],
-        "limits":{"total_seconds":TOTAL_SECONDS,"load_seconds":LOAD_SECONDS,"read_seconds":READ_SECONDS,"unload_seconds":UNLOAD_SECONDS,"max_message_bytes":crate::MAX_MESSAGE_BYTES,"retries":0},
-        "operations":["require operator-cleared empty backend","Architect load; clean close; exact sole-resident full40 inspection; capture prediction config; idle+queued0; immediate reinspection; identifier unload; verify empty","Developer same sequence"],
+        json!({"schema":"modelrelay-r02-executor-v2","run_uuid":run,"model_key":model,"expires_unix":expires,
+        "endpoint":ENDPOINT,"profiles":review.json()["profiles"],"observer":observation,
+        "limits":{"total_seconds":TOTAL_SECONDS,"load_seconds":LOAD_SECONDS,"read_seconds":READ_SECONDS,"unload_seconds":UNLOAD_SECONDS,"observer_seconds":observer::SECONDS,"max_message_bytes":crate::MAX_MESSAGE_BYTES,"retries":0},
+        "operations":["require operator-cleared empty backend","Architect load; clean close; exact sole-resident full40 inspection; capture prediction config; bounded official SDK exact-instance full-config observation; Rust stable config bracket; idle+queued0; immediate reinspection; identifier unload; verify empty","Developer same sequence"],
         "risk_acceptance":"experimental identifier-only unload TOCTOU accepted under explicit operator exclusive-use assumption; neither native lease nor generation proof",
-        "scope":"R02 Rust load/inspect/unload only; no inference, proxy, adoption, cancel, restore, reconnect or service control",
-        "result":"PARTIAL pending independent same-instance official SDK observation; no R02 PASS"}),
+        "scope":"R02 Rust load/inspect/official SDK observe/unload only; no inference, proxy, adoption, cancel, restore, reconnect or service control",
+        "result":"R02 lifecycle/config parity only under operator assumptions; effective hardware and cancellation NOT RUN"}),
     )
 }
 /// Receipt is an operator consent assertion, never a security capability or ownership receipt.
@@ -66,6 +68,7 @@ pub fn authorize(manifest: &[u8], receipt: &[u8], token: &str, now: u64) -> Resu
         m["run_uuid"].as_str().ok_or(Error::InvalidResult)?,
         m["model_key"].as_str().ok_or(Error::InvalidResult)?,
         expires,
+        &m["observer"],
     )?;
     if m != expected {
         return Err(Error::InvalidResult);
@@ -100,6 +103,8 @@ struct Run<'a> {
     total: Instant,
     journal: &'a mut Journal,
     expires: u64,
+    observation: &'a Value,
+    observe: &'a mut dyn FnMut(&Value) -> Result<Value, Error>,
 }
 struct Journal {
     file: Option<std::fs::File>,
@@ -254,6 +259,20 @@ impl Run<'_> {
             READ_SECONDS,
         )?;
         profile::fingerprint(&prediction).map_err(|_| Error::InvalidResult)?;
+        let sdk = (self.observe)(&identity)?;
+        observer::compare(&sdk, self.observation, &identity, &load, &prediction)?;
+        self.exact(&identity, &profile)?;
+        let after_prediction = self.rpc(
+            "getBasePredictionConfig",
+            Some(specifier(&identity)),
+            READ_SECONDS,
+        )?;
+        if profile::fingerprint(&after_prediction).map_err(|_| Error::InvalidResult)?
+            != profile::fingerprint(&prediction).map_err(|_| Error::InvalidResult)?
+        {
+            return Err(Error::InvalidResult);
+        }
+        self.journal.record(json!({"event":"sdk_parity_verified","identity":identity,"observation":sdk,"basePredictionKV":prediction,"scope":"same-reference full native load/base prediction parity; SDK omits resident engine metadata; effectiveness unmeasured"}))?;
         let mut state_parameter = specifier(&identity);
         state_parameter["throwIfNotFound"] = json!(true);
         let freshness = Instant::now();
@@ -283,7 +302,7 @@ impl Run<'_> {
         self.journal
             .record(json!({"event":"unloaded_verified_empty","identity":identity}))?;
         Ok(
-            json!({"role":p["role"],"info":identity,"loadKV":load,"basePredictionKV":prediction,"processing_state":state,"rust_exact40":true,"unloaded_and_empty":true,"sdk_parity":"NOT RUN"}),
+            json!({"role":p["role"],"info":identity,"loadKV":load,"basePredictionKV":prediction,"processing_state":state,"rust_exact40":true,"unloaded_and_empty":true,"sdk_parity":"PASS"}),
         )
     }
 }
@@ -315,6 +334,7 @@ fn same(a: &Value, b: &Value) -> bool {
 pub fn execute(manifest: &[u8], receipt: &[u8], token: &str, root: &Path) -> Result<Value, Error> {
     let m = authorize(manifest, receipt, token, epoch()?)?;
     disk(root)?;
+    observer::disk(root, &m["observer"])?;
     let parent = root.join("local/r02-executor");
     std::fs::create_dir_all(&parent).map_err(|_| Error::State)?;
     let directory = parent.join(m["run_uuid"].as_str().ok_or(Error::State)?);
@@ -328,20 +348,41 @@ pub fn execute(manifest: &[u8], receipt: &[u8], token: &str, root: &Path) -> Res
         file: Some(file),
         bytes: 0,
     };
-    journal.record(json!({"event":"approved_run_start","manifest":m,"consent":"operator assertion only; SDK hash not measured by executor"}))?;
+    journal.record(json!({"event":"approved_run_start","manifest":m,"consent":"operator assertion only; bounded child independently rechecks installed hashes before import"}))?;
+    let overall = Instant::now() + Duration::from_secs(TOTAL_SECONDS);
+    let preflight_total = overall.min(Instant::now() + Duration::from_secs(observer::SECONDS));
+    observer::preflight(
+        root,
+        &m["observer"],
+        &directory.join("sdk-preflight.json"),
+        preflight_total,
+    )?;
+    journal.record(json!({"event":"sdk_preflight_verified","scope":"installed path/hash/version only; no SDK import or backend contact"}))?;
+    let mut sequence = 0;
+    let observer_total = overall;
+    let mut observe = |_: &Value| {
+        sequence += 1;
+        observer::observe(
+            root,
+            &m["observer"],
+            &directory.join(format!("sdk-{sequence}.json")),
+            observer_total,
+        )
+    };
     let result = execute_at(
         &m,
         root,
         "127.0.0.1:1234".parse().expect("constant"),
         ENDPOINT,
-        Duration::from_secs(TOTAL_SECONDS),
+        overall.saturating_duration_since(Instant::now()),
         &mut journal,
+        &mut observe,
     );
     match result {
         Ok(value) => {
             journal.record(json!({"event":"completed","result":value}))?;
             Ok(
-                json!({"result":"PARTIAL","profiles_completed":2,"sdk_parity":"NOT RUN","backend_left_running":true,"evidence":"ignored local/r02-executor/<run UUID>/journal.jsonl"}),
+                json!({"result":"R02 lifecycle/config parity PASS under operator assumptions","profiles_completed":2,"sdk_parity":"PASS","backend_left_running":true,"evidence":"ignored local/r02-executor/<run UUID>/journal.jsonl"}),
             )
         }
         Err(error) => {
@@ -357,6 +398,7 @@ fn execute_at(
     url: &str,
     timeout: Duration,
     journal: &mut Journal,
+    observe: &mut dyn FnMut(&Value) -> Result<Value, Error>,
 ) -> Result<Value, Error> {
     let total = Instant::now() + timeout;
     let mut client = Client::connect(address, url, Duration::from_secs(READ_SECONDS).min(timeout))?;
@@ -364,6 +406,8 @@ fn execute_at(
         client: &mut client,
         total,
         journal,
+        observation: &m["observer"],
+        observe,
         expires: m["expires_unix"].as_u64().ok_or(Error::InvalidResult)?,
     };
     let mut results = Vec::new();
@@ -375,7 +419,7 @@ fn execute_at(
         )?);
     }
     Ok(
-        json!({"run_uuid":m["run_uuid"],"result":"PARTIAL","sdk_parity":"NOT RUN; independent exact-instance observer required for R02 PASS","profiles":results,"backend_left_running":true,"authority":"operator exclusive-use assumption only; no native lease or generation proof"}),
+        json!({"run_uuid":m["run_uuid"],"result":"R02 lifecycle/config parity PASS under operator assumptions","sdk_parity":"PASS","profiles":results,"backend_left_running":true,"authority":"operator exclusive-use assumption only; no native lease or generation proof"}),
     )
 }
 
@@ -392,8 +436,17 @@ mod tests {
     };
     use tungstenite::Message;
     const UUID: &str = "12345678-1234-4234-8234-123456789abc";
+    fn observation() -> Value {
+        observer::configuration(
+            std::env::current_exe().unwrap().to_str().unwrap(),
+            std::env::current_exe().unwrap().to_str().unwrap(),
+            &"a".repeat(64),
+            "d44c6732b8d7abe4061cf42887dd95c537e2b85ad8000b83d25e7ed706a37b66",
+        )
+        .unwrap()
+    }
     fn manifest() -> Value {
-        plan(UUID, "synthetic/model", 2000).unwrap()
+        plan(UUID, "synthetic/model", 2000, &observation()).unwrap()
     }
     fn consent(m: &Value) -> Value {
         json!({"schema":"modelrelay-r02-operator-consent-v1","reviewed_manifest":m,"approval_token":"reviewed-operator-token","operator_cleared_empty":true,"operator_exclusive_use_assumption":true,"accept_identifier_unload_toctou":true,"sdk_source_rechecked":"2.1.0 d44c6732b8d7abe4061cf42887dd95c537e2b85ad8000b83d25e7ed706a37b66"})
@@ -472,6 +525,9 @@ mod tests {
         };
         assert!(bounded.record(json!({"event":"test"})).is_err());
     }
+    fn prediction_fixture() -> Value {
+        json!({"fields":(0..9).map(|n|json!({"key":format!("prediction.{n}"),"value":n})).collect::<Vec<_>>()})
+    }
     fn mock(fault: u8) -> (Result<Value, Error>, usize, usize) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -479,7 +535,13 @@ mod tests {
         let loads = Arc::new(AtomicUsize::new(0));
         let u = unloads.clone();
         let l = loads.clone();
-        let m = plan(UUID, "synthetic/model", epoch().unwrap() + 2000).unwrap();
+        let m = plan(
+            UUID,
+            "synthetic/model",
+            epoch().unwrap() + 2000,
+            &observation(),
+        )
+        .unwrap();
         let server_m = m.clone();
         let server = thread::spawn(move || {
             let (tcp, _) = listener.accept().unwrap();
@@ -587,7 +649,13 @@ mod tests {
                             native.clone()
                         }
                     }
-                    "getBasePredictionConfig" => native.clone(),
+                    "getBasePredictionConfig" => {
+                        let mut p = prediction_fixture();
+                        if fault == 12 && inspections > 1 {
+                            p["fields"][0]["value"] = json!("drift");
+                        }
+                        p
+                    }
                     "getInstanceProcessingState" => {
                         assert_eq!(request["parameter"]["throwIfNotFound"], true);
                         assert_eq!(
@@ -623,6 +691,23 @@ mod tests {
             }
         });
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut observe = |identity: &Value| {
+            if fault == 10 {
+                return Err(Error::Expired);
+            }
+            if fault == 11 {
+                return Err(Error::Malformed);
+            }
+            let p = m["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["temporary_identifier"] == identity["identifier"])
+                .unwrap();
+            Ok(
+                json!({"schema":"modelrelay-r02-sdk-observation-v1","sdkVersion":"2.1.0","sdkSHA256":m["observer"]["sdk_sha256"],"nodeSHA256":m["observer"]["node_sha256"],"info":identity,"afterInfo":if fault == 9 {json!({"instanceReference":"wrong"})} else {identity.clone()},"loadKV":if fault == 13 {json!({"fields":[]})} else {p["native_40_fields"].clone()},"basePredictionKV":prediction_fixture()}),
+            )
+        };
         let result = execute_at(
             &m,
             &root,
@@ -633,6 +718,7 @@ mod tests {
                 file: None,
                 bytes: 0,
             },
+            &mut observe,
         );
         server.join().unwrap();
         (
@@ -642,16 +728,16 @@ mod tests {
         )
     }
     #[test]
-    fn authenticated_both_profile_cycle_exact40_and_partial_sdk_status() {
+    fn authenticated_both_profile_cycle_exact40_and_sdk_parity() {
         let (r, u, l) = mock(0);
         let r = r.unwrap();
         assert_eq!((u, l), (2, 2));
-        assert_eq!(r["result"], "PARTIAL");
+        assert_eq!(r["sdk_parity"], "PASS");
         assert_eq!(r["profiles"].as_array().unwrap().len(), 2);
     }
     #[test]
     fn uncertainty_never_replays_or_cleans_up() {
-        for f in 1..=8 {
+        for f in 1..=13 {
             let (r, u, l) = mock(f);
             assert!(r.is_err(), "fault {f}");
             assert_eq!(u, 0, "fault {f}");

@@ -271,4 +271,5 @@ pub mod profile;
 pub mod transport;
 
 pub mod r02_executor;
+pub mod r02_observer;
 pub mod review_manifest;
