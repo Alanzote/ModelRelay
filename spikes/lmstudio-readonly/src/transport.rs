@@ -377,3 +377,7 @@ mod tests {
         assert_eq!(stream.flush().unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 }
+
+#[cfg(test)]
+#[path = "mock_lifecycle.rs"]
+mod mock_lifecycle;

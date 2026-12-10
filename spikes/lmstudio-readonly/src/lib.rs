@@ -6,6 +6,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+// One namespace sequence covers both RPC calls and channels. No endpoint knowledge here.
+// Single-threaded reducer/session state only; clones share the counter and cannot reset it.
+#[derive(Clone, Default)]
+struct Sequence(std::rc::Rc<std::cell::Cell<u32>>);
+impl Sequence {
+    fn take(&self) -> Option<u32> {
+        let id = self.0.get();
+        self.0.set(id.checked_add(1)?);
+        Some(id)
+    }
+}
+
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 pub const SESSION_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -94,7 +106,7 @@ enum State {
 pub struct Session {
     state: State,
     deadline: Instant,
-    next_id: u32,
+    ids: Sequence,
     residents: BTreeSet<String>,
 }
 impl Session {
@@ -102,7 +114,7 @@ impl Session {
         Self {
             state: State::Auth,
             deadline: now + SESSION_TIMEOUT,
-            next_id: 0,
+            ids: Sequence::default(),
             residents: BTreeSet::new(),
         }
     }
@@ -147,8 +159,7 @@ impl Session {
             {
                 return Err(Error::State);
             }
-            let id = self.next_id;
-            self.next_id = id.checked_add(1).ok_or(Error::State)?;
+            let id = self.ids.take().ok_or(Error::State)?;
             let endpoint = match read {
                 Read::Residents => "listLoaded",
                 Read::Load => "getLoadConfig",
@@ -251,7 +262,7 @@ impl Session {
         Ok(Some(result))
     }
 }
-/// Pure offline experiments only; deliberately unreachable from the read-only transport.
+/// Pure offline experiments only; unreachable from the production read-only transport.
 pub mod offline_lifecycle;
 pub mod profile;
 pub mod transport;

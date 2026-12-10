@@ -1,4 +1,4 @@
-//! OFFLINE ONLY. Pure command drafts and mock-message reduction; no socket/caller is provided.
+//! OFFLINE ONLY. Pure command drafts and mock-message reduction; no production socket caller.
 //! Freshness, backend generation, exclusive use and proven idle are trusted external assertions,
 //! not discovered by this reducer. Native identifier-only unload still has a TOCTOU limitation.
 use crate::profile::fingerprint;
@@ -115,7 +115,7 @@ pub enum Status {
 pub struct Experiment {
     generation: String,
     allowed_identifiers: Vec<String>,
-    next_id: u32,
+    ids: crate::Sequence,
     deadline: Option<Instant>,
     state: State,
 }
@@ -129,10 +129,16 @@ impl Experiment {
         Self {
             generation,
             allowed_identifiers,
-            next_id: 0,
+            ids: crate::Sequence::default(),
             deadline: None,
             state,
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn with_sequence(ids: crate::Sequence) -> Self {
+        let mut experiment = Self::new("mock-generation".into(), vec!["mock-owned".into()]);
+        experiment.ids = ids;
+        experiment
     }
     pub fn status(&self) -> Status {
         match self.state {
@@ -177,9 +183,7 @@ impl Experiment {
         Ok(())
     }
     fn id(&mut self) -> Result<u32, Failure> {
-        let id = self.next_id;
-        self.next_id = id.checked_add(1).ok_or(Failure::State)?;
-        Ok(id)
+        self.ids.take().ok_or(Failure::State)
     }
     /// Draft only. Requires sole empty backend and explicitly allowlisted temporary identifier.
     pub fn draft_load(
