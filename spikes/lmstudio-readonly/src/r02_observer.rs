@@ -144,6 +144,23 @@ pub fn preflight(root: &Path, config: &Value, output: &Path, total: Instant) -> 
     }
     Ok(())
 }
+fn output_directory(root: &Path, output: &Path) -> Result<(), Error> {
+    let parent = output
+        .parent()
+        .ok_or(Error::State)?
+        .canonicalize()
+        .map_err(|_| Error::State)?;
+    for allowed in ["local/r02-executor", "local/r03-executor"] {
+        if let Ok(local) = root.join(allowed).canonicalize()
+            && parent
+                .strip_prefix(&local)
+                .is_ok_and(|relative| relative.components().count() == 1)
+        {
+            return Ok(());
+        }
+    }
+    Err(Error::State)
+}
 fn launch(
     root: &Path,
     config: &Value,
@@ -152,18 +169,7 @@ fn launch(
     mode: &str,
 ) -> Result<Value, Error> {
     disk(root, config)?;
-    let local = root
-        .join("local/r02-executor")
-        .canonicalize()
-        .map_err(|_| Error::State)?;
-    let parent = output
-        .parent()
-        .ok_or(Error::State)?
-        .canonicalize()
-        .map_err(|_| Error::State)?;
-    if !parent.starts_with(local) {
-        return Err(Error::State);
-    }
+    output_directory(root, output)?;
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -259,6 +265,29 @@ mod tests {
             l,
             p,
         )
+    }
+    #[test]
+    fn observer_output_accepts_only_bounded_r02_or_r03_run_directory() {
+        let root =
+            std::env::temp_dir().join(format!("modelrelay-observer-{}", rand::random::<u64>()));
+        for path in [
+            "local/r02-executor/run",
+            "local/r03-executor/run",
+            "local/unrelated/run",
+            "local/r03-executor/run/nested",
+        ] {
+            std::fs::create_dir_all(root.join(path)).unwrap();
+        }
+        assert!(output_directory(&root, &root.join("local/r02-executor/run/sdk.json")).is_ok());
+        assert!(output_directory(&root, &root.join("local/r03-executor/run/sdk.json")).is_ok());
+        for path in [
+            "local/unrelated/run/sdk.json",
+            "local/r03-executor/sdk.json",
+            "local/r03-executor/run/nested/sdk.json",
+        ] {
+            assert!(output_directory(&root, &root.join(path)).is_err());
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn full_maps_identity_and_claims_are_exact() {

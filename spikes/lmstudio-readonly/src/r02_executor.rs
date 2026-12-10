@@ -34,7 +34,7 @@ pub fn epoch() -> Result<u64, Error> {
         .map(|d| d.as_secs())
         .map_err(|_| Error::State)
 }
-fn parse(bytes: &[u8]) -> Result<Value, Error> {
+pub(crate) fn parse(bytes: &[u8]) -> Result<Value, Error> {
     if bytes.len() > crate::MAX_MESSAGE_BYTES {
         return Err(Error::TooLarge);
     }
@@ -98,7 +98,7 @@ fn idle(v: &Value) -> bool {
         && v["status"] == "idle"
         && v["queued"].as_u64() == Some(0)
 }
-struct Run<'a> {
+pub(crate) struct Run<'a> {
     client: &'a mut Client,
     total: Instant,
     journal: &'a mut Journal,
@@ -197,7 +197,13 @@ impl Run<'_> {
         }
         Ok(config)
     }
-    fn cycle(&mut self, model: &str, p: &Value, root: &Path) -> Result<Value, Error> {
+    fn cycle_with(
+        &mut self,
+        model: &str,
+        p: &Value,
+        root: &Path,
+        work: &mut OwnedWork<'_>,
+    ) -> Result<Value, Error> {
         disk(root)?;
         self.empty()?;
         let bytes = p["source_utf8"]
@@ -273,6 +279,7 @@ impl Run<'_> {
             return Err(Error::InvalidResult);
         }
         self.journal.record(json!({"event":"sdk_parity_verified","identity":identity,"observation":sdk,"basePredictionKV":prediction,"scope":"same-reference full native load/base prediction parity; SDK omits resident engine metadata; effectiveness unmeasured"}))?;
+        work(self, &identity, &profile)?;
         let mut state_parameter = specifier(&identity);
         state_parameter["throwIfNotFound"] = json!(true);
         let freshness = Instant::now();
@@ -304,6 +311,106 @@ impl Run<'_> {
         Ok(
             json!({"role":p["role"],"info":identity,"loadKV":load,"basePredictionKV":prediction,"processing_state":state,"rust_exact40":true,"unloaded_and_empty":true,"sdk_parity":"PASS"}),
         )
+    }
+}
+pub(crate) type OwnedWork<'a> =
+    dyn FnMut(&mut Run<'_>, &Value, &ValidatedProfile) -> Result<(), Error> + 'a;
+impl Run<'_> {
+    pub(crate) fn inspect_owned_idle(
+        &mut self,
+        identity: &Value,
+        profile: &ValidatedProfile,
+    ) -> Result<(), Error> {
+        let freshness = Instant::now();
+        let mut parameter = specifier(identity);
+        parameter["throwIfNotFound"] = json!(true);
+        let state = self.rpc("getInstanceProcessingState", Some(parameter), READ_SECONDS)?;
+        if !idle(&state) {
+            return Err(Error::State);
+        }
+        self.exact(identity, profile)?;
+        if freshness.elapsed() > Duration::from_secs(1) || epoch()? >= self.expires {
+            return Err(Error::Expired);
+        }
+        Ok(())
+    }
+    pub(crate) fn remaining(&self) -> Duration {
+        self.total.saturating_duration_since(Instant::now())
+    }
+    pub(crate) fn safe_event(&mut self, event: Value) -> Result<(), Error> {
+        self.journal.record(event)
+    }
+}
+/// Uses the same lifecycle/parser and current native session as R02. Callback errors
+/// prevent cleanup; no automatic retry, reconnect, reset or persisted ownership.
+pub(crate) fn developer_scope(
+    m: &Value,
+    root: &Path,
+    work: &mut OwnedWork<'_>,
+) -> Result<Value, Error> {
+    disk(root)?;
+    observer::disk(root, &m["observer"])?;
+    let parent = root.join("local/r03-executor");
+    std::fs::create_dir_all(&parent).map_err(|_| Error::State)?;
+    let directory = parent.join(m["run_uuid"].as_str().ok_or(Error::State)?);
+    std::fs::create_dir(&directory).map_err(|_| Error::State)?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(directory.join("journal.jsonl"))
+        .map_err(|_| Error::State)?;
+    let mut journal = Journal {
+        file: Some(file),
+        bytes: 0,
+    };
+    journal.record(json!({"event":"approved_run_start","schema":m["schema"],"run_uuid":m["run_uuid"],"model_key":m["model_key"],"profile":m["profile"],"observer":m["observer"],"limits":m["limits"]}))?;
+    let total = Instant::now() + Duration::from_secs(600);
+    observer::preflight(
+        root,
+        &m["observer"],
+        &directory.join("sdk-preflight.json"),
+        total.min(Instant::now() + Duration::from_secs(observer::SECONDS)),
+    )?;
+    let mut observe = |_: &Value| {
+        observer::observe(
+            root,
+            &m["observer"],
+            &directory.join("sdk-developer.json"),
+            total,
+        )
+    };
+    let result = (|| {
+        let mut client = Client::connect(
+            "127.0.0.1:1234".parse().expect("constant"),
+            ENDPOINT,
+            Duration::from_secs(READ_SECONDS),
+        )?;
+        let mut run = Run {
+            client: &mut client,
+            total,
+            journal: &mut journal,
+            expires: m["expires_unix"].as_u64().ok_or(Error::State)?,
+            observation: &m["observer"],
+            observe: &mut observe,
+        };
+        run.cycle_with(
+            m["model_key"].as_str().ok_or(Error::State)?,
+            &m["profile"],
+            root,
+            work,
+        )
+    })();
+    match result {
+        Ok(_) => {
+            journal.record(json!({"event":"completed","backend_left_running":true}))?;
+            Ok(
+                json!({"result":"bounded R03 completed; inspect safe scenario verdicts","backend_left_running":true}),
+            )
+        }
+        Err(e) => {
+            let _ = journal.record(json!({"event":"blocked_uncertain","backend_left_running":true,"recovery":"manual inspection only; no replay or automatic unload; journal is not ownership"}));
+            Err(e)
+        }
     }
 }
 fn specifier(v: &Value) -> Value {
@@ -400,6 +507,28 @@ fn execute_at(
     journal: &mut Journal,
     observe: &mut dyn FnMut(&Value) -> Result<Value, Error>,
 ) -> Result<Value, Error> {
+    execute_at_with(
+        m,
+        root,
+        address,
+        url,
+        timeout,
+        journal,
+        observe,
+        &mut |_, _, _| Ok(()),
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn execute_at_with(
+    m: &Value,
+    root: &Path,
+    address: SocketAddr,
+    url: &str,
+    timeout: Duration,
+    journal: &mut Journal,
+    observe: &mut dyn FnMut(&Value) -> Result<Value, Error>,
+    work: &mut OwnedWork<'_>,
+) -> Result<Value, Error> {
     let total = Instant::now() + timeout;
     let mut client = Client::connect(address, url, Duration::from_secs(READ_SECONDS).min(timeout))?;
     let mut run = Run {
@@ -412,10 +541,11 @@ fn execute_at(
     };
     let mut results = Vec::new();
     for p in m["profiles"].as_array().ok_or(Error::InvalidResult)? {
-        results.push(run.cycle(
+        results.push(run.cycle_with(
             m["model_key"].as_str().ok_or(Error::InvalidResult)?,
             p,
             root,
+            work,
         )?);
     }
     Ok(
@@ -529,19 +659,29 @@ mod tests {
         json!({"fields":(0..9).map(|n|json!({"key":format!("prediction.{n}"),"value":n})).collect::<Vec<_>>()})
     }
     fn mock(fault: u8) -> (Result<Value, Error>, usize, usize) {
+        mock_work(fault, &mut |_, _, _| Ok(()), false)
+    }
+    fn mock_work(
+        fault: u8,
+        work: &mut OwnedWork<'_>,
+        developer_only: bool,
+    ) -> (Result<Value, Error>, usize, usize) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let unloads = Arc::new(AtomicUsize::new(0));
         let loads = Arc::new(AtomicUsize::new(0));
         let u = unloads.clone();
         let l = loads.clone();
-        let m = plan(
+        let mut m = plan(
             UUID,
             "synthetic/model",
             epoch().unwrap() + 2000,
             &observation(),
         )
         .unwrap();
+        if developer_only {
+            m["profiles"] = json!([m["profiles"][1].clone()]);
+        }
         let server_m = m.clone();
         let server = thread::spawn(move || {
             let (tcp, _) = listener.accept().unwrap();
@@ -708,7 +848,7 @@ mod tests {
                 json!({"schema":"modelrelay-r02-sdk-observation-v1","sdkVersion":"2.1.0","sdkSHA256":m["observer"]["sdk_sha256"],"nodeSHA256":m["observer"]["node_sha256"],"info":identity,"afterInfo":if fault == 9 {json!({"instanceReference":"wrong"})} else {identity.clone()},"loadKV":if fault == 13 {json!({"fields":[]})} else {p["native_40_fields"].clone()},"basePredictionKV":prediction_fixture()}),
             )
         };
-        let result = execute_at(
+        let result = execute_at_with(
             &m,
             &root,
             addr,
@@ -719,6 +859,7 @@ mod tests {
                 bytes: 0,
             },
             &mut observe,
+            work,
         );
         server.join().unwrap();
         (
@@ -726,6 +867,72 @@ mod tests {
             unloads.load(Ordering::SeqCst),
             loads.load(Ordering::SeqCst),
         )
+    }
+    #[test]
+    fn owned_developer_actual_http_sequence_and_fixture_followup() {
+        let mut count = 0;
+        let mut work = |run: &mut Run<'_>, identity: &Value, profile: &ValidatedProfile| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let (listener,backend,server) = rt.block_on(async {
+                use bytes::Bytes;
+                use http_body_util::{BodyExt,Full};
+                use hyper::{Response,service::service_fn};
+                use hyper_util::rt::TokioIo;
+                let backend = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = backend.local_addr().unwrap();
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let expected = identity["identifier"].clone();
+                let server = tokio::spawn(async move {
+                    for index in 0..5 {
+                        let (socket,_) = backend.accept().await.unwrap();
+                        let expected = expected.clone();
+                        let service=service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+                            let expected=expected.clone();
+                            async move {
+                                let body=request.into_body().collect().await.unwrap().to_bytes();
+                                let value:Value=serde_json::from_slice(&body).unwrap();
+                                assert_eq!(value["model"],expected);
+                                assert_eq!(value["max_tokens"],if index==3 {512}else{256});
+                                let response = if index==2 {
+                                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"fixture\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":8,\"completion_tokens\":8}}\n\ndata: [DONE]\n\n".to_string()
+                                } else if index==3 {
+                                    json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"fixture-call-id","type":"function","function":{"name":"fixture_echo","arguments":"{\"value\":\"fixture\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"total_tokens":8,"completion_tokens":8}}).to_string()
+                                } else {
+                                    if index==4 {assert_eq!(value["messages"][2]["tool_call_id"],"fixture-call-id");assert_eq!(value["messages"][2]["content"],"fixture");}
+                                    json!({"choices":[{"message":{"role":"assistant","content":"fixture"},"finish_reason":"stop"}],"usage":{"total_tokens":8,"completion_tokens":8}}).to_string()
+                                };
+                                Ok::<_,std::convert::Infallible>(Response::new(Full::new(Bytes::from(response))))
+                            }
+                        });
+                        hyper::server::conn::http1::Builder::new().keep_alive(false).serve_connection(TokioIo::new(socket),service).await.unwrap();
+                    }
+                });
+                (listener,address,server)
+            });
+            let result = crate::r03_harness::infer(run, identity, profile, listener, backend, &rt);
+            if result.is_ok() {
+                rt.block_on(server).unwrap();
+            } else {
+                server.abort();
+            }
+            let summary = result?;
+            assert_eq!(summary["requests_sent"], 5);
+            assert_eq!(summary["scenarios_passed"], 5);
+            count += 1;
+            Ok(())
+        };
+        let (result, unloads, loads) = mock_work(0, &mut work, true);
+        result.unwrap();
+        assert_eq!((unloads, loads, count), (1, 1, 1));
+    }
+    #[test]
+    fn owned_work_error_never_unloads_or_continues() {
+        let (result, unloads, loads) = mock_work(0, &mut |_, _, _| Err(Error::State), true);
+        assert!(result.is_err());
+        assert_eq!((unloads, loads), (0, 1));
     }
     #[test]
     fn authenticated_both_profile_cycle_exact40_and_sdk_parity() {

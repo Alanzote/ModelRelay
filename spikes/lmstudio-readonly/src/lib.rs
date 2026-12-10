@@ -26,53 +26,59 @@ pub const SESSION_TIMEOUT: Duration = Duration::from_secs(10);
 struct UniqueValue(Value);
 impl<'de> Deserialize<'de> for UniqueValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct UniqueVisitor;
-        impl<'de> Visitor<'de> for UniqueVisitor {
-            type Value = UniqueValue;
+        // Validate member uniqueness independently of serde_json's number representation.
+        // arbitrary_precision is unified by the HTTP dependency; never reconstruct its
+        // private number map as a user object or round full hardware-profile decimals.
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        serde_json::from_str::<UniqueMembers>(raw.get()).map_err(de::Error::custom)?;
+        serde_json::from_str(raw.get())
+            .map(UniqueValue)
+            .map_err(de::Error::custom)
+    }
+}
+struct UniqueMembers;
+impl<'de> Deserialize<'de> for UniqueMembers {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Check;
+        impl<'de> Visitor<'de> for Check {
+            type Value = UniqueMembers;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("JSON without duplicate members")
+                f.write_str("unique JSON members")
             }
-            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
-                Ok(UniqueValue(v.into()))
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<UniqueMembers, E> {
+                Ok(UniqueMembers)
             }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
-                Ok(UniqueValue(v.into()))
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<UniqueMembers, E> {
+                Ok(UniqueMembers)
             }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                Ok(UniqueValue(v.into()))
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<UniqueMembers, E> {
+                Ok(UniqueMembers)
             }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                serde_json::Number::from_f64(v)
-                    .map(|n| UniqueValue(Value::Number(n)))
-                    .ok_or_else(|| E::custom("nonfinite number"))
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<UniqueMembers, E> {
+                Ok(UniqueMembers)
             }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(UniqueValue(v.into()))
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<UniqueMembers, E> {
+                Ok(UniqueMembers)
             }
-            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
-                Ok(UniqueValue(v.into()))
+            fn visit_unit<E: de::Error>(self) -> Result<UniqueMembers, E> {
+                Ok(UniqueMembers)
             }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(UniqueValue(Value::Null))
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<UniqueMembers, A::Error> {
+                while seq.next_element::<UniqueMembers>()?.is_some() {}
+                Ok(UniqueMembers)
             }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut values = Vec::new();
-                while let Some(UniqueValue(v)) = seq.next_element()? {
-                    values.push(v);
-                }
-                Ok(UniqueValue(Value::Array(values)))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut values = serde_json::Map::new();
-                while let Some((k, UniqueValue(v))) = map.next_entry::<String, UniqueValue>()? {
-                    if values.insert(k, v).is_some() {
-                        return Err(de::Error::custom("duplicate member"));
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<UniqueMembers, A::Error> {
+                let mut keys = BTreeSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !keys.insert(key) {
+                        return Err(de::Error::custom("duplicate JSON member"));
                     }
+                    map.next_value::<UniqueMembers>()?;
                 }
-                Ok(UniqueValue(Value::Object(values)))
+                Ok(UniqueMembers)
             }
         }
-        deserializer.deserialize_any(UniqueVisitor)
+        deserializer.deserialize_any(Check)
     }
 }
 
@@ -273,3 +279,5 @@ pub mod transport;
 pub mod r02_executor;
 pub mod r02_observer;
 pub mod review_manifest;
+
+pub mod r03_harness;

@@ -46,6 +46,9 @@ pub enum GateState {
 }
 #[derive(Clone)]
 pub struct Transport {
+    limits: Limits,
+    witness: Option<Arc<Mutex<Vec<u8>>>>,
+    expected_request: Arc<Mutex<Option<serde_json::Value>>>,
     endpoint: SocketAddr,
     routes: Arc<BTreeMap<String, String>>,
     gate: Arc<Semaphore>,
@@ -74,6 +77,23 @@ impl Drop for Lease {
         *self.retained.lock().unwrap() = self.permit.take();
     }
 }
+#[derive(Clone, Copy)]
+struct Limits {
+    wait: Duration,
+    response: Duration,
+    session: Duration,
+    response_bytes: usize,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            wait: WAIT,
+            response: RESPONSE,
+            session: Duration::from_secs(12),
+            response_bytes: usize::MAX,
+        }
+    }
+}
 impl Transport {
     pub fn new(
         endpoint: SocketAddr,
@@ -88,6 +108,9 @@ impl Transport {
             return Err(fault());
         }
         Ok(Self {
+            limits: Limits::default(),
+            witness: None,
+            expected_request: Arc::new(Mutex::new(None)),
             endpoint,
             routes: Arc::new(routes),
             gate: Arc::new(Semaphore::new(1)),
@@ -97,6 +120,18 @@ impl Transport {
             queue_limit,
             retained: Arc::new(Mutex::new(None)),
         })
+    }
+    /// Fixed bounded experiment; leaves ordinary defaults unchanged.
+    #[cfg(feature = "experimental-harness")]
+    pub fn bounded_experiment(mut self) -> Self {
+        self.limits = Limits {
+            wait: Duration::from_secs(90),
+            response: Duration::from_secs(90),
+            session: Duration::from_secs(190),
+            response_bytes: 1024 * 1024,
+        };
+        self.witness = Some(Arc::new(Mutex::new(Vec::new())));
+        self
     }
     pub fn is_blocked(&self) -> bool {
         self.blocked.load(Ordering::SeqCst) >= 2
@@ -133,11 +168,16 @@ impl Transport {
             return Err(fault());
         }
         let (mut parts, body) = request.into_parts();
-        let bytes = timeout(WAIT, Limited::new(body, BODY_LIMIT).collect())
+        let bytes = timeout(self.limits.wait, Limited::new(body, BODY_LIMIT).collect())
             .await??
             .to_bytes();
         let _: unique::Checked = serde_json::from_slice(&bytes)?;
         let mut json: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if let Some(expected) = self.expected_request.lock().unwrap().take()
+            && json != expected
+        {
+            return Err(fault());
+        }
         let route = json
             .get("model")
             .and_then(|v| v.as_str())
@@ -154,12 +194,15 @@ impl Transport {
         if previous >= self.queue_limit {
             return Err(fault());
         }
-        let permit = timeout(WAIT, self.gate.clone().acquire_owned()).await??;
+        let permit = timeout(self.limits.wait, self.gate.clone().acquire_owned()).await??;
         drop(waiting);
         if self.is_blocked() {
             return Err(fault());
         }
         self.blocked.store(1, Ordering::SeqCst);
+        if let Some(witness) = &self.witness {
+            witness.lock().unwrap().clear();
+        }
         let mut lease = Lease {
             permit: Some(permit),
             retained: self.retained.clone(),
@@ -181,17 +224,17 @@ impl Transport {
         parts.headers.remove(CONTENT_LENGTH);
         parts.uri = "/v1/chat/completions".parse()?;
         let request = Request::from_parts(parts, Full::new(Bytes::from(bytes)));
-        let stream = timeout(WAIT, TcpStream::connect(self.endpoint)).await??;
+        let stream = timeout(self.limits.wait, TcpStream::connect(self.endpoint)).await??;
         let mut builder = hyper::client::conn::http1::Builder::new();
         builder
             .max_buf_size(HEADER_BUFFER)
             .max_headers(HEADER_COUNT);
         let (mut sender, connection) =
-            timeout(WAIT, builder.handshake(TokioIo::new(stream))).await??;
+            timeout(self.limits.wait, builder.handshake(TokioIo::new(stream))).await??;
         let driver = Driver(tokio::spawn(async move {
             let _ = connection.await;
         }));
-        let response = timeout(WAIT, sender.send_request(request)).await??;
+        let response = timeout(self.limits.wait, sender.send_request(request)).await??;
         let (mut parts, body) = response.into_parts();
         strip_hop_headers(&mut parts.headers);
         if body.is_end_stream() {
@@ -202,10 +245,14 @@ impl Transport {
             parts,
             Guarded {
                 body,
+                witness: self.witness.clone(),
+                remaining: self.limits.response_bytes,
                 failed: false,
                 lease,
                 _driver: driver,
-                deadline: Box::pin(tokio::time::sleep_until(Instant::now() + RESPONSE)),
+                deadline: Box::pin(tokio::time::sleep_until(
+                    Instant::now() + self.limits.response,
+                )),
             }
             .boxed_unsync(),
         ))
@@ -225,7 +272,7 @@ type Tracking = Arc<Mutex<Option<Exchange>>>;
 
 /// Evidence that an owned, keepalive-disabled Hyper connection finished successfully.
 /// This is socket-write completion, not remote consumption or backend idle evidence.
-/// No production method can use it to reset the gate.
+/// Default builds offer no release; the opt-in experimental feature requires a backend adapter.
 pub struct Completion {
     exchange_id: usize,
     route: String,
@@ -251,6 +298,60 @@ impl Completion {
     }
 }
 
+/// Explicit experimental operator policy, never a native lease/generation claim.
+#[cfg(feature = "experimental-harness")]
+pub trait ExperimentalIdleAdapter {
+    fn inspect_same_owned_idle(&mut self) -> Result<Binding, Error>;
+}
+#[cfg(feature = "experimental-harness")]
+impl Completion {
+    /// Transient bytes from this upstream exchange only; never persist or log.
+    pub fn transient_upstream_bytes(&self) -> Result<Vec<u8>, Error> {
+        Ok(std::mem::take(
+            &mut *self
+                .transport
+                .witness
+                .as_ref()
+                .ok_or_else(fault)?
+                .lock()
+                .unwrap(),
+        ))
+    }
+    /// Consumes completion; cannot recover Uncertain or release another exchange.
+    pub fn experimental_operator_verify(
+        self,
+        adapter: &mut impl ExperimentalIdleAdapter,
+    ) -> Result<(), Error> {
+        let checked = adapter.inspect_same_owned_idle();
+        if self.expired()
+            || self.transport.state() != GateState::AwaitingVerification
+            || self.transport.prepared() != self.exchange_id
+            || checked.as_ref().ok() != Some(&self.binding)
+        {
+            self.transport.blocked.store(3, Ordering::SeqCst);
+            return Err(fault());
+        }
+        let permit = self
+            .transport
+            .retained
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(fault)?;
+        self.transport.blocked.store(0, Ordering::SeqCst);
+        drop(permit);
+        Ok(())
+    }
+}
+impl Drop for Completion {
+    fn drop(&mut self) {
+        if self.transport.state() == GateState::AwaitingVerification
+            && self.transport.prepared() == self.exchange_id
+        {
+            self.transport.blocked.store(3, Ordering::SeqCst);
+        }
+    }
+}
 /// Bounded offline listener harness, without a serve binary or background tasks.
 /// Each invocation owns exactly one accepted connection and its service future.
 /// Dropping it cancels that exact connection, including a queued forward future.
@@ -287,6 +388,19 @@ impl Sessions {
             ingress: Arc::new(Semaphore::new(cap)),
             bindings,
         })
+    }
+    /// Exact next synthetic request, before routing; accidental local clients fail closed.
+    #[cfg(feature = "experimental-harness")]
+    pub fn expect_fixed_request(&self, value: serde_json::Value) -> Result<(), Error> {
+        if self.transport.state() != GateState::Ready {
+            return Err(fault());
+        }
+        let mut expected = self.transport.expected_request.lock().unwrap();
+        if expected.is_some() {
+            return Err(fault());
+        }
+        *expected = Some(value);
+        Ok(())
     }
     pub fn local_addr(&self) -> Result<SocketAddr, Error> {
         Ok(self.listener.local_addr()?)
@@ -333,7 +447,7 @@ impl Sessions {
         // Absolute whole-connection lifetime also bounds initial header waiting.
         // No detached connection/service tasks exist at this boundary.
         timeout(
-            Duration::from_secs(12),
+            self.transport.limits.session,
             builder.serve_connection(TokioIo::new(socket), service),
         )
         .await??;
@@ -397,6 +511,8 @@ pub fn strip_hop_headers(headers: &mut HeaderMap) {
 }
 struct Guarded {
     body: Incoming,
+    witness: Option<Arc<Mutex<Vec<u8>>>>,
+    remaining: usize,
     failed: bool,
     lease: Lease,
     _driver: Driver,
@@ -442,6 +558,17 @@ impl Body for Guarded {
                     self.lease.blocked.store(3, Ordering::SeqCst);
                     Poll::Ready(Some(Err(fault())))
                 } else {
+                    if let Some(data) = frame.data_ref() {
+                        if data.len() > self.remaining {
+                            self.failed = true;
+                            self.lease.blocked.store(3, Ordering::SeqCst);
+                            return Poll::Ready(Some(Err(fault())));
+                        }
+                        self.remaining -= data.len();
+                        if let Some(witness) = &self.witness {
+                            witness.lock().unwrap().extend_from_slice(data);
+                        }
+                    }
                     if self.body.is_end_stream() {
                         self.lease.complete = true;
                         self.lease.blocked.store(2, Ordering::SeqCst);
@@ -547,6 +674,8 @@ mod terminal_tests {
                     let blocked = Arc::new(AtomicUsize::new(1));
                     let gate = Arc::new(Semaphore::new(1));
                     let mut body = Guarded {
+                        witness: None,
+                        remaining: usize::MAX,
                         body: response.into_body(),
                         failed: false,
                         lease: Lease {

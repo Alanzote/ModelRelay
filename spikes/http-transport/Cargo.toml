@@ -13,3 +13,6 @@ bytes = "=1.12.2"
 serde_json = { version = "=1.0.154", features = ["arbitrary_precision"] }
 
 serde = "=1.0.230"
+
+[features]
+experimental-harness = []

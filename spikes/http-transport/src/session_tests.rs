@@ -86,13 +86,20 @@ async fn fixture(cap: usize) -> Fixture {
     fixture_mode(cap, Mode::Full).await
 }
 async fn fixture_mode(cap: usize, mode: Mode) -> Fixture {
+    fixture_options(cap, mode, None).await
+}
+async fn fixture_options(cap: usize, mode: Mode, bytes: Option<usize>) -> Fixture {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let transport = Transport::new(
+    let mut transport = Transport::new(
         upstream.local_addr().unwrap(),
         BTreeMap::from([("route".into(), "instance".into())]),
         4,
     )
     .unwrap();
+    if let Some(bytes) = bytes {
+        transport.limits.response_bytes = bytes;
+        transport.witness = Some(Arc::new(Mutex::new(Vec::new())));
+    }
     let task = tokio::spawn(async move {
         loop {
             let (socket, _) = upstream.accept().await.unwrap();
@@ -414,6 +421,121 @@ fn ingress_header_body_limits_and_absolute_header_deadline() {
                 .unwrap()
                 .is_err()
         );
+        assert_eq!(f.sessions.transport.prepared(), 0);
+    });
+}
+
+#[cfg(feature = "experimental-harness")]
+#[test]
+fn experimental_policy_consumes_completion_and_never_resets_uncertain() {
+    struct Adapter(Binding);
+    impl ExperimentalIdleAdapter for Adapter {
+        fn inspect_same_owned_idle(&mut self) -> Result<Binding, Error> {
+            Ok(self.0.clone())
+        }
+    }
+    run(async {
+        let f = fixture_options(1, Mode::Full, Some(1024)).await;
+        for i in 0..2 {
+            let server = serve(&f.sessions);
+            receive(request(&f.sessions).await).await;
+            let completion = server.await.unwrap().unwrap();
+            assert_eq!(
+                completion.transient_upstream_bytes().unwrap(),
+                b"opaque response"
+            );
+            assert!(completion.transient_upstream_bytes().unwrap().is_empty());
+            let mut binding = completion.binding().clone();
+            if i == 1 {
+                binding.backend_generation += 1;
+            }
+            let result = completion.experimental_operator_verify(&mut Adapter(binding));
+            assert_eq!(result.is_ok(), i == 0);
+        }
+        assert_eq!(f.sessions.transport.state(), GateState::Uncertain);
+        let server = serve(&f.sessions);
+        let socket = request(&f.sessions).await;
+        drop(socket);
+        assert!(server.await.unwrap().is_err());
+        assert_eq!(f.sessions.transport.prepared(), 2);
+    });
+}
+#[test]
+fn bounded_response_bytes_block_before_oversized_frame_release() {
+    run(async {
+        use tokio::io::AsyncReadExt;
+        let f = fixture_options(1, Mode::Full, Some(4)).await;
+        let server = serve(&f.sessions);
+        let mut socket = request(&f.sessions).await;
+        let mut bytes = Vec::new();
+        let _ = socket.read_to_end(&mut bytes).await;
+        assert!(server.await.unwrap().is_err());
+        assert_eq!(f.sessions.transport.state(), GateState::Uncertain);
+        assert_eq!(f.sessions.transport.prepared(), 1);
+        assert!(
+            !bytes
+                .windows(b"opaque response".len())
+                .any(|b| b == b"opaque response")
+        );
+        assert!(
+            f.sessions
+                .transport
+                .witness
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
+    });
+}
+
+#[cfg(feature = "experimental-harness")]
+#[test]
+fn expired_or_rejected_backend_adapter_is_terminal() {
+    struct Reject(Option<Binding>);
+    impl ExperimentalIdleAdapter for Reject {
+        fn inspect_same_owned_idle(&mut self) -> Result<Binding, Error> {
+            self.0.clone().ok_or_else(fault)
+        }
+    }
+    run(async {
+        for expired in [false, true] {
+            let f = fixture_options(1, Mode::Full, Some(1024)).await;
+            let server = serve(&f.sessions);
+            receive(request(&f.sessions).await).await;
+            let mut completion = server.await.unwrap().unwrap();
+            if expired {
+                completion.expires = Instant::now();
+            }
+            let binding = if expired {
+                Some(completion.binding().clone())
+            } else {
+                None
+            };
+            assert!(
+                completion
+                    .experimental_operator_verify(&mut Reject(binding))
+                    .is_err()
+            );
+            assert_eq!(f.sessions.transport.state(), GateState::Uncertain);
+        }
+    });
+}
+#[cfg(feature = "experimental-harness")]
+#[test]
+fn unexpected_experimental_request_never_prepares() {
+    run(async {
+        let f = fixture_options(1, Mode::Full, Some(1024)).await;
+        f.sessions
+            .expect_fixed_request(serde_json::json!({"model":"route","messages":["fixed"]}))
+            .unwrap();
+        let server = serve(&f.sessions);
+        let mut socket = request(&f.sessions).await;
+        use tokio::io::AsyncReadExt;
+        let mut bytes = Vec::new();
+        let _ = socket.read_to_end(&mut bytes).await;
+        assert!(server.await.unwrap().is_err());
         assert_eq!(f.sessions.transport.prepared(), 0);
     });
 }
