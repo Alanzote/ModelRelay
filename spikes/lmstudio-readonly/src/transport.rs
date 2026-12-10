@@ -49,9 +49,9 @@ impl Write for DeadlineStream {
         self.tcp.flush()
     }
 }
-struct Client {
+pub(crate) struct Client {
     ws: WebSocket<DeadlineStream>,
-    session: Session,
+    pub(crate) session: Session,
 }
 impl Drop for Client {
     fn drop(&mut self) {
@@ -59,7 +59,7 @@ impl Drop for Client {
     }
 }
 impl Client {
-    fn connect(
+    pub(crate) fn connect(
         address: SocketAddr,
         url: &str,
         timeout: std::time::Duration,
@@ -87,7 +87,7 @@ impl Client {
         ws.get_mut().handshake_remaining = None;
         let mut client = Self {
             ws,
-            session: Session::new(now),
+            session: Session::with_timeout(now, timeout),
         };
         let identifier: [u8; 24] = rand::random();
         let passkey: [u8; 24] = rand::random();
@@ -100,10 +100,21 @@ impl Client {
         }
         Ok(client)
     }
-    fn send(&mut self, value: Value) -> Result<(), Error> {
+    pub(crate) fn send(&mut self, value: Value) -> Result<(), Error> {
         self.ws
             .send(Message::Text(value.to_string().into()))
             .map_err(|_| Error::Closed)
+    }
+    pub(crate) fn deadline(&mut self, deadline: Instant) {
+        self.ws.get_mut().deadline = deadline;
+    }
+    pub(crate) fn raw(&mut self) -> Result<Value, Error> {
+        let Message::Text(text) = self.ws.read().map_err(|_| Error::Closed)? else {
+            return Err(Error::Unexpected);
+        };
+        let crate::UniqueValue(value) =
+            serde_json::from_slice(text.as_bytes()).map_err(|_| Error::Malformed)?;
+        Ok(value)
     }
     fn receive(&mut self) -> Result<Option<Value>, Error> {
         let message = self.ws.read().map_err(|_| Error::Closed)?;

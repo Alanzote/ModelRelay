@@ -111,9 +111,12 @@ pub struct Session {
 }
 impl Session {
     pub fn new(now: Instant) -> Self {
+        Self::with_timeout(now, SESSION_TIMEOUT)
+    }
+    pub(crate) fn with_timeout(now: Instant, timeout: Duration) -> Self {
         Self {
             state: State::Auth,
-            deadline: now + SESSION_TIMEOUT,
+            deadline: now + timeout,
             ids: Sequence::default(),
             residents: BTreeSet::new(),
         }
@@ -267,4 +270,5 @@ pub mod offline_lifecycle;
 pub mod profile;
 pub mod transport;
 
+pub mod r02_executor;
 pub mod review_manifest;

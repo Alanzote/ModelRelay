@@ -1,0 +1,661 @@
+//! Developer-only bounded R02 experiment. Never used by the default read-only probe.
+use crate::{
+    Error, UniqueValue,
+    profile::{self, LoadSupplement, ValidatedProfile},
+    review_manifest::Manifest as Review,
+    transport::{Client, ENDPOINT},
+};
+use serde_json::{Value, json};
+use std::{
+    net::SocketAddr,
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const REFERENCES: [(&str, &[u8]); 2] = [
+    (
+        "reference/lmstudio/qwen4-q6-512k.load.json",
+        include_bytes!("../../../reference/lmstudio/qwen4-q6-512k.load.json"),
+    ),
+    (
+        "reference/lmstudio/qwen4-q6-64k.load.json",
+        include_bytes!("../../../reference/lmstudio/qwen4-q6-64k.load.json"),
+    ),
+];
+pub const TOTAL_SECONDS: u64 = 360;
+pub const LOAD_SECONDS: u64 = 120;
+pub const READ_SECONDS: u64 = 10;
+pub const UNLOAD_SECONDS: u64 = 30;
+
+pub fn epoch() -> Result<u64, Error> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| Error::State)
+}
+fn parse(bytes: &[u8]) -> Result<Value, Error> {
+    if bytes.len() > crate::MAX_MESSAGE_BYTES {
+        return Err(Error::TooLarge);
+    }
+    serde_json::from_slice::<UniqueValue>(bytes)
+        .map(|v| v.0)
+        .map_err(|_| Error::Malformed)
+}
+/// Fixed operation schema: full sources and all native values are bound verbatim.
+pub fn plan(run: &str, model: &str, expires: u64) -> Result<Value, Error> {
+    let review = Review::generate(run, model).map_err(|_| Error::InvalidResult)?;
+    Ok(
+        json!({"schema":"modelrelay-r02-executor-v1","run_uuid":run,"model_key":model,"expires_unix":expires,
+        "endpoint":ENDPOINT,"profiles":review.json()["profiles"],
+        "limits":{"total_seconds":TOTAL_SECONDS,"load_seconds":LOAD_SECONDS,"read_seconds":READ_SECONDS,"unload_seconds":UNLOAD_SECONDS,"max_message_bytes":crate::MAX_MESSAGE_BYTES,"retries":0},
+        "operations":["require operator-cleared empty backend","Architect load; clean close; exact sole-resident full40 inspection; capture prediction config; idle+queued0; immediate reinspection; identifier unload; verify empty","Developer same sequence"],
+        "risk_acceptance":"experimental identifier-only unload TOCTOU accepted under explicit operator exclusive-use assumption; neither native lease nor generation proof",
+        "scope":"R02 Rust load/inspect/unload only; no inference, proxy, adoption, cancel, restore, reconnect or service control",
+        "result":"PARTIAL pending independent same-instance official SDK observation; no R02 PASS"}),
+    )
+}
+/// Receipt is an operator consent assertion, never a security capability or ownership receipt.
+/// Plan does not generate one. Full manifest and token must have been separately reviewed.
+pub fn authorize(manifest: &[u8], receipt: &[u8], token: &str, now: u64) -> Result<Value, Error> {
+    let m = parse(manifest)?;
+    let expires = m["expires_unix"].as_u64().ok_or(Error::InvalidResult)?;
+    if expires <= now || expires - now < TOTAL_SECONDS || expires - now > 3600 {
+        return Err(Error::Expired);
+    }
+    let expected = plan(
+        m["run_uuid"].as_str().ok_or(Error::InvalidResult)?,
+        m["model_key"].as_str().ok_or(Error::InvalidResult)?,
+        expires,
+    )?;
+    if m != expected {
+        return Err(Error::InvalidResult);
+    }
+    let r = parse(receipt)?;
+    if token.len() < 16
+        || token.len() > 128
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        || r != json!({"schema":"modelrelay-r02-operator-consent-v1","reviewed_manifest":m,"approval_token":token,"operator_cleared_empty":true,"operator_exclusive_use_assumption":true,"accept_identifier_unload_toctou":true,"sdk_source_rechecked":"2.1.0 d44c6732b8d7abe4061cf42887dd95c537e2b85ad8000b83d25e7ed706a37b66"})
+    {
+        return Err(Error::State);
+    }
+    Ok(m)
+}
+fn disk(root: &Path) -> Result<(), Error> {
+    for (path, bytes) in REFERENCES {
+        if std::fs::read(root.join(path)).map_err(|_| Error::State)? != bytes {
+            return Err(Error::InvalidResult);
+        }
+    }
+    Ok(())
+}
+fn idle(v: &Value) -> bool {
+    v.as_object().is_some_and(|o| o.len() == 2)
+        && v["status"] == "idle"
+        && v["queued"].as_u64() == Some(0)
+}
+struct Run<'a> {
+    client: &'a mut Client,
+    total: Instant,
+    journal: &'a mut Journal,
+    expires: u64,
+}
+struct Journal {
+    file: Option<std::fs::File>,
+    bytes: usize,
+}
+impl Journal {
+    fn record(&mut self, value: Value) -> Result<(), Error> {
+        use std::io::Write;
+        let mut bytes = serde_json::to_vec(&value).map_err(|_| Error::State)?;
+        bytes.push(b'\n');
+        self.bytes = self.bytes.checked_add(bytes.len()).ok_or(Error::TooLarge)?;
+        if self.bytes > 16 * crate::MAX_MESSAGE_BYTES {
+            return Err(Error::TooLarge);
+        }
+        if let Some(file) = &mut self.file {
+            file.write_all(&bytes)
+                .and_then(|_| file.flush())
+                .and_then(|_| file.sync_data())
+                .map_err(|_| Error::State)?;
+        }
+        Ok(())
+    }
+}
+impl Run<'_> {
+    fn bound(&mut self, seconds: u64) -> Result<(), Error> {
+        if Instant::now() >= self.total {
+            return Err(Error::Expired);
+        }
+        self.client.deadline(
+            self.total
+                .min(Instant::now() + Duration::from_secs(seconds)),
+        );
+        Ok(())
+    }
+    fn id(&self) -> Result<u32, Error> {
+        self.client.session.ids.take().ok_or(Error::State)
+    }
+    fn rpc(
+        &mut self,
+        endpoint: &str,
+        parameter: Option<Value>,
+        seconds: u64,
+    ) -> Result<Value, Error> {
+        self.bound(seconds)?;
+        let id = self.id()?;
+        let mut request = json!({"type":"rpcCall","endpoint":endpoint,"callId":id});
+        if let Some(p) = parameter {
+            request["parameter"] = p;
+        }
+        self.client.send(request)?;
+        let v = self.client.raw()?;
+        if v["type"] != "rpcResult" || v["callId"].as_u64() != Some(id.into()) {
+            return Err(Error::Correlation);
+        }
+        let size = v.as_object().ok_or(Error::Malformed)?.len();
+        if endpoint == "unloadModel" {
+            if size != 2 {
+                return Err(Error::Unexpected);
+            }
+            Ok(Value::Null)
+        } else {
+            if size != 3 || v.get("result").is_none() {
+                return Err(Error::Unexpected);
+            }
+            Ok(v["result"].clone())
+        }
+    }
+    fn list(&mut self) -> Result<Vec<Value>, Error> {
+        self.rpc("listLoaded", None, READ_SECONDS)?
+            .as_array()
+            .cloned()
+            .ok_or(Error::InvalidResult)
+    }
+    fn empty(&mut self) -> Result<(), Error> {
+        if !self.list()?.is_empty() {
+            return Err(Error::State);
+        }
+        Ok(())
+    }
+    fn exact(&mut self, identity: &Value, profile: &ValidatedProfile) -> Result<Value, Error> {
+        let list = self.list()?;
+        if list.len() != 1 || !same(&list[0], identity) {
+            return Err(Error::InvalidResult);
+        }
+        let config = self.rpc("getLoadConfig", Some(specifier(identity)), READ_SECONDS)?;
+        if profile::fingerprint(&config).map_err(|_| Error::InvalidResult)?
+            != profile::fingerprint(profile.native()).map_err(|_| Error::InvalidResult)?
+        {
+            return Err(Error::InvalidResult);
+        }
+        Ok(config)
+    }
+    fn cycle(&mut self, model: &str, p: &Value, root: &Path) -> Result<Value, Error> {
+        disk(root)?;
+        self.empty()?;
+        let bytes = p["source_utf8"]
+            .as_str()
+            .ok_or(Error::InvalidResult)?
+            .as_bytes();
+        let profile = ValidatedProfile::with_supplement(bytes, LoadSupplement::EightCpuThreads)
+            .map_err(|_| Error::InvalidResult)?;
+        let identifier = p["temporary_identifier"]
+            .as_str()
+            .ok_or(Error::InvalidResult)?;
+        self.bound(LOAD_SECONDS)?;
+        let id = self.id()?;
+        self.journal.record(json!({"event":"load_intent","identifier":identifier,"model_key":model,"role":p["role"],"ownership":false}))?;
+        if epoch()? >= self.expires || Instant::now() >= self.total {
+            return Err(Error::Expired);
+        }
+        self.client.send(json!({"type":"channelCreate","endpoint":"loadModel","channelId":id,"creationParameter":{"modelKey":model,"identifier":identifier,"loadConfigStack":{"layers":[{"layerName":"apiOverride","config":profile.native()}]}}}))?;
+        let mut resolved = false;
+        let mut success = None;
+        loop {
+            let v = self.client.raw()?;
+            if v["channelId"].as_u64() != Some(id.into()) {
+                return Err(Error::Correlation);
+            }
+            let count = v.as_object().ok_or(Error::Malformed)?.len();
+            if v["type"] == "channelClose" && count == 2 {
+                break;
+            }
+            if v["type"] != "channelSend" || count != 3 || success.is_some() {
+                return Err(Error::Unexpected);
+            }
+            let m = &v["message"];
+            if m.as_object().map(|o| o.len()) != Some(2) {
+                return Err(Error::Unexpected);
+            }
+            match m["type"].as_str() {
+                Some("resolved") if !resolved && m["info"]["modelKey"] == model => {
+                    resolved = true;
+                }
+                Some("progress")
+                    if m["progress"]
+                        .as_f64()
+                        .is_some_and(|n| (0.0..=1.0).contains(&n)) => {}
+                Some("success") if resolved && valid_identity(&m["info"], model, identifier) => {
+                    self.journal.record(json!({"event":"load_success_unverified","identity":m["info"],"ownership":false}))?;
+                    success = Some(m["info"].clone());
+                }
+                _ => return Err(Error::Unexpected),
+            }
+        }
+        let identity = success.ok_or(Error::Unexpected)?;
+        // Only after clean close AND exact full config verification is this a run-created receipt.
+        let load = self.exact(&identity, &profile)?;
+        self.journal.record(json!({"event":"verified_config","identity":identity,"loadKV":load,"ownership":"current connection only; journal cannot authorize unload"}))?;
+        let prediction = self.rpc(
+            "getBasePredictionConfig",
+            Some(specifier(&identity)),
+            READ_SECONDS,
+        )?;
+        profile::fingerprint(&prediction).map_err(|_| Error::InvalidResult)?;
+        let mut state_parameter = specifier(&identity);
+        state_parameter["throwIfNotFound"] = json!(true);
+        let freshness = Instant::now();
+        let state = self.rpc(
+            "getInstanceProcessingState",
+            Some(state_parameter),
+            READ_SECONDS,
+        )?;
+        if !idle(&state) {
+            return Err(Error::State);
+        }
+        self.exact(&identity, &profile)?; // Immediately recheck reference and all40 before identifier-only unload.
+        disk(root)?;
+        self.journal.record(json!({"event":"unload_intent","identity":identity,"processing_state":state,"authority":"operator exclusive-use assumption; identifier TOCTOU remains"}))?;
+        if freshness.elapsed() > Duration::from_secs(1) {
+            return Err(Error::Expired);
+        }
+        if epoch()? >= self.expires {
+            return Err(Error::Expired);
+        }
+        self.rpc(
+            "unloadModel",
+            Some(json!({"identifier":identifier})),
+            UNLOAD_SECONDS,
+        )?;
+        self.empty()?;
+        self.journal
+            .record(json!({"event":"unloaded_verified_empty","identity":identity}))?;
+        Ok(
+            json!({"role":p["role"],"info":identity,"loadKV":load,"basePredictionKV":prediction,"processing_state":state,"rust_exact40":true,"unloaded_and_empty":true,"sdk_parity":"NOT RUN"}),
+        )
+    }
+}
+fn specifier(v: &Value) -> Value {
+    json!({"specifier":{"type":"instanceReference","instanceReference":v["instanceReference"]}})
+}
+fn valid_identity(v: &Value, model: &str, id: &str) -> bool {
+    v["type"] == "llm"
+        && v["modelKey"] == model
+        && v["identifier"] == id
+        && v.get("deviceIdentifier") == Some(&Value::Null)
+        && v["instanceReference"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 4096)
+}
+fn same(a: &Value, b: &Value) -> bool {
+    [
+        "type",
+        "modelKey",
+        "identifier",
+        "instanceReference",
+        "deviceIdentifier",
+    ]
+    .iter()
+    .all(|k| a.get(*k) == b.get(*k))
+}
+/// Public mutation entry point is separate from probe; approval is checked before connecting.
+/// Any error drops this sole session. No receipts survive, no replay or cleanup occurs.
+pub fn execute(manifest: &[u8], receipt: &[u8], token: &str, root: &Path) -> Result<Value, Error> {
+    let m = authorize(manifest, receipt, token, epoch()?)?;
+    disk(root)?;
+    let parent = root.join("local/r02-executor");
+    std::fs::create_dir_all(&parent).map_err(|_| Error::State)?;
+    let directory = parent.join(m["run_uuid"].as_str().ok_or(Error::State)?);
+    std::fs::create_dir(&directory).map_err(|_| Error::State)?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(directory.join("journal.jsonl"))
+        .map_err(|_| Error::State)?;
+    let mut journal = Journal {
+        file: Some(file),
+        bytes: 0,
+    };
+    journal.record(json!({"event":"approved_run_start","manifest":m,"consent":"operator assertion only; SDK hash not measured by executor"}))?;
+    let result = execute_at(
+        &m,
+        root,
+        "127.0.0.1:1234".parse().expect("constant"),
+        ENDPOINT,
+        Duration::from_secs(TOTAL_SECONDS),
+        &mut journal,
+    );
+    match result {
+        Ok(value) => {
+            journal.record(json!({"event":"completed","result":value}))?;
+            Ok(
+                json!({"result":"PARTIAL","profiles_completed":2,"sdk_parity":"NOT RUN","backend_left_running":true,"evidence":"ignored local/r02-executor/<run UUID>/journal.jsonl"}),
+            )
+        }
+        Err(error) => {
+            let _=journal.record(json!({"event":"blocked_uncertain","backend_left_running":true,"recovery":"manual inspection only; journal grants no ownership; no retry or automatic cleanup"}));
+            Err(error)
+        }
+    }
+}
+fn execute_at(
+    m: &Value,
+    root: &Path,
+    address: SocketAddr,
+    url: &str,
+    timeout: Duration,
+    journal: &mut Journal,
+) -> Result<Value, Error> {
+    let total = Instant::now() + timeout;
+    let mut client = Client::connect(address, url, Duration::from_secs(READ_SECONDS).min(timeout))?;
+    let mut run = Run {
+        client: &mut client,
+        total,
+        journal,
+        expires: m["expires_unix"].as_u64().ok_or(Error::InvalidResult)?,
+    };
+    let mut results = Vec::new();
+    for p in m["profiles"].as_array().ok_or(Error::InvalidResult)? {
+        results.push(run.cycle(
+            m["model_key"].as_str().ok_or(Error::InvalidResult)?,
+            p,
+            root,
+        )?);
+    }
+    Ok(
+        json!({"run_uuid":m["run_uuid"],"result":"PARTIAL","sdk_parity":"NOT RUN; independent exact-instance observer required for R02 PASS","profiles":results,"backend_left_running":true,"authority":"operator exclusive-use assumption only; no native lease or generation proof"}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+    };
+    use tungstenite::Message;
+    const UUID: &str = "12345678-1234-4234-8234-123456789abc";
+    fn manifest() -> Value {
+        plan(UUID, "synthetic/model", 2000).unwrap()
+    }
+    fn consent(m: &Value) -> Value {
+        json!({"schema":"modelrelay-r02-operator-consent-v1","reviewed_manifest":m,"approval_token":"reviewed-operator-token","operator_cleared_empty":true,"operator_exclusive_use_assumption":true,"accept_identifier_unload_toctou":true,"sdk_source_rechecked":"2.1.0 d44c6732b8d7abe4061cf42887dd95c537e2b85ad8000b83d25e7ed706a37b66"})
+    }
+    #[test]
+    fn consent_is_separate_exact_and_bounded() {
+        let m = manifest();
+        let b = serde_json::to_vec(&m).unwrap();
+        let r = serde_json::to_vec(&consent(&m)).unwrap();
+        assert!(authorize(&b, &r, "reviewed-operator-token", 1000).is_ok());
+        for token in ["", "wrong-operator-token"] {
+            assert!(authorize(&b, &r, token, 1000).is_err());
+        }
+        assert!(authorize(&b, b"{}", "reviewed-operator-token", 1000).is_err());
+        assert!(authorize(&b, &r, "reviewed-operator-token", 2000).is_err());
+        let mut changed = m.clone();
+        changed["model_key"] = json!("other/model");
+        assert!(
+            authorize(
+                &serde_json::to_vec(&changed).unwrap(),
+                &r,
+                "reviewed-operator-token",
+                1000
+            )
+            .is_err()
+        );
+        let mut denied = consent(&m);
+        denied["operator_exclusive_use_assumption"] = json!(false);
+        assert!(
+            authorize(
+                &b,
+                &serde_json::to_vec(&denied).unwrap(),
+                "reviewed-operator-token",
+                1000
+            )
+            .is_err()
+        );
+        let mut altered = m;
+        altered["limits"]["load_seconds"] = json!(10);
+        assert!(
+            authorize(
+                &serde_json::to_vec(&altered).unwrap(),
+                &r,
+                "reviewed-operator-token",
+                1000
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn idle_snapshot_is_narrow_and_not_queue_only() {
+        assert!(idle(&json!({"status":"idle","queued":0})));
+        for v in [
+            json!({"status":"generating","queued":0}),
+            json!({"status":"unknown","queued":0}),
+            json!({"status":"idle","queued":1}),
+            json!({"status":"idle","queued":-1}),
+            json!({"status":"idle","queued":0.5}),
+            json!({"status":"idle","queued":0,"extra":true}),
+        ] {
+            assert!(!idle(&v));
+        }
+    }
+    #[test]
+    fn journal_write_failure_and_bound_stop_progress() {
+        let file =
+            std::fs::File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+        let mut journal = Journal {
+            file: Some(file),
+            bytes: 0,
+        };
+        assert!(journal.record(json!({"event":"test"})).is_err());
+        let mut bounded = Journal {
+            file: None,
+            bytes: 16 * crate::MAX_MESSAGE_BYTES,
+        };
+        assert!(bounded.record(json!({"event":"test"})).is_err());
+    }
+    fn mock(fault: u8) -> (Result<Value, Error>, usize, usize) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let unloads = Arc::new(AtomicUsize::new(0));
+        let loads = Arc::new(AtomicUsize::new(0));
+        let u = unloads.clone();
+        let l = loads.clone();
+        let m = plan(UUID, "synthetic/model", epoch().unwrap() + 2000).unwrap();
+        let server_m = m.clone();
+        let server = thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut ws = tungstenite::accept(tcp).unwrap();
+            let Message::Text(auth) = ws.read().unwrap() else {
+                panic!()
+            };
+            let a: Value = serde_json::from_str(&auth).unwrap();
+            assert_eq!(a["authVersion"], 1);
+            ws.send(Message::text(json!({"success":true}).to_string()))
+                .unwrap();
+            let mut resident = None;
+            let mut native = json!(null);
+            let mut count = 0;
+            let mut previous = None;
+            let mut inspections = 0;
+            while let Ok(Message::Text(text)) = ws.read() {
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let id = request
+                    .get("callId")
+                    .or(request.get("channelId"))
+                    .unwrap()
+                    .as_u64()
+                    .unwrap();
+                assert!(previous.is_none_or(|p| id > p));
+                previous = Some(id);
+                let endpoint = request["endpoint"].as_str().unwrap();
+                if endpoint == "loadModel" {
+                    l.fetch_add(1, Ordering::SeqCst);
+                    let p = &server_m["profiles"][count];
+                    assert_eq!(
+                        request["creationParameter"]["identifier"],
+                        p["temporary_identifier"]
+                    );
+                    assert_eq!(
+                        request["creationParameter"]["loadConfigStack"]["layers"][0]["config"],
+                        p["native_40_fields"]
+                    );
+                    assert_eq!(
+                        p["native_40_fields"]["fields"].as_array().unwrap().len(),
+                        40
+                    );
+                    native = p["native_40_fields"].clone();
+                    let info = json!({"type":"llm","identifier":p["temporary_identifier"],"modelKey":"synthetic/model","instanceReference":format!("ref-{count}"),"deviceIdentifier":null});
+                    resident = Some(info.clone());
+                    count += 1;
+                    inspections = 0;
+                    for message in [
+                        json!({"type":"resolved","info":{"modelKey":"synthetic/model"}}),
+                        json!({"type":"progress","progress":0.5}),
+                        json!({"type":"success","info":info}),
+                    ] {
+                        ws.send(Message::text(
+                            json!({"type":"channelSend","channelId":id,"message":message})
+                                .to_string(),
+                        ))
+                        .unwrap();
+                    }
+                    if fault == 5 {
+                        break;
+                    }
+                    if fault == 6 {
+                        thread::sleep(Duration::from_millis(150));
+                        break;
+                    }
+                    ws.send(Message::text(
+                        json!({"type":"channelClose","channelId":id}).to_string(),
+                    ))
+                    .unwrap();
+                    continue;
+                }
+                let result = match endpoint {
+                    "listLoaded" => {
+                        if fault == 7 && count == 0 {
+                            json!([{"external":true}])
+                        } else if let Some(ref i) = resident {
+                            if fault == 2 {
+                                json!([i, i])
+                            } else if fault == 3 && inspections > 0 {
+                                let mut changed = i.clone();
+                                changed["instanceReference"] = json!("replacement-ref");
+                                json!([changed])
+                            } else {
+                                json!([i])
+                            }
+                        } else {
+                            json!([])
+                        }
+                    }
+                    "getLoadConfig" => {
+                        inspections += 1;
+                        if fault == 8 {
+                            let mut bad = native.clone();
+                            bad["fields"]
+                                .as_array_mut()
+                                .unwrap()
+                                .push(json!({"key":"unknown.hardware","value":true}));
+                            bad
+                        } else if fault == 4 {
+                            let mut bad = native.clone();
+                            bad["fields"][0]["value"] = json!("drift");
+                            bad
+                        } else {
+                            native.clone()
+                        }
+                    }
+                    "getBasePredictionConfig" => native.clone(),
+                    "getInstanceProcessingState" => {
+                        assert_eq!(request["parameter"]["throwIfNotFound"], true);
+                        assert_eq!(
+                            request["parameter"]["specifier"]["instanceReference"],
+                            resident.as_ref().unwrap()["instanceReference"]
+                        );
+                        json!({"status":if fault==1 {"generating"}else{"idle"},"queued":0})
+                    }
+                    "unloadModel" => {
+                        u.fetch_add(1, Ordering::SeqCst);
+                        assert!(inspections >= 2);
+                        assert_eq!(
+                            request["parameter"]["identifier"],
+                            resident.as_ref().unwrap()["identifier"]
+                        );
+                        resident = None;
+                        ws.send(Message::text(
+                            json!({"type":"rpcResult","callId":id}).to_string(),
+                        ))
+                        .unwrap();
+                        continue;
+                    }
+                    _ => panic!("unsupported endpoint"),
+                };
+                if ws
+                    .send(Message::text(
+                        json!({"type":"rpcResult","callId":id,"result":result}).to_string(),
+                    ))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let result = execute_at(
+            &m,
+            &root,
+            addr,
+            &format!("ws://{addr}/llm"),
+            Duration::from_millis(if fault == 6 { 70 } else { 1800 }),
+            &mut Journal {
+                file: None,
+                bytes: 0,
+            },
+        );
+        server.join().unwrap();
+        (
+            result,
+            unloads.load(Ordering::SeqCst),
+            loads.load(Ordering::SeqCst),
+        )
+    }
+    #[test]
+    fn authenticated_both_profile_cycle_exact40_and_partial_sdk_status() {
+        let (r, u, l) = mock(0);
+        let r = r.unwrap();
+        assert_eq!((u, l), (2, 2));
+        assert_eq!(r["result"], "PARTIAL");
+        assert_eq!(r["profiles"].as_array().unwrap().len(), 2);
+    }
+    #[test]
+    fn uncertainty_never_replays_or_cleans_up() {
+        for f in 1..=8 {
+            let (r, u, l) = mock(f);
+            assert!(r.is_err(), "fault {f}");
+            assert_eq!(u, 0, "fault {f}");
+            assert_eq!(l, if f == 7 { 0 } else { 1 });
+        }
+    }
+}
