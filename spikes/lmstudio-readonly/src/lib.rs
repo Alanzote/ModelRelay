@@ -251,4 +251,7 @@ impl Session {
         Ok(Some(result))
     }
 }
+/// Pure offline experiments only; deliberately unreachable from the read-only transport.
+pub mod offline_lifecycle;
+pub mod profile;
 pub mod transport;

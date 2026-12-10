@@ -109,3 +109,36 @@ Maintenance remains version-sensitive: no native capability/version handshake wa
 The transport blocker above is historical and superseded by [R01 native Rust evidence](r01-readonly-evidence.md). Approved dependency acquisition supplied pinned tungstenite 0.30.0 with only handshake enabled and a refreshed non-yanked serde graph. The bounded synchronous developer transport now connects only to the fixed loopback namespace, uses ephemeral guests, caps handshake input/frame/reassembled message sizes, and applies one absolute deadline across all I/O. No lifecycle/inference or production runtime bridge was introduced.
 
 R01 read-only parity **PASS for the recorded observation**: bracketed SDK/Rust/SDK snapshots retained stable identity and matched all 40 load and nine base prediction native KV fields. Eighteen SDK resident members matched after explicitly excluding time-varying ttlMs/lastUsedTime. Native resident `engine` is retained by Rust but stripped by SDK schema; this discrepancy is recorded, not silently discarded. Reads remain non-atomic and do not prove idle, ownership or effective engine behavior. Fifteen Rust offline tests and the comparator synthetic self-test pass. R02/R03 and production acceptance remain **NOT RUN**. Exact commands, hashes, dependency/license limits and corrected development failures are in the focused evidence report; raw snapshots remain ignored locally.
+
+## Follow-up: offline lifecycle boundary (2026-12-10)
+
+**OFFLINE ONLY, PARTIAL feasibility.** [Offline lifecycle evidence](offline-lifecycle-evidence.md) records a pure profile converter and lifecycle experiment. `transport::probe()` and the binary remain structurally read-only: no mutation transport, mutation CLI, service manager or inference path was added. `offline_lifecycle` only returns JSON drafts and reduces supplied mock messages; none is sent to the installed backend. Live lifecycle, R02/R03 and idle proof remain **NOT RUN**.
+
+Installed SDK 2.1.0, same SHA-256 recorded above, supplies these exact declarations and framing. Source line numbers are one-based:
+
+| Lines | Evidence |
+|---|---|
+| 289-309, 1061-1079 | Success info includes exact instanceReference/modelKey/identifier; config is not in success info |
+| 348-368, 431-505 | Jinja/public GPU/manual profile types and validation |
+| 2763-2772 | `{layers:[{layerName:"apiOverride",config:<native KV>}]}` stack |
+| 4399-4472 | Public load profile to native KV conversion, including autoFit and speculation sidecar reset fields |
+| 8373-8453 | load creation, resolved/progress/success callback, error subscription and abort behavior |
+| 8462-8470 | Public unload targets identifier and optional deviceIdentifier |
+| 13039-13064, 13098-13127 | Channel create/send/close/error and RPC envelopes |
+| 13665-13712 | Channel packet validation, close and error handling |
+| 13935-13972 | Channel ID allocation and raw channelCreate/channelSend construction |
+| 14146-14184 | loadModel channel schema, cancel packet and unloadModel RPC returning void |
+
+Load draft for the local-device, no-TTL subset:
+
+```json
+{"type":"channelCreate","endpoint":"loadModel","channelId":0,"creationParameter":{"modelKey":"<exact key>","identifier":"<authorized temporary ID>","loadConfigStack":{"layers":[{"layerName":"apiOverride","config":{"fields":["<complete native fields>"]}}]}}}
+```
+
+`deviceIdentifier` and `ttlMs` are omitted, matching undefined omission; remote-device selection and auto-unload TTL are unsupported by this experiment. Received packets use `{"type":"channelSend","channelId":0,"message":{...}}`, with inner `resolved` containing `info` and optional `ambiguous`, `progress` containing numeric progress, or `success` containing full instance info. Outer `channelError` contains `error`; outer `channelClose` has only type/channelId. The experiment rejects any `ambiguous` member, uses only exact model keys, checks local nullable device identity on success and bounds progress to [0,1]. These are conservative subset restrictions beyond the SDK's number-only progress validation. Progress may precede resolved because the schema establishes no order; success is conservatively required to follow one resolved packet and clean channel close before verification. This ordering is a mock-tested policy, not directly measured live behavior. No channel ack is required by SDK load sends; optional ack/other control packets are unsupported and block here.
+
+Cancellation draft is exactly `{"type":"channelSend","channelId":0,"message":{"type":"cancel"}}`. SDK abort sends cancel and immediately rejects the promise; it establishes no cancellation-complete or idle acknowledgment. This experiment immediately enters terminal blocked uncertainty after producing the cancel draft. Error, malformed/correlation failure, timeout, disconnect and completion ambiguity likewise block without replay. Load success alone cannot mint ownership; complete fresh sole-resident/config verification after close must match the exact returned instance identity, expected config and backend generation.
+
+**Unload is identifier-only, not exact-instance wire addressing.** The draft is `{"type":"rpcCall","endpoint":"unloadModel","callId":1,"parameter":{"identifier":"<verified owned identifier>"}}`; optional deviceIdentifier is omitted in this local subset. Returning `z.void()` implies omitted `result` in raw JSON, so the supported acknowledgment shape is `{"type":"rpcResult","callId":1}`; explicit null is rejected. This is installed-source inference, not a captured live unload. `rpcError` blocks. Acknowledgment is followed by a fresh verified empty resident observation before the experiment returns to Empty.
+
+The private in-memory ownership receipt is produced only by this experiment's completed and verified load. It binds generation, model key, identifier, exact instance reference, canonical full native config identity and verification time. Friendly ID allowlisting never adopts a resident. Unload additionally requires fresh known sole residency, identical config, explicit exclusive-use assertion and externally supplied proven-idle evidence bound to the same generation/reference/observation time. Unknown/active idle, stale/future observation, drift, extras or multiple residents block. One-second evidence freshness and ten-second action deadlines are conservative local policy, not backend atomicity guarantees. No supported idle producer or generation/exclusivity authority exists yet; assertions are trusted mock inputs. Identifier lookup remains subject to TOCTOU even with these checks, so exact-instance unload safety and production lifecycle are **not established**.
