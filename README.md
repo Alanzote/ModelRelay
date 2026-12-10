@@ -23,6 +23,8 @@ Open ModelRelay from the tray or Start menu. It launches the configured LM Studi
 
 ## Read in this order
 
+Local discovery has begun: see [Phase 0 findings and next slices](docs/phase0-discovery.md). The located Rust spike establishes offline serialization only; live Rust lifecycle feasibility remains open.
+
 1. [AGENTS.md](AGENTS.md) — implementation rules and first action.
 2. [Architecture](docs/architecture.md) — core, plugin protocol, three separate platform types.
 3. [LM Studio and Rust feasibility](docs/lmstudio-rust.md) — exact profiles, native lifecycle and investigation gates.
