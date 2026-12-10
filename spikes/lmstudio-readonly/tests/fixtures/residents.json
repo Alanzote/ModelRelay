@@ -1,0 +1,1 @@
+{"type":"rpcResult","callId":0,"result":[{"type":"llm","identifier":"fixture-only","modelKey":"fixture/model","instanceReference":"fixture-ref"}]}

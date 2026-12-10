@@ -1,0 +1,1 @@
+{"type":"rpcResult","callId":1,"result":{"fields":[{"key":"llm.load.contextLength","value":65536},{"key":"opaque.hardware.future","value":{"checked":true,"value":[1,false,null]}}]}}

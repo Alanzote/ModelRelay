@@ -79,4 +79,3 @@ R01–R03, live P/D/I/O/W gates: **NOT RUN**. R04: **PARTIAL**, missing live pro
 | Rust spike Cargo.lock | `e2ad532c9a24a382e1839cf767132bf55fed6c3fe9c0b895e04428fde9d6db16` |
 
 All three repository LM Studio reference hashes were rechecked and match [validation.md](validation.md). Both spike profile hashes match their corresponding reference load snapshots.
-
