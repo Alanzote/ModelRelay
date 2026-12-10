@@ -1,4 +1,4 @@
-﻿# Proposed R02/R03 live test authorization plan
+# Proposed R02/R03 live test authorization plan
 
 **PROPOSED ONLY - NOT RUN.** R01 established bounded read-only parity; current Rust code cannot load/unload, forward inference or prove quiescence. This document grants no execution permission. Dependency acquisition and read-only inspection approval do not authorize these tests. No application settings edits, integration/provider/skill edits, saved defaults changes, model downloads or backend service starts/stops are included.
 
@@ -41,3 +41,7 @@ On normal completion, drain and prove idle, then unload only the exact owned tes
 Reload cannot restore original instance identity, active sessions, KV/checkpoint cache or all time-dependent metadata. Snapshot parity is non-atomic and does not establish exact runtime-state restoration. If failure leaves an owned instance busy or quiescence unknown, leave the backend running and report the exact local identity and manual recovery needed; no forced cleanup. A separate restore action requires explicit authorization if it falls outside the approved run policy.
 
 All proposed live operations above remain **NOT RUN**. User approval should follow the completed offline prerequisites and concrete dry-run manifest, plus a fresh decision about the identified external resident. OpenCode/T3 application integration tests and saved-default budget experiments are outside this plan.
+
+## Concrete offline review artifact
+
+The [offline review harness](r02-r03-harness.md) now supplies runnable manifest generation, exact schema preflight and a command for existing authenticated mock lifecycle tests. This supersedes only the earlier statement that no dry-run command exists. There is still no live lifecycle/proxy executor; all proposed live operations remain blocked and NOT RUN. Schema preflight grants no authorization. Historical evidence and unresolved authority gates above remain unchanged.

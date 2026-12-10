@@ -266,3 +266,5 @@ impl Session {
 pub mod offline_lifecycle;
 pub mod profile;
 pub mod transport;
+
+pub mod review_manifest;
