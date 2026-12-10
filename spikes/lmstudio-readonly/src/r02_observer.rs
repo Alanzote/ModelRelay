@@ -12,6 +12,34 @@ pub const SCRIPT: &str = "spikes/lmstudio-readonly/tools/r02-sdk-observer.mjs";
 const SOURCE: &[u8] = include_bytes!("../tools/r02-sdk-observer.mjs");
 pub const SECONDS: u64 = 10;
 
+/// No inherited credentials or Node options. Windows OpenSSL needs its OS root
+/// to locate the system entropy provider; obtain it from the OS, not the environment.
+fn child_environment(command: &mut Command) -> Result<(), Error> {
+    command.env_clear();
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetWindowsDirectoryW(buffer: *mut u16, size: u32) -> u32;
+        }
+        let mut buffer = vec![0u16; 32768];
+        // SAFETY: buffer is writable for the supplied number of UTF-16 elements.
+        let length = unsafe { GetWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+        if length == 0 || length as usize >= buffer.len() {
+            return Err(Error::State);
+        }
+        let directory =
+            std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length as usize]));
+        if !directory.is_absolute() || !directory.is_dir() {
+            return Err(Error::State);
+        }
+        let directory = directory.canonicalize().map_err(|_| Error::State)?;
+        command.env("SystemRoot", directory);
+    }
+    Ok(())
+}
+
 /// Paths/hashes are explicit, externally reviewed claims; child rechecks hashes before import.
 pub fn configuration(
     node: &str,
@@ -148,10 +176,10 @@ fn launch(
         .arg(config["sdk_source"].as_str().ok_or(Error::State)?)
         .arg(config["sdk_sha256"].as_str().ok_or(Error::State)?)
         .arg(config["node_sha256"].as_str().ok_or(Error::State)?)
-        .env_clear()
         .stdin(Stdio::null())
         .stdout(file)
         .stderr(Stdio::null());
+    child_environment(&mut command)?;
     run_child(
         command,
         output,
@@ -309,7 +337,11 @@ mod tests {
         ));
         std::fs::create_dir(&base).unwrap();
         for (n, source, ok) in [
-            (0, "process.stdout.write('{\"ok\":true}')", true),
+            (
+                0,
+                "import {randomBytes} from 'node:crypto'; if(randomBytes(18).length!==18 || Object.keys(process.env).some(k=>k.toLowerCase()!=='systemroot')) process.exit(1); process.stdout.write('{\"ok\":true}')",
+                true,
+            ),
             (1, "setInterval(()=>{},1000)", false),
             (2, "process.exit(1)", false),
             (3, "process.stdout.write('malformed')", false),
@@ -323,10 +355,10 @@ mod tests {
             let mut command = Command::new("C:/Program Files/nodejs/node.exe");
             command
                 .arg(&script)
-                .env_clear()
                 .stdin(Stdio::null())
                 .stdout(file)
                 .stderr(Stdio::null());
+            child_environment(&mut command).unwrap();
             let start = Instant::now();
             let result = run_child(
                 command,
