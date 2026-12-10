@@ -1,0 +1,24 @@
+{
+  "providers": {
+    "modelrelay": {
+      "name": "ModelRelay (Local)",
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": {"baseURL": "http://127.0.0.1:1236/v1"},
+      "body": {"reasoning_effort": "high"},
+      "models": {
+        "qwen-architect": {
+          "name": "ModelRelay Architect - 512K",
+          "capabilities": {"tools": true, "input": ["text"], "output": ["text"]},
+          "compatibility": {"reasoningField": "reasoning_content"},
+          "limit": {"context": 524288, "output": 32768}
+        },
+        "qwen-developer": {
+          "name": "ModelRelay Developer - 64K",
+          "capabilities": {"tools": true, "input": ["text"], "output": ["text"]},
+          "compatibility": {"reasoningField": "reasoning_content"},
+          "limit": {"context": 65536, "output": 32768}
+        }
+      }
+    }
+  }
+}

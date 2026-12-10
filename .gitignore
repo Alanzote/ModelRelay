@@ -1,0 +1,11 @@
+/target/
+/local/
+/logs/
+/backups/
+/plugin-state/
+/install-receipts/
+/.modelrelay/
+*.local.toml
+*.local.json
+.env
+.env.*
