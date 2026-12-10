@@ -1,4 +1,4 @@
-//! Offline HTTP/1 transport experiment. No listener, backend lifecycle or logging API.
+//! Offline HTTP/1 transport experiment. No executable, backend lifecycle or logging API.
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -12,14 +12,14 @@ use std::{
     net::SocketAddr,
     pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll},
     time::Duration,
 };
 use tokio::{
-    net::TcpStream,
+    net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore},
     time::{Instant, Sleep, timeout},
 };
@@ -53,6 +53,7 @@ pub struct Transport {
     waiting: Arc<AtomicUsize>,
     prepared: Arc<AtomicUsize>,
     queue_limit: usize,
+    retained: Arc<Mutex<Option<OwnedSemaphorePermit>>>,
 }
 struct Waiting(Arc<AtomicUsize>);
 impl Drop for Waiting {
@@ -61,7 +62,8 @@ impl Drop for Waiting {
     }
 }
 struct Lease {
-    _permit: OwnedSemaphorePermit,
+    permit: Option<OwnedSemaphorePermit>,
+    retained: Arc<Mutex<Option<OwnedSemaphorePermit>>>,
     blocked: Arc<AtomicUsize>,
     complete: bool,
 }
@@ -69,6 +71,7 @@ impl Drop for Lease {
     fn drop(&mut self) {
         self.blocked
             .store(if self.complete { 2 } else { 3 }, Ordering::SeqCst);
+        *self.retained.lock().unwrap() = self.permit.take();
     }
 }
 impl Transport {
@@ -92,6 +95,7 @@ impl Transport {
             waiting: Arc::new(AtomicUsize::new(0)),
             prepared: Arc::new(AtomicUsize::new(0)),
             queue_limit,
+            retained: Arc::new(Mutex::new(None)),
         })
     }
     pub fn is_blocked(&self) -> bool {
@@ -113,6 +117,13 @@ impl Transport {
         self.waiting.load(Ordering::SeqCst)
     }
     pub async fn forward(&self, request: Request<Incoming>) -> Result<Response<Output>, Error> {
+        self.forward_tracked(request, None).await
+    }
+    async fn forward_tracked(
+        &self,
+        request: Request<Incoming>,
+        tracking: Option<Tracking>,
+    ) -> Result<Response<Output>, Error> {
         if request.method() != hyper::Method::POST
             || request.uri().path_and_query().map(|p| p.as_str()) != Some("/v1/chat/completions")
         {
@@ -132,9 +143,10 @@ impl Transport {
             .and_then(|v| v.as_str())
             .ok_or_else(fault)?;
         let model = self.routes.get(route).ok_or_else(fault)?;
+        let route = route.to_owned();
         json["model"] = serde_json::Value::String(model.clone());
         let bytes = serde_json::to_vec(&json)?;
-        if self.is_blocked() {
+        if self.state() == GateState::Uncertain {
             return Err(fault());
         }
         let previous = self.waiting.fetch_add(1, Ordering::SeqCst);
@@ -148,12 +160,16 @@ impl Transport {
             return Err(fault());
         }
         self.blocked.store(1, Ordering::SeqCst);
-        let lease = Lease {
-            _permit: permit,
+        let mut lease = Lease {
+            permit: Some(permit),
+            retained: self.retained.clone(),
             blocked: self.blocked.clone(),
             complete: false,
         };
-        self.prepared.fetch_add(1, Ordering::SeqCst);
+        let id = self.prepared.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(tracking) = tracking {
+            *tracking.lock().unwrap() = Some(Exchange { id, route });
+        }
         strip_hop_headers(&mut parts.headers);
         // Caller credentials and arbitrary extension headers never cross this boundary.
         parts
@@ -178,6 +194,10 @@ impl Transport {
         let response = timeout(WAIT, sender.send_request(request)).await??;
         let (mut parts, body) = response.into_parts();
         strip_hop_headers(&mut parts.headers);
+        if body.is_end_stream() {
+            lease.complete = true;
+            lease.blocked.store(2, Ordering::SeqCst);
+        }
         Ok(Response::from_parts(
             parts,
             Guarded {
@@ -191,6 +211,164 @@ impl Transport {
         ))
     }
 }
+/// Explicit configured identity snapshot; no hardware inspection is performed here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub profile_fingerprint: String,
+    pub backend_generation: u64,
+}
+struct Exchange {
+    id: usize,
+    route: String,
+}
+type Tracking = Arc<Mutex<Option<Exchange>>>;
+
+/// Evidence that an owned, keepalive-disabled Hyper connection finished successfully.
+/// This is socket-write completion, not remote consumption or backend idle evidence.
+/// No production method can use it to reset the gate.
+pub struct Completion {
+    exchange_id: usize,
+    route: String,
+    binding: Binding,
+    transport: Transport,
+    expires: Instant,
+}
+impl Completion {
+    pub fn exchange_id(&self) -> usize {
+        self.exchange_id
+    }
+    pub fn route(&self) -> &str {
+        &self.route
+    }
+    pub fn binding(&self) -> &Binding {
+        &self.binding
+    }
+    pub fn expired(&self) -> bool {
+        Instant::now() >= self.expires
+    }
+    pub fn state(&self) -> GateState {
+        self.transport.state()
+    }
+}
+
+/// Bounded offline listener harness, without a serve binary or background tasks.
+/// Each invocation owns exactly one accepted connection and its service future.
+/// Dropping it cancels that exact connection, including a queued forward future.
+pub struct Sessions {
+    listener: TcpListener,
+    transport: Transport,
+    ingress: Arc<Semaphore>,
+    bindings: BTreeMap<String, Binding>,
+}
+impl Sessions {
+    pub fn new(
+        listener: TcpListener,
+        transport: Transport,
+        cap: usize,
+        bindings: BTreeMap<String, Binding>,
+    ) -> Result<Self, Error> {
+        let address = listener.local_addr()?;
+        if !address.ip().is_loopback()
+            || address.port() == 0
+            || cap == 0
+            || cap > 64
+            || bindings.len() != transport.routes.len()
+            || transport.routes.keys().any(|route| {
+                bindings
+                    .get(route)
+                    .is_none_or(|b| b.profile_fingerprint.is_empty())
+            })
+        {
+            return Err(fault());
+        }
+        Ok(Self {
+            listener,
+            transport,
+            ingress: Arc::new(Semaphore::new(cap)),
+            bindings,
+        })
+    }
+    pub fn local_addr(&self) -> Result<SocketAddr, Error> {
+        Ok(self.listener.local_addr()?)
+    }
+    pub async fn accept_and_serve(&self) -> Result<Completion, Error> {
+        let (socket, _) = self.listener.accept().await?;
+        // Admission precedes Hyper allocation/parsing and request body collection.
+        // Over-capacity sockets close immediately; no error response allocation.
+        let _admission = self.ingress.clone().try_acquire_owned()?;
+        let tracking = Arc::new(Mutex::new(None));
+        let mut guard = SessionGuard {
+            transport: self.transport.clone(),
+            tracking: tracking.clone(),
+            successful: false,
+        };
+        let transport = self.transport.clone();
+        let service_tracking = tracking.clone();
+        let service = hyper::service::service_fn(move |request| {
+            let transport = transport.clone();
+            let tracking = service_tracking.clone();
+            async move {
+                let response = transport
+                    .forward_tracked(request, Some(tracking))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Response::builder()
+                            .status(400)
+                            .body(
+                                Full::new(Bytes::new())
+                                    .map_err(|e: std::convert::Infallible| match e {})
+                                    .boxed_unsync(),
+                            )
+                            .unwrap()
+                    });
+                Ok::<_, std::convert::Infallible>(response)
+            }
+        });
+        let mut builder = hyper::server::conn::http1::Builder::new();
+        builder
+            .keep_alive(false)
+            .half_close(false)
+            .max_buf_size(HEADER_BUFFER)
+            .max_headers(HEADER_COUNT);
+        // Absolute whole-connection lifetime also bounds initial header waiting.
+        // No detached connection/service tasks exist at this boundary.
+        timeout(
+            Duration::from_secs(12),
+            builder.serve_connection(TokioIo::new(socket), service),
+        )
+        .await??;
+        if self.transport.state() != GateState::AwaitingVerification {
+            return Err(fault());
+        }
+        let exchange = tracking.lock().unwrap().take().ok_or_else(fault)?;
+        let binding = self
+            .bindings
+            .get(&exchange.route)
+            .ok_or_else(fault)?
+            .clone();
+        guard.successful = true;
+        Ok(Completion {
+            exchange_id: exchange.id,
+            route: exchange.route,
+            binding,
+            transport: self.transport.clone(),
+            expires: Instant::now() + WAIT,
+        })
+    }
+}
+struct SessionGuard {
+    transport: Transport,
+    tracking: Tracking,
+    successful: bool,
+}
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        if !self.successful && self.tracking.lock().unwrap().is_some() {
+            self.transport.blocked.store(3, Ordering::SeqCst);
+        }
+    }
+}
+
 /// HTTP entity bytes are preserved; HTTP/1 wire framing is regenerated by Hyper.
 pub fn strip_hop_headers(headers: &mut HeaderMap) {
     let nominated: Vec<HeaderName> = headers
@@ -264,6 +442,10 @@ impl Body for Guarded {
                     self.lease.blocked.store(3, Ordering::SeqCst);
                     Poll::Ready(Some(Err(fault())))
                 } else {
+                    if self.body.is_end_stream() {
+                        self.lease.complete = true;
+                        self.lease.blocked.store(2, Ordering::SeqCst);
+                    }
                     Poll::Ready(Some(Ok(frame)))
                 }
             }
@@ -368,7 +550,8 @@ mod terminal_tests {
                         body: response.into_body(),
                         failed: false,
                         lease: Lease {
-                            _permit: gate.acquire_owned().await.unwrap(),
+                            permit: Some(gate.acquire_owned().await.unwrap()),
+                            retained: Arc::new(Mutex::new(None)),
                             blocked: blocked.clone(),
                             complete: false,
                         },
@@ -398,3 +581,6 @@ mod terminal_tests {
             });
     }
 }
+
+#[cfg(test)]
+mod session_tests;
