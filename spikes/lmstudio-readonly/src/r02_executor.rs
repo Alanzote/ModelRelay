@@ -334,6 +334,20 @@ impl Run<'_> {
         }
         Ok(())
     }
+    /// One read-only observation; never grants idle, ownership or cancellation authority.
+    pub(crate) fn cancellation_snapshot(
+        &mut self,
+        identity: &Value,
+        profile: &ValidatedProfile,
+    ) -> Result<Value, Error> {
+        self.exact(identity, profile)?;
+        let mut parameter = specifier(identity);
+        parameter["throwIfNotFound"] = json!(true);
+        let state = self.rpc("getInstanceProcessingState", Some(parameter), READ_SECONDS)?;
+        Ok(
+            json!({"event":"post_cancel_snapshot","same_identity_full40":true,"candidate_idle_only":idle(&state),"cancellation_correlation":"UNSUPPORTED","release_authority":false}),
+        )
+    }
     pub(crate) fn remaining(&self) -> Duration {
         self.total.saturating_duration_since(Instant::now())
     }
@@ -1199,6 +1213,20 @@ mod tests {
         let (result, unloads, loads) = mock_work(0, &mut work, true);
         assert!(result.is_err());
         assert_eq!((unloads, loads, count), (0, 1, 1));
+    }
+    #[test]
+    fn cancelled_http_owned_work_keeps_native_model_resident() {
+        let (result, unloads, loads) = mock_work(
+            0,
+            &mut |_, _, _| {
+                let measured = crate::r03_cancellation::offline_fixture(false);
+                assert_eq!(measured["p04_fail_closed"], true);
+                Err(Error::State)
+            },
+            true,
+        );
+        assert!(result.is_err());
+        assert_eq!((unloads, loads), (0, 1));
     }
     #[test]
     fn owned_work_error_never_unloads_or_continues() {

@@ -280,4 +280,5 @@ pub mod r02_executor;
 pub mod r02_observer;
 pub mod review_manifest;
 
+pub mod r03_cancellation;
 pub mod r03_harness;

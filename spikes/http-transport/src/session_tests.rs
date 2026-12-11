@@ -539,3 +539,60 @@ fn unexpected_experimental_request_never_prepares() {
         assert_eq!(f.sessions.transport.prepared(), 0);
     });
 }
+
+#[test]
+fn active_data_then_queued_close_and_active_drop_hold_single_lease() {
+    run(async {
+        let f = fixture_mode(3, Mode::Stall).await;
+        let active = serve(&f.sessions);
+        let socket = TcpStream::connect(f.sessions.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(socket))
+            .await
+            .unwrap();
+        let driver = Driver(tokio::spawn(async move {
+            let _ = connection.await;
+        }));
+        let response = sender
+            .send_request(
+                Request::post("/v1/chat/completions")
+                    .header("host", "localhost")
+                    .body(Full::new(Bytes::from_static(
+                        br#"{"model":"route","messages":[]}"#,
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let mut body = response.into_body();
+        let first = timeout(WAIT, body.frame()).await.unwrap().unwrap().unwrap();
+        assert_eq!(first.data_ref().unwrap().as_ref(), b"initial");
+        assert!(!body.is_end_stream());
+        let waiting = serve(&f.sessions);
+        let queued_socket = request(&f.sessions).await;
+        queued(&f.sessions.transport, 1).await;
+        assert_eq!(f.sessions.transport.prepared(), 1);
+        drop(queued_socket);
+        assert!(timeout(WAIT, waiting).await.unwrap().unwrap().is_err());
+        queued(&f.sessions.transport, 0).await;
+        assert_eq!(f.sessions.transport.state(), GateState::Active);
+        drop(body);
+        drop(sender);
+        drop(driver);
+        assert!(timeout(WAIT, active).await.unwrap().unwrap().is_err());
+        assert_eq!(f.sessions.transport.state(), GateState::Uncertain);
+        let token = Completion {
+            exchange_id: 1,
+            route: "route".into(),
+            binding: f.sessions.bindings["route"].clone(),
+            transport: f.sessions.transport.clone(),
+            expires: Instant::now() + WAIT,
+        };
+        // Even hypothetical matching idle cannot authorize release after an uncertain cut.
+        assert!(verify(&f.sessions.transport, &token, &proof(&token)).is_err());
+        assert_eq!(f.sessions.transport.gate.available_permits(), 0);
+        assert_eq!(f.sessions.transport.prepared(), 1);
+        assert_eq!(f.sessions.transport.queued(), 0);
+    });
+}
