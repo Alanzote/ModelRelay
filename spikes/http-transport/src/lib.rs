@@ -49,6 +49,7 @@ pub struct Transport {
     limits: Limits,
     witness: Option<Arc<Mutex<Vec<u8>>>>,
     expected_request: Arc<Mutex<Option<serde_json::Value>>>,
+    fixed_budget: Arc<Mutex<Option<(serde_json::Value, usize)>>>,
     endpoint: SocketAddr,
     routes: Arc<BTreeMap<String, String>>,
     gate: Arc<Semaphore>,
@@ -111,6 +112,7 @@ impl Transport {
             limits: Limits::default(),
             witness: None,
             expected_request: Arc::new(Mutex::new(None)),
+            fixed_budget: Arc::new(Mutex::new(None)),
             endpoint,
             routes: Arc::new(routes),
             gate: Arc::new(Semaphore::new(1)),
@@ -177,6 +179,15 @@ impl Transport {
             && json != expected
         {
             return Err(fault());
+        }
+        {
+            let mut budget = self.fixed_budget.lock().unwrap();
+            if let Some((expected, remaining)) = budget.as_mut() {
+                if *remaining == 0 || json != *expected {
+                    return Err(fault());
+                }
+                *remaining -= 1;
+            }
         }
         let route = json
             .get("model")
@@ -356,7 +367,7 @@ impl Drop for Completion {
 /// Each invocation owns exactly one accepted connection and its service future.
 /// Dropping it cancels that exact connection, including a queued forward future.
 pub struct Sessions {
-    listener: TcpListener,
+    listener: Arc<TcpListener>,
     transport: Transport,
     ingress: Arc<Semaphore>,
     bindings: BTreeMap<String, Binding>,
@@ -364,6 +375,15 @@ pub struct Sessions {
 impl Sessions {
     pub fn new(
         listener: TcpListener,
+        transport: Transport,
+        cap: usize,
+        bindings: BTreeMap<String, Binding>,
+    ) -> Result<Self, Error> {
+        Self::new_shared(Arc::new(listener), transport, cap, bindings)
+    }
+    /// Retain the same exclusively bound listener across bounded phases.
+    pub fn new_shared(
+        listener: Arc<TcpListener>,
         transport: Transport,
         cap: usize,
         bindings: BTreeMap<String, Binding>,
@@ -400,6 +420,19 @@ impl Sessions {
             return Err(fault());
         }
         *expected = Some(value);
+        Ok(())
+    }
+    /// Finite identical synthetic requests; exhaustion rejects before prepare.
+    #[cfg(feature = "experimental-harness")]
+    pub fn expect_fixed_budget(&self, value: serde_json::Value, count: usize) -> Result<(), Error> {
+        if self.transport.state() != GateState::Ready || count == 0 || count > 10 {
+            return Err(fault());
+        }
+        let mut budget = self.transport.fixed_budget.lock().unwrap();
+        if budget.is_some() || self.transport.expected_request.lock().unwrap().is_some() {
+            return Err(fault());
+        }
+        *budget = Some((value, count));
         Ok(())
     }
     pub fn local_addr(&self) -> Result<SocketAddr, Error> {

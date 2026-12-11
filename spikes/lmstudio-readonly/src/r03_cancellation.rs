@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, net::SocketAddr, path::Path, time::Duration};
 use tokio::net::{TcpListener, TcpStream};
 const ROUTE: &str = "modelrelay-r03-cancellation";
 const TOTAL: u64 = 600;
-fn request() -> Value {
+pub(crate) fn request() -> Value {
     json!({"model":ROUTE,"messages":[{"role":"user","content":"Write the integers from 1 through 500, one integer per line. Continue until 500 without commentary."}],"max_tokens":512,"reasoning_effort":"high","stream":true,"stream_options":{"include_usage":true}})
 }
 pub fn plan(run: &str, model: &str, expires: u64, observation: &Value) -> Result<Value, Error> {
@@ -113,6 +113,20 @@ pub(crate) async fn exercise(
     identifier: &str,
     fingerprint: String,
 ) -> Result<Value, Error> {
+    exercise_shared(
+        std::sync::Arc::new(listener),
+        backend,
+        identifier,
+        fingerprint,
+    )
+    .await
+}
+pub(crate) async fn exercise_shared(
+    listener: std::sync::Arc<TcpListener>,
+    backend: SocketAddr,
+    identifier: &str,
+    fingerprint: String,
+) -> Result<Value, Error> {
     let transport = Transport::new(
         backend,
         BTreeMap::from([(ROUTE.into(), identifier.into())]),
@@ -120,7 +134,7 @@ pub(crate) async fn exercise(
     )
     .map_err(|_| Error::State)?
     .bounded_experiment();
-    let sessions = Sessions::new(
+    let sessions = Sessions::new_shared(
         listener,
         transport.clone(),
         1,

@@ -34,6 +34,10 @@ Local discovery has begun: see [Phase 0 findings and next slices](docs/phase0-di
 7. [Evidence](docs/evidence.md) — historical experiments, limitations and provenance.
 8. [Reference validation](docs/validation.md) — integrity checks and scope of validation.
 
+Developer-only consolidated qualification preparation is documented in
+[the bounded batch runbook](docs/consolidated-qualification-batch.md).
+Its native/HTTP mocks are offline evidence; the live batch is NOT RUN.
+
 Reference snapshots under `reference/` are supplied for reproducibility; not automatically applied. Original prototype: `<prototype-dir>`. Locate existing Rust feasibility and Track B work before duplicating them; their completion was not established at handoff. Keep original prototype and any user projects unchanged. Use this repository as the new implementation workspace.
 
 ## Suggested initial Codex instruction

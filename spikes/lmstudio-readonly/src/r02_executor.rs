@@ -351,6 +351,10 @@ impl Run<'_> {
     pub(crate) fn remaining(&self) -> Duration {
         self.total.saturating_duration_since(Instant::now())
     }
+    #[cfg(test)]
+    pub(crate) fn test_journal(&mut self, file: Option<std::fs::File>) {
+        self.journal.file = file;
+    }
     pub(crate) fn safe_event(&mut self, event: Value) -> Result<(), Error> {
         self.journal.record(event)
     }
@@ -360,6 +364,15 @@ impl Run<'_> {
 pub(crate) fn developer_scope(
     m: &Value,
     root: &Path,
+    work: &mut OwnedWork<'_>,
+) -> Result<Value, Error> {
+    owned_scope(m, root, &[m["profile"].clone()], 600, work)
+}
+pub(crate) fn owned_scope(
+    m: &Value,
+    root: &Path,
+    profiles: &[Value],
+    seconds: u64,
     work: &mut OwnedWork<'_>,
 ) -> Result<Value, Error> {
     disk(root)?;
@@ -377,19 +390,25 @@ pub(crate) fn developer_scope(
         file: Some(file),
         bytes: 0,
     };
-    journal.record(json!({"event":"approved_run_start","schema":m["schema"],"run_uuid":m["run_uuid"],"model_key":m["model_key"],"profile":m["profile"],"observer":m["observer"],"limits":m["limits"]}))?;
-    let total = Instant::now() + Duration::from_secs(600);
+    if m["schema"] == "modelrelay-qualification-batch-v1" {
+        journal.record(crate::qualification_batch::start_event(m))?;
+    } else {
+        journal.record(json!({"event":"approved_run_start","schema":m["schema"],"run_uuid":m["run_uuid"],"model_key":m["model_key"],"profile":m["profile"],"observer":m["observer"],"limits":m["limits"]}))?;
+    }
+    let total = Instant::now() + Duration::from_secs(seconds);
     observer::preflight(
         root,
         &m["observer"],
         &directory.join("sdk-preflight.json"),
         total.min(Instant::now() + Duration::from_secs(observer::SECONDS)),
     )?;
+    let mut observation_sequence = 0;
     let mut observe = |_: &Value| {
+        observation_sequence += 1;
         observer::observe(
             root,
             &m["observer"],
-            &directory.join("sdk-developer.json"),
+            &directory.join(format!("sdk-{observation_sequence}.json")),
             total,
         )
     };
@@ -407,12 +426,19 @@ pub(crate) fn developer_scope(
             observation: &m["observer"],
             observe: &mut observe,
         };
-        run.cycle_with(
-            m["model_key"].as_str().ok_or(Error::State)?,
-            &m["profile"],
-            root,
-            work,
-        )
+        let mut results = Vec::new();
+        for profile in profiles {
+            if m["schema"] == "modelrelay-qualification-batch-v1" {
+                crate::qualification_batch::disk(root)?;
+            }
+            results.push(run.cycle_with(
+                m["model_key"].as_str().ok_or(Error::State)?,
+                profile,
+                root,
+                work,
+            )?);
+        }
+        Ok(json!(results))
     })();
     match result {
         Ok(_) => {
@@ -568,7 +594,7 @@ fn execute_at_with(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{
         net::TcpListener,
@@ -680,6 +706,14 @@ mod tests {
         work: &mut OwnedWork<'_>,
         developer_only: bool,
     ) -> (Result<Value, Error>, usize, usize) {
+        mock_profiles(fault, work, developer_only, None)
+    }
+    pub(crate) fn mock_profiles(
+        fault: u8,
+        work: &mut OwnedWork<'_>,
+        developer_only: bool,
+        profiles: Option<Value>,
+    ) -> (Result<Value, Error>, usize, usize) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let unloads = Arc::new(AtomicUsize::new(0));
@@ -695,6 +729,10 @@ mod tests {
         .unwrap();
         if developer_only {
             m["profiles"] = json!([m["profiles"][1].clone()]);
+        }
+        let batch = profiles.is_some();
+        if let Some(profiles) = profiles {
+            m["profiles"] = profiles;
         }
         let server_m = m.clone();
         let server = thread::spawn(move || {
@@ -867,7 +905,13 @@ mod tests {
             &root,
             addr,
             &format!("ws://{addr}/llm"),
-            Duration::from_millis(if fault == 6 { 70 } else { 1800 }),
+            Duration::from_millis(if fault == 6 {
+                70
+            } else if batch {
+                10000
+            } else {
+                1800
+            }),
             &mut Journal {
                 file: None,
                 bytes: 0,

@@ -21,18 +21,21 @@ const TOOL: &str = "Call fixture_echo exactly once with value fixture. Do not ca
 pub enum ExperimentMode {
     FullFive,
     ToolFollowup,
+    ProxyFour,
 }
 impl ExperimentMode {
     fn name(self) -> &'static str {
         match self {
             Self::FullFive => "full-five",
             Self::ToolFollowup => "tool-followup",
+            Self::ProxyFour => "proxy-four",
         }
     }
     fn parse(value: &Value) -> Result<Self, Error> {
         match value.as_str() {
             Some("full-five") => Ok(Self::FullFive),
             Some("tool-followup") => Ok(Self::ToolFollowup),
+            Some("proxy-four") => Ok(Self::ProxyFour),
             _ => Err(Error::State),
         }
     }
@@ -40,10 +43,11 @@ impl ExperimentMode {
         match self {
             Self::FullFive => 5,
             Self::ToolFollowup => 2,
+            Self::ProxyFour => 4,
         }
     }
 }
-fn requests() -> Value {
+pub(crate) fn requests() -> Value {
     let simple = json!({"model":ROUTE,"messages":[{"role":"user","content":LITERAL}],"max_tokens":256,"reasoning_effort":"high","stream":false});
     let mut sse = simple.clone();
     sse["stream"] = json!(true);
@@ -70,6 +74,12 @@ pub fn plan_for_mode(
             .retain(|key, _| matches!(key.as_str(), "proxy_tool" | "proxy_followup"));
     }
 
+    if mode == ExperimentMode::ProxyFour {
+        definitions
+            .as_object_mut()
+            .ok_or(Error::State)?
+            .remove("direct_baseline");
+    }
     let mut profile = r02["profiles"][1].clone();
     profile["temporary_identifier"] = json!(format!("modelrelay-r03-developer-{run}"));
     Ok(
@@ -112,7 +122,7 @@ impl Drop for Driver {
         self.0.abort();
     }
 }
-async fn request(address: SocketAddr, value: Value) -> Result<(u16, Vec<u8>), Error> {
+pub(crate) async fn request(address: SocketAddr, value: Value) -> Result<(u16, Vec<u8>), Error> {
     let bytes = serde_json::to_vec(&value).map_err(|_| Error::Malformed)?;
     if bytes.len() > 16384 {
         return Err(Error::TooLarge);
@@ -151,11 +161,11 @@ async fn request(address: SocketAddr, value: Value) -> Result<(u16, Vec<u8>), Er
     .to_vec();
     Ok((status, body))
 }
-struct Adapter<'a, 'b> {
-    run: &'a mut lifecycle::Run<'b>,
-    identity: &'a Value,
-    profile: &'a ValidatedProfile,
-    binding: Binding,
+pub(crate) struct Adapter<'a, 'b> {
+    pub(crate) run: &'a mut lifecycle::Run<'b>,
+    pub(crate) identity: &'a Value,
+    pub(crate) profile: &'a ValidatedProfile,
+    pub(crate) binding: Binding,
 }
 impl ExperimentalIdleAdapter for Adapter<'_, '_> {
     fn inspect_same_owned_idle(
@@ -167,7 +177,7 @@ impl ExperimentalIdleAdapter for Adapter<'_, '_> {
         Ok(self.binding.clone())
     }
 }
-fn shape(bytes: &[u8], streaming: bool, cap: u64, tool_scenario: bool) -> bool {
+pub(crate) fn shape(bytes: &[u8], streaming: bool, cap: u64, tool_scenario: bool) -> bool {
     if !streaming {
         return serde_json::from_slice::<Value>(bytes)
             .ok()
@@ -240,7 +250,13 @@ fn no_actual_tool_calls(message: &Value) -> bool {
     )
 }
 
-fn diagnostics(bytes: &[u8], streaming: bool, cap: u64, tool: bool, status: u16) -> Value {
+pub(crate) fn diagnostics(
+    bytes: &[u8],
+    streaming: bool,
+    cap: u64,
+    tool: bool,
+    status: u16,
+) -> Value {
     let parsed = serde_json::from_slice::<Value>(bytes).ok();
     if status != 200 {
         let class = match parsed.as_ref().and_then(|v| {
@@ -428,7 +444,20 @@ fn followup(bytes: &[u8]) -> Option<Value> {
         json!({"model":ROUTE,"max_tokens":256,"reasoning_effort":"high","stream":false,"messages":[{"role":"user","content":TOOL},message,{"role":"tool","tool_call_id":id,"content":"fixture"}]}),
     )
 }
-async fn exchange(sessions: &Sessions, value: Value) -> Result<(Completion, u16, Vec<u8>), Error> {
+pub(crate) async fn exchange(
+    sessions: &Sessions,
+    value: Value,
+) -> Result<(Completion, u16, Vec<u8>), Error> {
+    let (completion, status, body, equal) = exchange_observation(sessions, value).await?;
+    if !equal {
+        return Err(Error::InvalidResult);
+    }
+    Ok((completion, status, body))
+}
+pub(crate) async fn exchange_observation(
+    sessions: &Sessions,
+    value: Value,
+) -> Result<(Completion, u16, Vec<u8>, bool), Error> {
     sessions
         .expect_fixed_request(value.clone())
         .map_err(|_| Error::State)?;
@@ -446,15 +475,13 @@ async fn exchange(sessions: &Sessions, value: Value) -> Result<(Completion, u16,
         .await
         .map_err(|_| Error::State)?;
     let (status, body) = (&mut client.0).await.map_err(|_| Error::State)??;
-    if completion
+    let equal = completion
         .transient_upstream_bytes()
         .map_err(|_| Error::State)?
-        != body
-    {
-        return Err(Error::InvalidResult);
-    }
-    Ok((completion, status, body))
+        == body;
+    Ok((completion, status, body, equal))
 }
+
 fn bind_before_backend<T>(
     address: SocketAddr,
     work: impl FnOnce(std::net::TcpListener) -> Result<T, Error>,
@@ -504,6 +531,26 @@ pub(crate) fn infer(
     runtime: &tokio::runtime::Runtime,
     mode: ExperimentMode,
 ) -> Result<Value, Error> {
+    infer_shared(
+        run,
+        identity,
+        profile,
+        std::sync::Arc::new(listener),
+        backend,
+        runtime,
+        mode,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn infer_shared(
+    run: &mut lifecycle::Run<'_>,
+    identity: &Value,
+    profile: &ValidatedProfile,
+    listener: std::sync::Arc<TcpListener>,
+    backend: SocketAddr,
+    runtime: &tokio::runtime::Runtime,
+    mode: ExperimentMode,
+) -> Result<Value, Error> {
     let binding = Binding {
         profile_fingerprint: crate::profile::fingerprint(profile.native())
             .map_err(|_| Error::State)?,
@@ -519,7 +566,7 @@ pub(crate) fn infer(
     )
     .map_err(|_| Error::State)?
     .bounded_experiment();
-    let sessions = Sessions::new(
+    let sessions = Sessions::new_shared(
         listener,
         transport,
         1,
@@ -548,7 +595,7 @@ pub(crate) fn infer(
             }
             let mut next = None;
             let scenarios = ["proxy_nonstream", "proxy_sse", "proxy_tool", "proxy_followup"];
-            let scenarios = if mode == ExperimentMode::FullFive { &scenarios[..] } else { &scenarios[2..] };
+            let scenarios = if mode == ExperimentMode::ToolFollowup { &scenarios[2..] } else { &scenarios[..] };
             for name in scenarios {
                 let value = if *name == "proxy_followup" {
                     match next.take() {

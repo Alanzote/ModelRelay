@@ -596,3 +596,48 @@ fn active_data_then_queued_close_and_active_drop_hold_single_lease() {
         assert_eq!(f.sessions.transport.queued(), 0);
     });
 }
+
+#[cfg(feature = "experimental-harness")]
+#[test]
+fn finite_batch_budget_rejects_mismatch_and_exhaustion_before_prepare() {
+    run(async {
+        for wrong in [false, true] {
+            let f = fixture_options(1, Mode::Full, Some(1024)).await;
+            f.sessions.expect_fixed_budget(serde_json::json!({"model":"route","messages":if wrong {serde_json::json!(["wrong"])}else{serde_json::json!([])}}),1).unwrap();
+            let server = serve(&f.sessions);
+            let mut socket = request(&f.sessions).await;
+            let mut received = Vec::new();
+            tokio::io::AsyncReadExt::read_to_end(&mut socket, &mut received)
+                .await
+                .unwrap();
+            let result = server.await.unwrap();
+            if wrong {
+                assert!(result.is_err());
+                assert_eq!(f.sessions.transport.prepared(), 0);
+            } else {
+                let completion = result.unwrap();
+                verify(&f.sessions.transport, &completion, &proof(&completion)).unwrap();
+                let server = serve(&f.sessions);
+                let mut socket = request(&f.sessions).await;
+                let mut received = Vec::new();
+                tokio::io::AsyncReadExt::read_to_end(&mut socket, &mut received)
+                    .await
+                    .unwrap();
+                assert!(server.await.unwrap().is_err());
+                assert_eq!(f.sessions.transport.prepared(), 1);
+            }
+        }
+    });
+}
+#[test]
+fn shared_listener_remains_exclusively_bound_between_phases() {
+    run(async {
+        let f = fixture(1).await;
+        let listener = f.sessions.listener.clone();
+        let address = listener.local_addr().unwrap();
+        drop(f);
+        assert!(TcpListener::bind(address).await.is_err());
+        drop(listener);
+        assert!(TcpListener::bind(address).await.is_ok());
+    });
+}

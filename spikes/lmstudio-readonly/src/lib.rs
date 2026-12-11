@@ -282,3 +282,5 @@ pub mod review_manifest;
 
 pub mod r03_cancellation;
 pub mod r03_harness;
+
+pub mod qualification_batch;
