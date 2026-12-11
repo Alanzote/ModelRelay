@@ -16,7 +16,7 @@ Independent offline verification compared the manifest, journal and SDK capture:
 | Proxy nonstream | 200 | 790 | false | 23 | `tools_absent` | true |
 | Proxy SSE | 200 | 21018 | true | 59 | none | true |
 | Named fixture tool | 400 | 93 | false | unavailable | `http_error` | true |
-| Fixed fixture followup | — | — | NOT RUN | — | Stopped after HTTP error | — |
+| Fixed fixture followup | - | - | NOT RUN | - | Stopped after HTTP error | - |
 
 Both nonstream diagnostics had valid JSON, stop finish, usage within cap and exact fixture content. Their strict `tools_absent` predicate was false. Source checks absence of the `tool_calls` property itself; this observation does **not** prove an actual unsolicited tool call, because null/empty property values also fail it. The discarded bodies cannot now distinguish those cases. No acceptance predicate was changed.
 
@@ -28,7 +28,7 @@ The journal contains 14 records: four inference intents, four completed scenario
 
 ## Current cleanup context
 
-The sole authorized read-only recovery process ran `00:15:46.6112121Z`–`00:15:46.7541738Z`, 137 ms, exit 0, empty stderr. It used only listLoaded and the returned exact handle for identity, load configuration and processing reads. Exactly one resident matched the journal identity and full40 profile, processing status idle and queued zero. This is a snapshot after continuity loss, not renewed ownership. No adopt, unload, inference, reload or cleanup mutation followed. Further cleanup needs separate user authority.
+The sole authorized read-only recovery process ran `00:15:46.6112121Z`-`00:15:46.7541738Z`, 137 ms, exit 0, empty stderr. It used only listLoaded and the returned exact handle for identity, load configuration and processing reads. Exactly one resident matched the journal identity and full40 profile, processing status idle and queued zero. This is a snapshot after continuity loss, not renewed ownership. No adopt, unload, inference, reload or cleanup mutation followed. Further cleanup needs separate user authority.
 
 Ignored evidence: `local/r03-executor/1d2e70e0-99b1-45d4-80a1-6660d9992207/journal.jsonl`, `sdk-preflight.json`, `sdk-developer.json`; `local/r03-diagnostic-{manifest,consent,refresh,hashes,empty-port,independent-summary,recovery-safe,recovery-private}.json`, execution/stream files and developer-only verification/recovery scripts. The manifest stores only reviewed synthetic requests. SDK and recovery captures contain local identity/config metadata. No live inference prompts, responses, tool arguments, raw errors or credentials were persisted. Result stdout was empty and stderr was the fixed sanitized blocked message.
 
