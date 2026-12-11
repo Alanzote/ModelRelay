@@ -23,7 +23,7 @@ fn requests() -> Value {
     let mut sse = simple.clone();
     sse["stream"] = json!(true);
     sse["stream_options"] = json!({"include_usage":true});
-    let tool = json!({"model":ROUTE,"messages":[{"role":"user","content":TOOL}],"max_tokens":512,"reasoning_effort":"high","stream":false,"tools":[{"type":"function","function":{"name":"fixture_echo","description":"Synthetic fixture; never executed.","parameters":{"type":"object","properties":{"value":{"type":"string","enum":["fixture"]}},"required":["value"],"additionalProperties":false}}}],"tool_choice":{"type":"function","function":{"name":"fixture_echo"}}});
+    let tool = json!({"model":ROUTE,"messages":[{"role":"user","content":TOOL}],"max_tokens":512,"reasoning_effort":"high","stream":false,"tools":[{"type":"function","function":{"name":"fixture_echo","description":"Synthetic fixture; never executed.","parameters":{"type":"object","properties":{"value":{"type":"string","enum":["fixture"]}},"required":["value"],"additionalProperties":false}}}],"tool_choice":"required"});
     json!({"direct_baseline":simple,"proxy_nonstream":simple,"proxy_sse":sse,"proxy_tool":tool,"proxy_followup":{"model":ROUTE,"max_tokens":256,"reasoning_effort":"high","stream":false,"messages":"exact tool request user message, unchanged observed assistant tool call with validated fixture arguments, fixture tool result mapped to observed ID","fixture_result":"fixture"}})
 }
 pub fn plan(run: &str, model: &str, expires: u64, observation: &Value) -> Result<Value, Error> {
@@ -31,7 +31,7 @@ pub fn plan(run: &str, model: &str, expires: u64, observation: &Value) -> Result
     let mut profile = r02["profiles"][1].clone();
     profile["temporary_identifier"] = json!(format!("modelrelay-r03-developer-{run}"));
     Ok(
-        json!({"schema":"modelrelay-r03-bounded-v2","evidence_schema":"safe-diagnostics-v1","run_uuid":run,"model_key":model,"expires_unix":expires,"observer":observation,"profile":profile,"backend_native":"ws://127.0.0.1:1234/llm","backend_http":"127.0.0.1:1234","proxy":"127.0.0.1:1237","route":ROUTE,"requests":requests(),"limits":{"total_seconds":TOTAL,"max_requests":5,"context_allocation":65536,"max_output_tokens":512,"max_request_bytes":16384,"max_response_bytes":MAX_BYTES,"header_seconds":90,"body_seconds":90,"connection_seconds":190,"admission":1,"retries":0},"experimental_operator_idle_policy":true,"risk":"operator exclusive-use isolated window; no native lease/generation; idle snapshot and identifier-only unload TOCTOU remain","saved_defaults":"unchanged; saved reasoning budget8192; no numeric reasoning-budget override","recovery":"on any transport/control error stop; leave backend running; no next inference or unload; ignored local journal grants no later authority","scope":"one Developer startup load, exact40 including8threads, SDK observation, five synthetic requests maximum, normal verified-idle cleanup only; no cancellations, transitions, agent runtime, arbitrary tool execution or application configuration"}),
+        json!({"schema":"modelrelay-r03-bounded-v3","evidence_schema":"safe-diagnostics-v2","compatibility_contract":"lmstudio-required-single-fixture-no-actual-tools-v1","run_uuid":run,"model_key":model,"expires_unix":expires,"observer":observation,"profile":profile,"backend_native":"ws://127.0.0.1:1234/llm","backend_http":"127.0.0.1:1234","proxy":"127.0.0.1:1237","route":ROUTE,"requests":requests(),"limits":{"total_seconds":TOTAL,"max_requests":5,"context_allocation":65536,"max_output_tokens":512,"max_request_bytes":16384,"max_response_bytes":MAX_BYTES,"header_seconds":90,"body_seconds":90,"connection_seconds":190,"admission":1,"retries":0},"experimental_operator_idle_policy":true,"risk":"operator exclusive-use isolated window; no native lease/generation; idle snapshot and identifier-only unload TOCTOU remain","saved_defaults":"unchanged; saved reasoning budget8192; no numeric reasoning-budget override","recovery":"on any transport/control error stop; leave backend running; no next inference or unload; ignored local journal grants no later authority","scope":"one Developer startup load, exact40 including8threads, SDK observation, five synthetic requests maximum, normal verified-idle cleanup only; no cancellations, transitions, agent runtime, arbitrary tool execution or application configuration"}),
     )
 }
 pub fn authorize(manifest: &[u8], receipt: &[u8], token: &str, now: u64) -> Result<Value, Error> {
@@ -137,7 +137,7 @@ fn shape(bytes: &[u8], streaming: bool, cap: u64, tool_scenario: bool) -> bool {
                         followup(bytes).is_some()
                     } else {
                         v["choices"][0]["finish_reason"] == "stop"
-                            && v["choices"][0]["message"].get("tool_calls").is_none()
+                            && no_actual_tool_calls(&v["choices"][0]["message"])
                             && v["choices"][0]["message"]["content"]
                                 .as_str()
                                 .is_some_and(|s| s.trim() == "fixture")
@@ -177,6 +177,26 @@ fn shape(bytes: &[u8], streaming: bool, cap: u64, tool_scenario: bool) -> bool {
 }
 
 // Diagnostic output contains only fixed categories, booleans and bounded counts.
+fn tool_calls_shape(message: &Value) -> (&'static str, Option<usize>) {
+    if !message.is_object() {
+        return ("invalid", None);
+    }
+    match message.get("tool_calls") {
+        None => ("absent", Some(0)),
+        Some(Value::Null) => ("null", Some(0)),
+        Some(Value::Array(a)) if a.is_empty() => ("empty_array", Some(0)),
+        Some(Value::Array(a)) => ("nonempty_array", Some(a.len().min(2))),
+        Some(_) => ("invalid", None),
+    }
+}
+
+fn no_actual_tool_calls(message: &Value) -> bool {
+    matches!(
+        tool_calls_shape(message).0,
+        "absent" | "null" | "empty_array"
+    )
+}
+
 fn diagnostics(bytes: &[u8], streaming: bool, cap: u64, tool: bool, status: u16) -> Value {
     let parsed = serde_json::from_slice::<Value>(bytes).ok();
     if status != 200 {
@@ -199,7 +219,7 @@ fn diagnostics(bytes: &[u8], streaming: bool, cap: u64, tool: bool, status: u16)
                     .or_else(|| v["error"]["message"].as_str())
             })
             .unwrap_or("");
-        return json!({"version":"safe-diagnostics-v1","accepted":false,"reasons":["http_error"],"http_error_class":class,"message_hints_only":{"references_tool_choice":message.contains("tool_choice"),"references_tools":message.contains("tools"),"references_max_tokens":message.contains("max_tokens")}});
+        return json!({"version":"safe-diagnostics-v2","accepted":false,"reasons":["http_error"],"http_error_class":class,"message_hints_only":{"references_tool_choice":message.contains("tool_choice"),"references_tools":message.contains("tools"),"references_max_tokens":message.contains("max_tokens"),"references_quoted_none":message.contains("\"none\"") || message.contains("'none'"),"references_quoted_auto":message.contains("\"auto\"") || message.contains("'auto'"),"references_quoted_required":message.contains("\"required\"") || message.contains("'required'")}});
     }
     let mut reasons = Vec::<&str>::new();
     let mut stop = false;
@@ -267,7 +287,7 @@ fn diagnostics(bytes: &[u8], streaming: bool, cap: u64, tool: bool, status: u16)
     } else if !usage {
         reasons.push("usage_over_cap");
     }
-    let mut out = json!({"version":"safe-diagnostics-v1","accepted":shape(bytes,streaming,cap,tool),"finish_reason":finish,"completion_tokens_capped":tokens,"usage_within_cap":usage,"json_valid":valid});
+    let mut out = json!({"version":"safe-diagnostics-v2","accepted":shape(bytes,streaming,cap,tool),"finish_reason":finish,"completion_tokens_capped":tokens,"usage_within_cap":usage,"json_valid":valid});
     if streaming {
         if !stop {
             reasons.push("stop_finish_missing");
@@ -283,6 +303,11 @@ fn diagnostics(bytes: &[u8], streaming: bool, cap: u64, tool: bool, status: u16)
     } else {
         let v = parsed.as_ref().unwrap_or(&Value::Null);
         let m = &v["choices"][0]["message"];
+        let (calls_shape, count) = tool_calls_shape(m);
+        out["tool_calls_shape"] = json!(calls_shape);
+        out["tools_absent"] = json!(m.is_object() && m.get("tool_calls").is_none());
+        out["tool_calls_count_capped"] = json!(count);
+        out["no_actual_tool_calls"] = json!(no_actual_tool_calls(m));
         if !m.is_object() {
             reasons.push("message_missing_or_invalid");
         }
@@ -322,7 +347,7 @@ fn diagnostics(bytes: &[u8], streaming: bool, cap: u64, tool: bool, status: u16)
                     "content_exact_match",
                     m["content"].as_str().is_some_and(|s| s.trim() == "fixture"),
                 ),
-                ("tools_absent", m.get("tool_calls").is_none()),
+                ("no_actual_tool_calls", no_actual_tool_calls(m)),
             ]
         };
         for (k, b) in checks {
@@ -540,6 +565,91 @@ mod tests {
         json!({"schema":"modelrelay-r03-operator-consent-v1","reviewed_manifest":m,"approval_token":"reviewed-operator-token","operator_cleared_empty":true,"operator_exclusive_use_assumption":true,"accept_identifier_unload_toctou":true,"experimental_operator_idle_policy":true,"sdk_source_rechecked":"2.1.0 d44c6732b8d7abe4061cf42887dd95c537e2b85ad8000b83d25e7ed706a37b66"})
     }
     #[test]
+    fn reviewed_no_actual_calls_contract_and_safe_shape() {
+        let base = json!({"choices":[{"finish_reason":"stop","message":{"content":"fixture"}}],"usage":{"completion_tokens":8}});
+        for (field, expected, count, accepted) in [
+            (None, "absent", Some(0), true),
+            (Some(Value::Null), "null", Some(0), true),
+            (Some(json!([])), "empty_array", Some(0), true),
+            (
+                Some(
+                    json!([{"id":"fixture-id","type":"function","function":{"name":"fixture_echo","arguments":"{\"value\":\"fixture\"}"}}]),
+                ),
+                "nonempty_array",
+                Some(1),
+                false,
+            ),
+            (
+                Some(
+                    json!([{"id":"PRIVATE_SENTINEL","function":{"arguments":"PRIVATE_SENTINEL"}}]),
+                ),
+                "nonempty_array",
+                Some(1),
+                false,
+            ),
+            (
+                Some(json!([null, null, null])),
+                "nonempty_array",
+                Some(2),
+                false,
+            ),
+            (
+                Some(json!({"PRIVATE_SENTINEL":true})),
+                "invalid",
+                None,
+                false,
+            ),
+            (Some(json!("PRIVATE_SENTINEL")), "invalid", None, false),
+            (Some(json!(false)), "invalid", None, false),
+            (Some(json!(1)), "invalid", None, false),
+        ] {
+            let mut v = base.clone();
+            if let Some(field) = field {
+                v["choices"][0]["message"]["tool_calls"] = field;
+            }
+            let bytes = serde_json::to_vec(&v).unwrap();
+            assert_eq!(shape(&bytes, false, 256, false), accepted);
+            let d = diagnostics(&bytes, false, 256, false, 200);
+            assert_eq!(d["tool_calls_shape"], expected);
+            assert_eq!(d["tool_calls_count_capped"], json!(count));
+            assert_eq!(d["no_actual_tool_calls"], accepted);
+            assert_eq!(d["tools_absent"], expected == "absent");
+            assert_eq!(d["accepted"], accepted);
+            assert!(!d.to_string().contains("PRIVATE_SENTINEL"));
+            // Neutral representation cannot bypass literal, finish or usage.
+            for pointer in [
+                "/choices/0/message/content",
+                "/choices/0/finish_reason",
+                "/usage/completion_tokens",
+            ] {
+                let mut invalid = v.clone();
+                *invalid.pointer_mut(pointer).unwrap() = Value::Null;
+                assert!(!shape(
+                    &serde_json::to_vec(&invalid).unwrap(),
+                    false,
+                    256,
+                    false
+                ));
+            }
+        }
+        assert_eq!(tool_calls_shape(&Value::Null), ("invalid", None));
+        let m = manifest();
+        assert_eq!(m["schema"], "modelrelay-r03-bounded-v3");
+        assert_eq!(m["requests"]["proxy_tool"]["tool_choice"], "required");
+        let mut old = m.clone();
+        old["schema"] = json!("modelrelay-r03-bounded-v2");
+        assert!(
+            authorize(
+                &serde_json::to_vec(&old).unwrap(),
+                &serde_json::to_vec(&consent(&old)).unwrap(),
+                "reviewed-operator-token",
+                1000
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn safe_diagnostic_failure_branches() {
         let base = json!({"choices":[{"finish_reason":"stop","message":{"content":"fixture"}}],"usage":{"completion_tokens":8}});
         for (field, value, reason) in [
@@ -595,6 +705,16 @@ mod tests {
             assert_eq!(d["message_hints_only"]["references_tool_choice"],true);
             assert!(!d.to_string().contains("PRIVATE_SENTINEL"));
         }
+        let d = diagnostics(br#"{"error":"PRIVATE_SENTINEL tool_choice: expected \"none\", \"auto\", or \"required\""}"#, false, 512, true, 400);
+        for key in [
+            "references_quoted_none",
+            "references_quoted_auto",
+            "references_quoted_required",
+        ] {
+            assert_eq!(d["message_hints_only"][key], true);
+        }
+        assert_eq!(d["http_error_class"], "unrecognized_json_error");
+        assert!(!d.to_string().contains("PRIVATE_SENTINEL"));
         let mut v = base;
         v["choices"][0]["message"]["tool_calls"] = json!([{"id":"PRIVATE_SENTINEL","type":"PRIVATE_SENTINEL","function":{"name":"PRIVATE_SENTINEL","arguments":"PRIVATE_SENTINEL"}}]);
         let bytes = serde_json::to_vec(&v).unwrap();
@@ -638,7 +758,7 @@ mod tests {
             assert!(!d.to_string().contains("PRIVATE_SENTINEL"));
         }
         let d = diagnostics(&bytes, false, 256, false, 200);
-        assert_eq!(d["tools_absent"], false);
+        assert_eq!(d["no_actual_tool_calls"], false);
     }
 
     #[test]

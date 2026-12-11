@@ -899,10 +899,13 @@ mod tests {
                                 let response = if index==2 {
                                     "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"PRIVATE_REASONING_SENTINEL\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":8,\"completion_tokens\":8}}\n\ndata: [DONE]\n\n".to_string()
                                 } else if index==3 {
+                                    assert_eq!(value["tool_choice"], "required");
+                                    assert_eq!(value["tools"].as_array().unwrap().len(), 1);
+                                    assert_eq!(value["tools"][0]["function"]["name"], "fixture_echo");
                                     json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"fixture-call-id","type":"function","function":{"name":"fixture_echo","arguments":"{\"value\":\"fixture\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"total_tokens":8,"completion_tokens":8}}).to_string()
                                 } else {
                                     if index==4 {assert_eq!(value["messages"][2]["tool_call_id"],"fixture-call-id");assert_eq!(value["messages"][2]["content"],"fixture");}
-                                    json!({"choices":[{"message":{"role":"assistant","content":"fixture"},"finish_reason":"stop"}],"usage":{"total_tokens":8,"completion_tokens":8}}).to_string()
+                                    json!({"choices":[{"message":{"role":"assistant","content":"fixture","tool_calls":if index==0 {Value::Null}else{json!([])}},"finish_reason":"stop"}],"usage":{"total_tokens":8,"completion_tokens":8}}).to_string()
                                 };
                                 Ok::<_,std::convert::Infallible>(Response::new(Full::new(Bytes::from(response))))
                             }
@@ -930,10 +933,19 @@ mod tests {
                 .filter(|v| v["event"] == "scenario_verdict")
                 .collect();
             assert_eq!(verdicts.len(), 5);
+            assert_eq!(verdicts[0]["diagnostics"]["tool_calls_shape"], "null");
+            assert_eq!(
+                verdicts[1]["diagnostics"]["tool_calls_shape"],
+                "empty_array"
+            );
+            assert_eq!(
+                verdicts[4]["diagnostics"]["tool_calls_shape"],
+                "empty_array"
+            );
             assert!(
                 verdicts
                     .iter()
-                    .all(|v| v["diagnostics"]["version"] == "safe-diagnostics-v1")
+                    .all(|v| v["diagnostics"]["version"] == "safe-diagnostics-v2")
             );
             assert!(!journal_text.contains("PRIVATE_REASONING_SENTINEL"));
             assert!(!journal_text.contains("fixture-call-id"));
@@ -1029,7 +1041,7 @@ mod tests {
             assert!(
                 verdicts
                     .iter()
-                    .all(|v| v["diagnostics"]["version"] == "safe-diagnostics-v1")
+                    .all(|v| v["diagnostics"]["version"] == "safe-diagnostics-v2")
             );
             assert!(!journal_text.contains("PRIVATE_REASONING_SENTINEL"));
             assert!(!journal_text.contains("fixture-call-id"));
