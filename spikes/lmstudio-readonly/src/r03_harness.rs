@@ -31,7 +31,7 @@ pub fn plan(run: &str, model: &str, expires: u64, observation: &Value) -> Result
     let mut profile = r02["profiles"][1].clone();
     profile["temporary_identifier"] = json!(format!("modelrelay-r03-developer-{run}"));
     Ok(
-        json!({"schema":"modelrelay-r03-bounded-v1","run_uuid":run,"model_key":model,"expires_unix":expires,"observer":observation,"profile":profile,"backend_native":"ws://127.0.0.1:1234/llm","backend_http":"127.0.0.1:1234","proxy":"127.0.0.1:1237","route":ROUTE,"requests":requests(),"limits":{"total_seconds":TOTAL,"max_requests":5,"context_allocation":65536,"max_output_tokens":512,"max_request_bytes":16384,"max_response_bytes":MAX_BYTES,"header_seconds":90,"body_seconds":90,"connection_seconds":190,"admission":1,"retries":0},"experimental_operator_idle_policy":true,"risk":"operator exclusive-use isolated window; no native lease/generation; idle snapshot and identifier-only unload TOCTOU remain","saved_defaults":"unchanged; saved reasoning budget8192; no numeric reasoning-budget override","recovery":"on any transport/control error stop; leave backend running; no next inference or unload; ignored local journal grants no later authority","scope":"one Developer startup load, exact40 including8threads, SDK observation, five synthetic requests maximum, normal verified-idle cleanup only; no cancellations, transitions, agent runtime, arbitrary tool execution or application configuration"}),
+        json!({"schema":"modelrelay-r03-bounded-v2","evidence_schema":"safe-diagnostics-v1","run_uuid":run,"model_key":model,"expires_unix":expires,"observer":observation,"profile":profile,"backend_native":"ws://127.0.0.1:1234/llm","backend_http":"127.0.0.1:1234","proxy":"127.0.0.1:1237","route":ROUTE,"requests":requests(),"limits":{"total_seconds":TOTAL,"max_requests":5,"context_allocation":65536,"max_output_tokens":512,"max_request_bytes":16384,"max_response_bytes":MAX_BYTES,"header_seconds":90,"body_seconds":90,"connection_seconds":190,"admission":1,"retries":0},"experimental_operator_idle_policy":true,"risk":"operator exclusive-use isolated window; no native lease/generation; idle snapshot and identifier-only unload TOCTOU remain","saved_defaults":"unchanged; saved reasoning budget8192; no numeric reasoning-budget override","recovery":"on any transport/control error stop; leave backend running; no next inference or unload; ignored local journal grants no later authority","scope":"one Developer startup load, exact40 including8threads, SDK observation, five synthetic requests maximum, normal verified-idle cleanup only; no cancellations, transitions, agent runtime, arbitrary tool execution or application configuration"}),
     )
 }
 pub fn authorize(manifest: &[u8], receipt: &[u8], token: &str, now: u64) -> Result<Value, Error> {
@@ -175,6 +175,167 @@ fn shape(bytes: &[u8], streaming: bool, cap: u64, tool_scenario: bool) -> bool {
     }
     done && finish && usage && reasoning
 }
+
+// Diagnostic output contains only fixed categories, booleans and bounded counts.
+fn diagnostics(bytes: &[u8], streaming: bool, cap: u64, tool: bool, status: u16) -> Value {
+    let parsed = serde_json::from_slice::<Value>(bytes).ok();
+    if status != 200 {
+        let class = match parsed.as_ref().and_then(|v| {
+            v["error"]["code"]
+                .as_str()
+                .or_else(|| v["error"]["type"].as_str())
+        }) {
+            Some("unsupported_tool_choice") => "unsupported_tool_choice",
+            Some("invalid_request") | Some("invalid_request_error") => "invalid_request",
+            Some("model_not_found") => "model_not_found",
+            _ if parsed.is_some() => "unrecognized_json_error",
+            _ => "invalid_json_error",
+        };
+        let message = parsed
+            .as_ref()
+            .and_then(|v| {
+                v["error"]
+                    .as_str()
+                    .or_else(|| v["error"]["message"].as_str())
+            })
+            .unwrap_or("");
+        return json!({"version":"safe-diagnostics-v1","accepted":false,"reasons":["http_error"],"http_error_class":class,"message_hints_only":{"references_tool_choice":message.contains("tool_choice"),"references_tools":message.contains("tools"),"references_max_tokens":message.contains("max_tokens")}});
+    }
+    let mut reasons = Vec::<&str>::new();
+    let mut stop = false;
+    let mut usage = false;
+    let mut reasoning = false;
+    let mut done = false;
+    let mut finish = "missing_or_invalid";
+    let mut tokens = None;
+    let mut valid = true;
+    let values: Vec<Value> = if streaming {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => text
+                .lines()
+                .filter_map(|line| {
+                    let data = line.strip_prefix("data: ")?;
+                    if data == "[DONE]" {
+                        done = true;
+                        return None;
+                    }
+                    match serde_json::from_str(data) {
+                        Ok(v) => Some(v),
+                        Err(_) => {
+                            valid = false;
+                            None
+                        }
+                    }
+                })
+                .collect(),
+            Err(_) => {
+                valid = false;
+                Vec::new()
+            }
+        }
+    } else {
+        if parsed.is_none() {
+            valid = false;
+        }
+        parsed.clone().into_iter().collect()
+    };
+    for v in &values {
+        if let Some(n) = v["usage"]["completion_tokens"].as_u64() {
+            usage |= n <= cap;
+            tokens = Some(n.min(cap.saturating_add(1)));
+        }
+        if let Some(f) = v["choices"][0]["finish_reason"].as_str() {
+            finish = match f {
+                "stop" => "stop",
+                "length" => "length",
+                "tool_calls" => "tool_calls",
+                "content_filter" => "content_filter",
+                _ => "other",
+            };
+            stop |= f == "stop";
+        }
+        let d = &v["choices"][0]["delta"];
+        reasoning |= ["reasoning_content", "reasoning"]
+            .iter()
+            .any(|k| d[k].as_str().is_some_and(|s| !s.is_empty()));
+    }
+    if !valid {
+        reasons.push("invalid_json_or_utf8");
+    }
+    if tokens.is_none() {
+        reasons.push("usage_missing_or_invalid");
+    } else if !usage {
+        reasons.push("usage_over_cap");
+    }
+    let mut out = json!({"version":"safe-diagnostics-v1","accepted":shape(bytes,streaming,cap,tool),"finish_reason":finish,"completion_tokens_capped":tokens,"usage_within_cap":usage,"json_valid":valid});
+    if streaming {
+        if !stop {
+            reasons.push("stop_finish_missing");
+        }
+        if !done {
+            reasons.push("done_missing");
+        }
+        if !reasoning {
+            reasons.push("reasoning_nonempty_missing");
+        }
+        out["done"] = json!(done);
+        out["reasoning_nonempty"] = json!(reasoning);
+    } else {
+        let v = parsed.as_ref().unwrap_or(&Value::Null);
+        let m = &v["choices"][0]["message"];
+        if !m.is_object() {
+            reasons.push("message_missing_or_invalid");
+        }
+        let checks: Vec<(&str, bool)> = if tool {
+            let c = &m["tool_calls"][0];
+            let args = c["function"]["arguments"].as_str();
+            let a = args.and_then(|s| serde_json::from_str::<Value>(s).ok());
+            vec![
+                (
+                    "tool_count_one",
+                    m["tool_calls"].as_array().is_some_and(|a| a.len() == 1),
+                ),
+                (
+                    "tool_finish_matches",
+                    v["choices"][0]["finish_reason"] == "tool_calls",
+                ),
+                (
+                    "tool_id_valid",
+                    c["id"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty() && s.len() <= 256),
+                ),
+                ("tool_type_matches", c["type"] == "function"),
+                ("tool_name_matches", c["function"]["name"] == "fixture_echo"),
+                ("args_json_valid", a.is_some()),
+                (
+                    "args_unique",
+                    args.is_some_and(|a| lifecycle::parse(a.as_bytes()).is_ok()),
+                ),
+                ("args_matches", a == Some(json!({"value":"fixture"}))),
+                ("tool_fixture_mapping", followup(bytes).is_some()),
+            ]
+        } else {
+            vec![
+                ("stop_finish_matches", stop),
+                (
+                    "content_exact_match",
+                    m["content"].as_str().is_some_and(|s| s.trim() == "fixture"),
+                ),
+                ("tools_absent", m.get("tool_calls").is_none()),
+            ]
+        };
+        for (k, b) in checks {
+            out[k] = json!(b);
+            if !b {
+                reasons.push(k);
+            }
+        }
+    }
+    out["reasons"] = json!(reasons);
+    out
+}
+
 fn followup(bytes: &[u8]) -> Option<Value> {
     let v = lifecycle::parse(bytes).ok()?;
     let message = &v["choices"][0]["message"];
@@ -305,7 +466,7 @@ pub(crate) fn infer(
             let (status, body) = request(backend, baseline).await?;
             run.inspect_owned_idle(identity, profile)?;
             let valid_baseline = shape(&body, false, 256, false);
-            run.safe_event(json!({"event":"scenario_verdict","scenario":"direct_baseline","request":1,"status":status,"bytes":body.len(),"schema":valid_baseline,"comparison":"independent generation; no exact byte claim"}))?;
+            run.safe_event(json!({"event":"scenario_verdict","scenario":"direct_baseline","request":1,"status":status,"bytes":body.len(),"schema":valid_baseline,"diagnostics":diagnostics(&body,false,256,false,status),"comparison":"independent generation; no exact byte claim"}))?;
             if status != 200 {
                 return Err(Error::InvalidResult);
             }
@@ -337,7 +498,7 @@ pub(crate) fn infer(
                 completion.experimental_operator_verify(&mut Adapter {
                     run, identity, profile, binding: binding.clone(),
                 }).map_err(|_| Error::State)?;
-                run.safe_event(json!({"event":"scenario_verdict","scenario":name,"request":index+2,"status":status,"bytes":body.len(),"same_exchange_entity_equal":true,"schema":semantic,"tool_fixture_mapping":if *name=="proxy_tool" {Some(next.is_some())}else{None},"verdict":if status==200 && semantic {"PASS"}else{"PARTIAL"}}))?;
+                run.safe_event(json!({"event":"scenario_verdict","scenario":name,"request":index+2,"status":status,"bytes":body.len(),"same_exchange_entity_equal":true,"schema":semantic,"diagnostics":diagnostics(&body,*name=="proxy_sse",cap,*name=="proxy_tool",status),"tool_fixture_mapping":if *name=="proxy_tool" {Some(next.is_some())}else{None},"verdict":if status==200 && semantic {"PASS"}else{"PARTIAL"}}))?;
                 if status != 200 {
                     return Err(Error::InvalidResult);
                 }
@@ -378,6 +539,108 @@ mod tests {
     fn consent(m: &Value) -> Value {
         json!({"schema":"modelrelay-r03-operator-consent-v1","reviewed_manifest":m,"approval_token":"reviewed-operator-token","operator_cleared_empty":true,"operator_exclusive_use_assumption":true,"accept_identifier_unload_toctou":true,"experimental_operator_idle_policy":true,"sdk_source_rechecked":"2.1.0 d44c6732b8d7abe4061cf42887dd95c537e2b85ad8000b83d25e7ed706a37b66"})
     }
+    #[test]
+    fn safe_diagnostic_failure_branches() {
+        let base = json!({"choices":[{"finish_reason":"stop","message":{"content":"fixture"}}],"usage":{"completion_tokens":8}});
+        for (field, value, reason) in [
+            ("finish_reason", json!("length"), "stop_finish_matches"),
+            ("content", json!("PRIVATE_SENTINEL"), "content_exact_match"),
+        ] {
+            let mut v = base.clone();
+            if field == "content" {
+                v["choices"][0]["message"][field] = value;
+            } else {
+                v["choices"][0][field] = value;
+            }
+            let d = diagnostics(&serde_json::to_vec(&v).unwrap(), false, 256, false, 200);
+            assert!(d["reasons"].as_array().unwrap().contains(&json!(reason)));
+            assert!(!d.to_string().contains("PRIVATE_SENTINEL"));
+            assert_eq!(d["accepted"], false);
+        }
+        for (usage, reason) in [
+            (Value::Null, "usage_missing_or_invalid"),
+            (json!({"completion_tokens":999999}), "usage_over_cap"),
+        ] {
+            let mut v = base.clone();
+            v["usage"] = usage;
+            let d = diagnostics(&serde_json::to_vec(&v).unwrap(), false, 256, false, 200);
+            assert!(d["reasons"].as_array().unwrap().contains(&json!(reason)));
+        }
+        let d=diagnostics(b"data: {\"choices\":[{\"finish_reason\":\"length\",\"delta\":{\"reasoning\":null}}]}\n\n",true,256,false,200);
+        for reason in [
+            "stop_finish_missing",
+            "done_missing",
+            "reasoning_nonempty_missing",
+            "usage_missing_or_invalid",
+        ] {
+            assert!(d["reasons"].as_array().unwrap().contains(&json!(reason)));
+        }
+        for (body, class) in [
+            (b"PRIVATE_SENTINEL".as_slice(), "invalid_json_error"),
+            (
+                br#"{"error":{"code":"PRIVATE_SENTINEL","message":"PRIVATE_SENTINEL"}}"#,
+                "unrecognized_json_error",
+            ),
+            (
+                br#"{"error":{"code":"unsupported_tool_choice","message":"PRIVATE_SENTINEL"}}"#,
+                "unsupported_tool_choice",
+            ),
+        ] {
+            let d = diagnostics(body, false, 512, true, 400);
+            assert_eq!(d["http_error_class"], class);
+            assert!(!d.to_string().contains("PRIVATE_SENTINEL"));
+        }
+        for body in [br#"{"error":"PRIVATE_SENTINEL tool_choice tools max_tokens"}"#.as_slice(), br#"{"error":{"type":"invalid_request_error","message":"PRIVATE_SENTINEL tool_choice"}}"#] {
+            let d=diagnostics(body,false,512,true,400);
+            assert_eq!(d["message_hints_only"]["references_tool_choice"],true);
+            assert!(!d.to_string().contains("PRIVATE_SENTINEL"));
+        }
+        let mut v = base;
+        v["choices"][0]["message"]["tool_calls"] = json!([{"id":"PRIVATE_SENTINEL","type":"PRIVATE_SENTINEL","function":{"name":"PRIVATE_SENTINEL","arguments":"PRIVATE_SENTINEL"}}]);
+        let bytes = serde_json::to_vec(&v).unwrap();
+        let d = diagnostics(&bytes, false, 512, true, 200);
+        assert!(!d.to_string().contains("PRIVATE_SENTINEL"));
+        for k in [
+            "tool_finish_matches",
+            "tool_type_matches",
+            "tool_name_matches",
+            "args_json_valid",
+            "args_unique",
+            "args_matches",
+            "tool_fixture_mapping",
+        ] {
+            assert_eq!(d[k], false);
+        }
+        let fixture = json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"fixture-id","type":"function","function":{"name":"fixture_echo","arguments":"{\"value\":\"fixture\"}"}}]}}],"usage":{"completion_tokens":8}});
+        for (pointer, value, key) in [
+            ("/choices/0/message/tool_calls", json!([]), "tool_count_one"),
+            (
+                "/choices/0/message/tool_calls/0/id",
+                json!(""),
+                "tool_id_valid",
+            ),
+            (
+                "/choices/0/message/tool_calls/0/function/arguments",
+                json!("{\"value\":\"wrong\",\"value\":\"fixture\"}"),
+                "args_unique",
+            ),
+            (
+                "/choices/0/message/tool_calls/0/function/arguments",
+                json!("{\"value\":\"PRIVATE_SENTINEL\"}"),
+                "args_matches",
+            ),
+        ] {
+            let mut v = fixture.clone();
+            *v.pointer_mut(pointer).unwrap() = value;
+            let d = diagnostics(&serde_json::to_vec(&v).unwrap(), false, 512, true, 200);
+            assert_eq!(d[key], false);
+            assert_eq!(d["accepted"], false);
+            assert!(!d.to_string().contains("PRIVATE_SENTINEL"));
+        }
+        let d = diagnostics(&bytes, false, 256, false, 200);
+        assert_eq!(d["tools_absent"], false);
+    }
+
     #[test]
     fn exact_five_request_plan_and_separate_consent_fail_closed() {
         let m = manifest();

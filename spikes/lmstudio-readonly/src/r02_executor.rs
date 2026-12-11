@@ -897,7 +897,7 @@ mod tests {
                                 assert_eq!(value["model"],expected);
                                 assert_eq!(value["max_tokens"],if index==3 {512}else{256});
                                 let response = if index==2 {
-                                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"fixture\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":8,\"completion_tokens\":8}}\n\ndata: [DONE]\n\n".to_string()
+                                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"PRIVATE_REASONING_SENTINEL\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":8,\"completion_tokens\":8}}\n\ndata: [DONE]\n\n".to_string()
                                 } else if index==3 {
                                     json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"fixture-call-id","type":"function","function":{"name":"fixture_echo","arguments":"{\"value\":\"fixture\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"total_tokens":8,"completion_tokens":8}}).to_string()
                                 } else {
@@ -912,7 +912,31 @@ mod tests {
                 });
                 (listener,address,server)
             });
+            let journal_path = std::env::temp_dir().join(format!(
+                "modelrelay-r03-diagnostics-{}.jsonl",
+                std::process::id()
+            ));
+            run.journal.file = Some(std::fs::File::create(&journal_path).unwrap());
             let result = crate::r03_harness::infer(run, identity, profile, listener, backend, &rt);
+            run.journal.file = None;
+            let journal_text = std::fs::read_to_string(&journal_path).unwrap();
+            std::fs::remove_file(&journal_path).unwrap();
+            let events: Vec<Value> = journal_text
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let verdicts: Vec<_> = events
+                .iter()
+                .filter(|v| v["event"] == "scenario_verdict")
+                .collect();
+            assert_eq!(verdicts.len(), 5);
+            assert!(
+                verdicts
+                    .iter()
+                    .all(|v| v["diagnostics"]["version"] == "safe-diagnostics-v1")
+            );
+            assert!(!journal_text.contains("PRIVATE_REASONING_SENTINEL"));
+            assert!(!journal_text.contains("fixture-call-id"));
             if result.is_ok() {
                 rt.block_on(server).unwrap();
             } else {
@@ -927,6 +951,100 @@ mod tests {
         let (result, unloads, loads) = mock_work(0, &mut work, true);
         result.unwrap();
         assert_eq!((unloads, loads, count), (1, 1, 1));
+    }
+    #[test]
+    fn owned_developer_http_error_journals_safe_diagnosis_before_block() {
+        let mut count = 0;
+        let mut work = |run: &mut Run<'_>, identity: &Value, profile: &ValidatedProfile| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let (listener,backend,server) = rt.block_on(async {
+                use bytes::Bytes;
+                use http_body_util::{BodyExt,Full};
+                use hyper::{Response,service::service_fn};
+                use hyper_util::rt::TokioIo;
+                let backend = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = backend.local_addr().unwrap();
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let expected = identity["identifier"].clone();
+                let server = tokio::spawn(async move {
+                    for index in 0..4 {
+                        let (socket,_) = backend.accept().await.unwrap();
+                        let expected = expected.clone();
+                        let service=service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+                            let expected=expected.clone();
+                            async move {
+                                let body=request.into_body().collect().await.unwrap().to_bytes();
+                                let value:Value=serde_json::from_slice(&body).unwrap();
+                                assert_eq!(value["model"],expected);
+                                assert_eq!(value["max_tokens"],if index==3 {512}else{256});
+                                let response = if index==2 {
+                                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"PRIVATE_REASONING_SENTINEL\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":8,\"completion_tokens\":8}}\n\ndata: [DONE]\n\n".to_string()
+                                } else if index==3 {
+                                    json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"fixture-call-id","type":"function","function":{"name":"fixture_echo","arguments":"{\"value\":\"fixture\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"total_tokens":8,"completion_tokens":8}}).to_string()
+                                } else {
+                                    if index==4 {assert_eq!(value["messages"][2]["tool_call_id"],"fixture-call-id");assert_eq!(value["messages"][2]["content"],"fixture");}
+                                    json!({"choices":[{"message":{"role":"assistant","content":"fixture"},"finish_reason":"stop"}],"usage":{"total_tokens":8,"completion_tokens":8}}).to_string()
+                                };
+                                let mut response = if index==3 {Response::new(Full::new(Bytes::from(r#"{"error":{"code":"PRIVATE_ERROR_SENTINEL","message":"PRIVATE_ERROR_SENTINEL tool_choice"}}"#)))}else{Response::new(Full::new(Bytes::from(response)))};
+                                if index==3 {*response.status_mut()=hyper::StatusCode::BAD_REQUEST;}
+                                Ok::<_,std::convert::Infallible>(response)
+                            }
+                        });
+                        hyper::server::conn::http1::Builder::new().keep_alive(false).serve_connection(TokioIo::new(socket),service).await.unwrap();
+                    }
+                });
+                (listener,address,server)
+            });
+            let journal_path = std::env::temp_dir().join(format!(
+                "modelrelay-r03-error-diagnostics-{}.jsonl",
+                std::process::id()
+            ));
+            run.journal.file = Some(std::fs::File::create(&journal_path).unwrap());
+            let result = crate::r03_harness::infer(run, identity, profile, listener, backend, &rt);
+            run.journal.file = None;
+            let journal_text = std::fs::read_to_string(&journal_path).unwrap();
+            std::fs::remove_file(&journal_path).unwrap();
+            let events: Vec<Value> = journal_text
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let verdicts: Vec<_> = events
+                .iter()
+                .filter(|v| v["event"] == "scenario_verdict")
+                .collect();
+            assert_eq!(verdicts.len(), 4);
+            assert_eq!(verdicts[3]["status"], 400);
+            assert_eq!(
+                verdicts[3]["diagnostics"]["http_error_class"],
+                "unrecognized_json_error"
+            );
+            assert_eq!(
+                verdicts[3]["diagnostics"]["message_hints_only"]["references_tool_choice"],
+                true
+            );
+            assert!(!journal_text.contains("PRIVATE_ERROR_SENTINEL"));
+            assert!(
+                verdicts
+                    .iter()
+                    .all(|v| v["diagnostics"]["version"] == "safe-diagnostics-v1")
+            );
+            assert!(!journal_text.contains("PRIVATE_REASONING_SENTINEL"));
+            assert!(!journal_text.contains("fixture-call-id"));
+            if result.is_ok() {
+                rt.block_on(server).unwrap();
+            } else {
+                server.abort();
+            }
+            assert!(result.is_err());
+            count += 1;
+            result.map(|_| ())
+        };
+        let (result, unloads, loads) = mock_work(0, &mut work, true);
+        assert!(result.is_err());
+        assert_eq!((unloads, loads, count), (0, 1, 1));
     }
     #[test]
     fn owned_work_error_never_unloads_or_continues() {
