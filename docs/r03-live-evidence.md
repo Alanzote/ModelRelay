@@ -1,6 +1,6 @@
 # Bounded R03 live evidence
 
-**R03 BLOCKED after four requests; partial inference evidence only.** One approved harness attempt on baseline `c735ba10341b37b29f2a63345dc64af7df66abec` ended with native exit 2 and `blocked_uncertain`. No retry, followup, unload or forced cleanup was performed. A separately authorized single read-only postfailure inspection used a fresh SDK guest connection; no inference or mutation followed. The external backend was left running. The exact run-created resident remained at that inspection and requires manual recovery. The journal is not continuing ownership authority.
+**R03 BLOCKED after four requests; partial inference evidence only.** One approved harness attempt on baseline `c735ba10341b37b29f2a63345dc64af7df66abec` ended with native exit 2 and `blocked_uncertain`. No retry, followup, unload or forced cleanup was performed. A separately authorized single read-only postfailure inspection used a fresh SDK guest connection; no inference or mutation followed. The external backend was left running. The exact run-created resident remained at that inspection. A later separately authorized cleanup unloaded it once and verified empty residency; see [cleanup evidence](r03-cleanup-evidence.md). The journal is not continuing ownership authority.
 
 ## Directly measured
 
@@ -48,4 +48,4 @@ The installed hashes, observer script bytes and Developer reference source were 
 
 Operator exclusive use and identifier-only unload TOCTOU were explicitly accepted controlled assumptions. Idle is a snapshot, and the binding nonce is not a backend generation. Preexisting external residents were not adopted or unloaded. No retry was used to obtain passing output; no prompts, caps, protocol or tool schema were adjusted.
 
-Normal verified-idle unload and final-empty verification are **NOT RUN**. Manual recovery must freshly inspect the backend and obtain any required exact-resident authority; do not reuse this journal as unload authorization. Performance beyond total process time, actual hardware effectiveness, cancellation, profile transitions, other platforms, application integration, tray, production readiness are **NOT RUN**. Event-level timing was not measured.
+Original harness normal verified-idle unload and final-empty verification are **NOT RUN**. A later separately authorized recovery performed fresh exact-resident/full40/idle-zero checks, unloaded once and verified empty residency; see [cleanup evidence](r03-cleanup-evidence.md). This did not reuse the journal as unload authorization. Performance beyond total process time, actual hardware effectiveness, cancellation, profile transitions, other platforms, application integration, tray, production readiness are **NOT RUN**. Event-level timing was not measured.
