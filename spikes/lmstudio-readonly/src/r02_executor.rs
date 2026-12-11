@@ -870,6 +870,13 @@ mod tests {
     }
     #[test]
     fn owned_developer_actual_http_sequence_and_fixture_followup() {
+        actual_http_sequence(false);
+    }
+    #[test]
+    fn owned_developer_focused_actual_two_http_requests_and_fixture_followup() {
+        actual_http_sequence(true);
+    }
+    fn actual_http_sequence(focused: bool) {
         let mut count = 0;
         let mut work = |run: &mut Run<'_>, identity: &Value, profile: &ValidatedProfile| {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -886,7 +893,7 @@ mod tests {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let expected = identity["identifier"].clone();
                 let server = tokio::spawn(async move {
-                    for index in 0..5 {
+                    for index in (if focused {3}else{0})..5 {
                         let (socket,_) = backend.accept().await.unwrap();
                         let expected = expected.clone();
                         let service=service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
@@ -895,6 +902,10 @@ mod tests {
                                 let body=request.into_body().collect().await.unwrap().to_bytes();
                                 let value:Value=serde_json::from_slice(&body).unwrap();
                                 assert_eq!(value["model"],expected);
+                                assert_eq!(value["reasoning_effort"], "high");
+                                if index >= 3 { assert_eq!(value["messages"][0]["content"], "Call fixture_echo exactly once with value fixture. Do not call another function. After receiving the fixture result, reply with the single word fixture and nothing else."); }
+                                if index == 4 { assert_eq!(value["messages"][1], json!({"role":"assistant","content":null,"tool_calls":[{"id":"fixture-call-id","type":"function","function":{"name":"fixture_echo","arguments":"{\"value\":\"fixture\"}"}}]})); }
+
                                 assert_eq!(value["max_tokens"],if index==3 {512}else{256});
                                 let response = if index==2 {
                                     "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"PRIVATE_REASONING_SENTINEL\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":8,\"completion_tokens\":8}}\n\ndata: [DONE]\n\n".to_string()
@@ -916,11 +927,23 @@ mod tests {
                 (listener,address,server)
             });
             let journal_path = std::env::temp_dir().join(format!(
-                "modelrelay-r03-diagnostics-{}.jsonl",
+                "modelrelay-r03-diagnostics-{}-{focused}.jsonl",
                 std::process::id()
             ));
             run.journal.file = Some(std::fs::File::create(&journal_path).unwrap());
-            let result = crate::r03_harness::infer(run, identity, profile, listener, backend, &rt);
+            let result = crate::r03_harness::infer(
+                run,
+                identity,
+                profile,
+                listener,
+                backend,
+                &rt,
+                if focused {
+                    crate::r03_harness::ExperimentMode::ToolFollowup
+                } else {
+                    crate::r03_harness::ExperimentMode::FullFive
+                },
+            );
             run.journal.file = None;
             let journal_text = std::fs::read_to_string(&journal_path).unwrap();
             std::fs::remove_file(&journal_path).unwrap();
@@ -932,16 +955,25 @@ mod tests {
                 .iter()
                 .filter(|v| v["event"] == "scenario_verdict")
                 .collect();
-            assert_eq!(verdicts.len(), 5);
-            assert_eq!(verdicts[0]["diagnostics"]["tool_calls_shape"], "null");
+            assert_eq!(verdicts.len(), if focused { 2 } else { 5 });
+            if !focused {
+                assert_eq!(verdicts[0]["diagnostics"]["tool_calls_shape"], "null");
+                assert_eq!(
+                    verdicts[1]["diagnostics"]["tool_calls_shape"],
+                    "empty_array"
+                );
+                assert_eq!(
+                    verdicts[4]["diagnostics"]["tool_calls_shape"],
+                    "empty_array"
+                );
+            }
             assert_eq!(
-                verdicts[1]["diagnostics"]["tool_calls_shape"],
+                verdicts.last().unwrap()["diagnostics"]["tool_calls_shape"],
                 "empty_array"
             );
-            assert_eq!(
-                verdicts[4]["diagnostics"]["tool_calls_shape"],
-                "empty_array"
-            );
+            for (index, verdict) in verdicts.iter().enumerate() {
+                assert_eq!(verdict["request"], index + 1);
+            }
             assert!(
                 verdicts
                     .iter()
@@ -955,14 +987,116 @@ mod tests {
                 server.abort();
             }
             let summary = result?;
-            assert_eq!(summary["requests_sent"], 5);
-            assert_eq!(summary["scenarios_passed"], 5);
+            assert_eq!(summary["requests_sent"], if focused { 2 } else { 5 });
+            assert_eq!(summary["scenarios_passed"], if focused { 2 } else { 5 });
             count += 1;
             Ok(())
         };
         let (result, unloads, loads) = mock_work(0, &mut work, true);
         result.unwrap();
         assert_eq!((unloads, loads, count), (1, 1, 1));
+    }
+    #[test]
+    fn focused_http_negative_contract_and_control_fail_closed() {
+        for fault in 0..12 {
+            let requests = Arc::new(AtomicUsize::new(0));
+            let observed = requests.clone();
+            let mut work = |run: &mut Run<'_>, identity: &Value, profile: &ValidatedProfile| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let observed = observed.clone();
+                let (listener, backend, server) = rt.block_on(async {
+                    use bytes::Bytes;
+                    use http_body_util::Full;
+                    use hyper::{Response, service::service_fn};
+                    use hyper_util::rt::TokioIo;
+                    let backend = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let address = backend.local_addr().unwrap();
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let server = tokio::spawn(async move {
+                        for index in 0..2 {
+                            let (socket, _) = backend.accept().await.unwrap();
+                            observed.fetch_add(1, Ordering::SeqCst);
+                            let service = service_fn(move |_| async move {
+                                let mut response = if index == 0 {
+                                    json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"fixture-call-id","type":"function","function":{"name":"fixture_echo","arguments":"{\"value\":\"fixture\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"completion_tokens":8}})
+                                } else {
+                                    json!({"choices":[{"message":{"role":"assistant","content":"fixture","tool_calls":[]},"finish_reason":"stop"}],"usage":{"completion_tokens":8}})
+                                };
+                                if index == 0 {
+                                    match fault {
+                                        0 => response["choices"][0]["message"]["tool_calls"][0]["id"] = json!(""),
+                                        1 => response["choices"][0]["message"]["tool_calls"][0]["function"]["name"] = json!("wrong"),
+                                        2 => response["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = json!("{\"value\":\"wrong\"}"),
+                                        10 => { response.as_object_mut().unwrap().remove("usage"); },
+                                        11 => response["usage"]["completion_tokens"] = json!(513),
+                                        _ => (),
+                                    }
+                                } else {
+                                    match fault {
+                                        3 => response["choices"][0]["message"]["content"] = json!("fixture extra"),
+                                        4 => { response["choices"][0]["message"].as_object_mut().unwrap().remove("content"); },
+                                        5 => { response.as_object_mut().unwrap().remove("usage"); },
+                                        6 => response["choices"][0]["message"]["tool_calls"] = json!([{}]),
+                                        7 => response["usage"]["completion_tokens"] = json!(257),
+                                        _ => (),
+                                    }
+                                }
+                                let mut http = Response::new(Full::new(Bytes::from(response.to_string())));
+                                if fault == 8 { *http.status_mut() = hyper::StatusCode::BAD_REQUEST; }
+                                Ok::<_, std::convert::Infallible>(http)
+                            });
+                            hyper::server::conn::http1::Builder::new().keep_alive(false).serve_connection(TokioIo::new(socket), service).await.unwrap();
+                        }
+                    });
+                    (listener, address, server)
+                });
+                let result = crate::r03_harness::infer(
+                    run,
+                    identity,
+                    profile,
+                    listener,
+                    backend,
+                    &rt,
+                    crate::r03_harness::ExperimentMode::ToolFollowup,
+                );
+                server.abort();
+                if !(8..10).contains(&fault) {
+                    let summary = result?;
+                    assert_eq!(summary["verdict"], "PARTIAL");
+                    assert_eq!(
+                        summary["requests_sent"],
+                        if !(3..10).contains(&fault) { 1 } else { 2 }
+                    );
+                    assert_eq!(summary["scenarios_planned"], 2);
+                    Ok(())
+                } else {
+                    result.map(|_| ())
+                }
+            };
+            let (result, unloads, loads) =
+                mock_work(if fault == 9 { 1 } else { 0 }, &mut work, true);
+            assert_eq!(loads, 1);
+            if fault == 8 || fault == 9 {
+                assert!(result.is_err());
+                assert_eq!(unloads, 0);
+            } else {
+                result.unwrap();
+                assert_eq!(unloads, 1);
+            }
+            assert_eq!(
+                requests.load(Ordering::SeqCst),
+                if fault == 9 {
+                    0
+                } else if fault < 3 || fault == 8 || fault >= 10 {
+                    1
+                } else {
+                    2
+                }
+            );
+        }
     }
     #[test]
     fn owned_developer_http_error_journals_safe_diagnosis_before_block() {
@@ -1015,7 +1149,15 @@ mod tests {
                 std::process::id()
             ));
             run.journal.file = Some(std::fs::File::create(&journal_path).unwrap());
-            let result = crate::r03_harness::infer(run, identity, profile, listener, backend, &rt);
+            let result = crate::r03_harness::infer(
+                run,
+                identity,
+                profile,
+                listener,
+                backend,
+                &rt,
+                crate::r03_harness::ExperimentMode::FullFive,
+            );
             run.journal.file = None;
             let journal_text = std::fs::read_to_string(&journal_path).unwrap();
             std::fs::remove_file(&journal_path).unwrap();

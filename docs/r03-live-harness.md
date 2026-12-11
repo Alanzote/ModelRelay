@@ -1,8 +1,9 @@
 # R03 bounded developer inference harness
 
-Current offline contract revision: [R03 compatibility experiment](r03-compatibility.md).
-It records the architect-approved v3 required-choice experiment and semantic
-no-actual-calls acceptance. The original implementation record below is historical.
+Current offline contract revision: [R03 explicit final followup contract](r03-followup-contract.md).
+It records architect-approved v4 explicit final wording and focused two-request
+mode, retaining full-five mode and unchanged acceptance. Historical v3 evidence
+remains four of five. The original implementation record below is historical.
 
 2026-12-10: implementation and offline mock evidence only. Live R03 NOT RUN.
 No actual backend connection, model load/unload/inference, SDK import, service

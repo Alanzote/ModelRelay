@@ -16,8 +16,33 @@ const ROUTE: &str = "modelrelay-r03-developer";
 const MAX_BYTES: usize = 1024 * 1024;
 const TOTAL: u64 = 600;
 const LITERAL: &str = "Reply with the single word fixture.";
-const TOOL: &str =
-    "Call fixture_echo exactly once with value fixture. Do not call another function.";
+const TOOL: &str = "Call fixture_echo exactly once with value fixture. Do not call another function. After receiving the fixture result, reply with the single word fixture and nothing else.";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExperimentMode {
+    FullFive,
+    ToolFollowup,
+}
+impl ExperimentMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::FullFive => "full-five",
+            Self::ToolFollowup => "tool-followup",
+        }
+    }
+    fn parse(value: &Value) -> Result<Self, Error> {
+        match value.as_str() {
+            Some("full-five") => Ok(Self::FullFive),
+            Some("tool-followup") => Ok(Self::ToolFollowup),
+            _ => Err(Error::State),
+        }
+    }
+    fn count(self) -> usize {
+        match self {
+            Self::FullFive => 5,
+            Self::ToolFollowup => 2,
+        }
+    }
+}
 fn requests() -> Value {
     let simple = json!({"model":ROUTE,"messages":[{"role":"user","content":LITERAL}],"max_tokens":256,"reasoning_effort":"high","stream":false});
     let mut sse = simple.clone();
@@ -27,11 +52,28 @@ fn requests() -> Value {
     json!({"direct_baseline":simple,"proxy_nonstream":simple,"proxy_sse":sse,"proxy_tool":tool,"proxy_followup":{"model":ROUTE,"max_tokens":256,"reasoning_effort":"high","stream":false,"messages":"exact tool request user message, unchanged observed assistant tool call with validated fixture arguments, fixture tool result mapped to observed ID","fixture_result":"fixture"}})
 }
 pub fn plan(run: &str, model: &str, expires: u64, observation: &Value) -> Result<Value, Error> {
+    plan_for_mode(run, model, expires, observation, ExperimentMode::FullFive)
+}
+pub fn plan_for_mode(
+    run: &str,
+    model: &str,
+    expires: u64,
+    observation: &Value,
+    mode: ExperimentMode,
+) -> Result<Value, Error> {
     let r02 = lifecycle::plan(run, model, expires, observation)?;
+    let mut definitions = requests();
+    if mode == ExperimentMode::ToolFollowup {
+        definitions
+            .as_object_mut()
+            .ok_or(Error::State)?
+            .retain(|key, _| matches!(key.as_str(), "proxy_tool" | "proxy_followup"));
+    }
+
     let mut profile = r02["profiles"][1].clone();
     profile["temporary_identifier"] = json!(format!("modelrelay-r03-developer-{run}"));
     Ok(
-        json!({"schema":"modelrelay-r03-bounded-v3","evidence_schema":"safe-diagnostics-v2","compatibility_contract":"lmstudio-required-single-fixture-no-actual-tools-v1","run_uuid":run,"model_key":model,"expires_unix":expires,"observer":observation,"profile":profile,"backend_native":"ws://127.0.0.1:1234/llm","backend_http":"127.0.0.1:1234","proxy":"127.0.0.1:1237","route":ROUTE,"requests":requests(),"limits":{"total_seconds":TOTAL,"max_requests":5,"context_allocation":65536,"max_output_tokens":512,"max_request_bytes":16384,"max_response_bytes":MAX_BYTES,"header_seconds":90,"body_seconds":90,"connection_seconds":190,"admission":1,"retries":0},"experimental_operator_idle_policy":true,"risk":"operator exclusive-use isolated window; no native lease/generation; idle snapshot and identifier-only unload TOCTOU remain","saved_defaults":"unchanged; saved reasoning budget8192; no numeric reasoning-budget override","recovery":"on any transport/control error stop; leave backend running; no next inference or unload; ignored local journal grants no later authority","scope":"one Developer startup load, exact40 including8threads, SDK observation, five synthetic requests maximum, normal verified-idle cleanup only; no cancellations, transitions, agent runtime, arbitrary tool execution or application configuration"}),
+        json!({"schema":"modelrelay-r03-bounded-v4","experiment_mode":mode.name(),"evidence_schema":"safe-diagnostics-v2","compatibility_contract":"lmstudio-required-single-fixture-explicit-final-v2","run_uuid":run,"model_key":model,"expires_unix":expires,"observer":observation,"profile":profile,"backend_native":"ws://127.0.0.1:1234/llm","backend_http":"127.0.0.1:1234","proxy":"127.0.0.1:1237","route":ROUTE,"requests":definitions,"limits":{"total_seconds":TOTAL,"max_requests":mode.count(),"context_allocation":65536,"max_output_tokens":512,"max_request_bytes":16384,"max_response_bytes":MAX_BYTES,"header_seconds":90,"body_seconds":90,"connection_seconds":190,"admission":1,"retries":0},"experimental_operator_idle_policy":true,"risk":"operator exclusive-use isolated window; no native lease/generation; idle snapshot and identifier-only unload TOCTOU remain","saved_defaults":"unchanged; saved reasoning budget8192; no numeric reasoning-budget override","recovery":"on any transport/control error stop; leave backend running; no next inference or unload; ignored local journal grants no later authority","scope":format!("one Developer startup load, exact40 including8threads, SDK observation, {} synthetic requests maximum ({}), normal verified-idle cleanup only; no cancellations, transitions, agent runtime, arbitrary tool execution or application configuration",mode.count(),mode.name())}),
     )
 }
 pub fn authorize(manifest: &[u8], receipt: &[u8], token: &str, now: u64) -> Result<Value, Error> {
@@ -40,11 +82,12 @@ pub fn authorize(manifest: &[u8], receipt: &[u8], token: &str, now: u64) -> Resu
     if expires <= now || expires - now < TOTAL || expires - now > 3600 {
         return Err(Error::Expired);
     }
-    if m != plan(
+    if m != plan_for_mode(
         m["run_uuid"].as_str().ok_or(Error::State)?,
         m["model_key"].as_str().ok_or(Error::State)?,
         expires,
         &m["observer"],
+        ExperimentMode::parse(&m["experiment_mode"])?,
     )? {
         return Err(Error::InvalidResult);
     }
@@ -443,6 +486,7 @@ pub fn execute(manifest: &[u8], receipt: &[u8], token: &str, root: &Path) -> Res
                 listener.take().ok_or(Error::State)?,
                 "127.0.0.1:1234".parse().expect("constant"),
                 &runtime,
+                ExperimentMode::parse(&m["experiment_mode"])?,
             )?;
             Ok(())
         })?;
@@ -458,6 +502,7 @@ pub(crate) fn infer(
     listener: TcpListener,
     backend: SocketAddr,
     runtime: &tokio::runtime::Runtime,
+    mode: ExperimentMode,
 ) -> Result<Value, Error> {
     let binding = Binding {
         profile_fingerprint: crate::profile::fingerprint(profile.native())
@@ -484,7 +529,10 @@ pub(crate) fn infer(
     let duration = run.remaining();
     runtime.block_on(async {
         let work = async {
+            let mut passed = 0;
+            let mut sent = 0;
             run.inspect_owned_idle(identity, profile)?;
+            if mode == ExperimentMode::FullFive {
             run.safe_event(json!({"event":"inference_intent","scenario":"direct_baseline","request":1}))?;
             let mut baseline = requests()["direct_baseline"].clone();
             baseline["model"] = identity["identifier"].clone();
@@ -495,11 +543,13 @@ pub(crate) fn infer(
             if status != 200 {
                 return Err(Error::InvalidResult);
             }
-            let mut passed = usize::from(valid_baseline);
-            let mut sent = 1;
+            passed = usize::from(valid_baseline);
+            sent = 1;
+            }
             let mut next = None;
             let scenarios = ["proxy_nonstream", "proxy_sse", "proxy_tool", "proxy_followup"];
-            for (index, name) in scenarios.iter().enumerate() {
+            let scenarios = if mode == ExperimentMode::FullFive { &scenarios[..] } else { &scenarios[2..] };
+            for name in scenarios {
                 let value = if *name == "proxy_followup" {
                     match next.take() {
                         Some(value) => value,
@@ -511,30 +561,30 @@ pub(crate) fn infer(
                 } else {
                     requests()[*name].clone()
                 };
-                run.safe_event(json!({"event":"inference_intent","scenario":name,"request":index+2}))?;
+                run.safe_event(json!({"event":"inference_intent","scenario":name,"request":sent+1}))?;
                 sent += 1;
                 let (completion, status, body) = exchange(&sessions, value).await?;
                 let cap = if *name == "proxy_tool" { 512 } else { 256 };
                 let semantic = shape(&body, *name == "proxy_sse", cap, *name == "proxy_tool");
                 if *name == "proxy_tool" {
-                    next = followup(&body);
+                    next = if semantic { followup(&body) } else { None };
                 }
                 let semantic = semantic && (*name != "proxy_tool" || next.is_some());
                 completion.experimental_operator_verify(&mut Adapter {
                     run, identity, profile, binding: binding.clone(),
                 }).map_err(|_| Error::State)?;
-                run.safe_event(json!({"event":"scenario_verdict","scenario":name,"request":index+2,"status":status,"bytes":body.len(),"same_exchange_entity_equal":true,"schema":semantic,"diagnostics":diagnostics(&body,*name=="proxy_sse",cap,*name=="proxy_tool",status),"tool_fixture_mapping":if *name=="proxy_tool" {Some(next.is_some())}else{None},"verdict":if status==200 && semantic {"PASS"}else{"PARTIAL"}}))?;
+                run.safe_event(json!({"event":"scenario_verdict","scenario":name,"request":sent,"status":status,"bytes":body.len(),"same_exchange_entity_equal":true,"schema":semantic,"diagnostics":diagnostics(&body,*name=="proxy_sse",cap,*name=="proxy_tool",status),"tool_fixture_mapping":if *name=="proxy_tool" {Some(next.is_some())}else{None},"verdict":if status==200 && semantic {"PASS"}else{"PARTIAL"}}))?;
                 if status != 200 {
                     return Err(Error::InvalidResult);
                 }
                 passed += usize::from(semantic);
             }
-            let verdict = if sent == 5 && passed == 5 {
+            let verdict = if sent == mode.count() && passed == mode.count() {
                 "PASS under experimental operator policy"
             } else {
                 "PARTIAL"
             };
-            let summary = json!({"verdict":verdict,"requests_sent":sent,"scenarios_passed":passed,"scenarios_planned":5,"binding_provenance":"fresh run-local nonce; uninterrupted owned native session under operator exclusivity, not observed backend generation"});
+            let summary = json!({"verdict":verdict,"requests_sent":sent,"scenarios_passed":passed,"scenarios_planned":mode.count(),"experiment_mode":mode.name(),"binding_provenance":"fresh run-local nonce; uninterrupted owned native session under operator exclusivity, not observed backend generation"});
             run.safe_event(json!({"event":"inference_summary","summary":summary}))?;
             Ok(summary)
         };
@@ -634,7 +684,7 @@ mod tests {
         }
         assert_eq!(tool_calls_shape(&Value::Null), ("invalid", None));
         let m = manifest();
-        assert_eq!(m["schema"], "modelrelay-r03-bounded-v3");
+        assert_eq!(m["schema"], "modelrelay-r03-bounded-v4");
         assert_eq!(m["requests"]["proxy_tool"]["tool_choice"], "required");
         let mut old = m.clone();
         old["schema"] = json!("modelrelay-r03-bounded-v2");
@@ -796,6 +846,88 @@ mod tests {
             40
         );
         assert_eq!(m["limits"]["max_requests"], 5);
+    }
+    #[test]
+    fn focused_plan_exact_scope_and_versioned_consent() {
+        let original = manifest();
+        let m = plan_for_mode(
+            UUID,
+            original["model_key"].as_str().unwrap(),
+            original["expires_unix"].as_u64().unwrap(),
+            &original["observer"],
+            ExperimentMode::ToolFollowup,
+        )
+        .unwrap();
+        let c = serde_json::to_vec(&consent(&m)).unwrap();
+        assert!(
+            authorize(
+                &serde_json::to_vec(&m).unwrap(),
+                &c,
+                "reviewed-operator-token",
+                1000
+            )
+            .is_ok()
+        );
+        assert_eq!(m["limits"]["max_requests"], 2);
+        assert_eq!(m["requests"].as_object().unwrap().len(), 2);
+        assert_eq!(m["requests"]["proxy_tool"]["messages"][0]["content"], TOOL);
+        assert_eq!(m["requests"]["proxy_tool"]["max_tokens"], 512);
+        assert_eq!(m["requests"]["proxy_followup"]["max_tokens"], 256);
+        assert!(
+            authorize(
+                &serde_json::to_vec(&m).unwrap(),
+                &serde_json::to_vec(&consent(&original)).unwrap(),
+                "reviewed-operator-token",
+                1000
+            )
+            .is_err()
+        );
+        for path in [
+            "schema",
+            "compatibility_contract",
+            "experiment_mode",
+            "scope",
+            "requests",
+            "limits",
+            "observer",
+            "profile",
+        ] {
+            let mut altered = m.clone();
+            altered[path] = json!("old-or-unknown");
+            let self_asserted = serde_json::to_vec(&consent(&altered)).unwrap();
+            assert!(
+                authorize(
+                    &serde_json::to_vec(&altered).unwrap(),
+                    &self_asserted,
+                    "reviewed-operator-token",
+                    1000
+                )
+                .is_err(),
+                "{path}"
+            );
+        }
+        let mut old = m.clone();
+        old["schema"] = json!("modelrelay-r03-bounded-v3");
+        old["compatibility_contract"] =
+            json!("lmstudio-required-single-fixture-no-actual-tools-v1");
+        assert!(
+            authorize(
+                &serde_json::to_vec(&old).unwrap(),
+                &serde_json::to_vec(&consent(&old)).unwrap(),
+                "reviewed-operator-token",
+                1000
+            )
+            .is_err()
+        );
+        assert!(
+            authorize(
+                &serde_json::to_vec(&m).unwrap(),
+                b"{}",
+                "reviewed-operator-token",
+                1000
+            )
+            .is_err()
+        );
     }
     #[test]
     fn port_collision_fails_before_backend_work() {

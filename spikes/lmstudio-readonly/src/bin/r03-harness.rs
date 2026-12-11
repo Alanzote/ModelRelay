@@ -18,14 +18,23 @@ fn read(path: &str) -> Result<Vec<u8>, Error> {
 fn run() -> Result<(), Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = match args.as_slice() {
-        [mode, uuid, model, expires, node, sdk, node_hash, sdk_hash] if mode == "plan" => r::plan(
-            uuid,
-            model,
-            expires.parse().map_err(|_| Error::State)?,
-            &modelrelay_lmstudio_readonly_protocol_spike::r02_observer::configuration(
-                node, sdk, node_hash, sdk_hash,
-            )?,
-        )?,
+        [mode, uuid, model, expires, node, sdk, node_hash, sdk_hash]
+            if mode == "plan" || mode == "plan-tool-followup" =>
+        {
+            r::plan_for_mode(
+                uuid,
+                model,
+                expires.parse().map_err(|_| Error::State)?,
+                &modelrelay_lmstudio_readonly_protocol_spike::r02_observer::configuration(
+                    node, sdk, node_hash, sdk_hash,
+                )?,
+                if mode == "plan" {
+                    r::ExperimentMode::FullFive
+                } else {
+                    r::ExperimentMode::ToolFollowup
+                },
+            )?
+        }
         [mode, manifest, receipt, token] if mode == "execute" => {
             r::execute(&read(manifest)?, &read(receipt)?, token, Path::new("."))?
         }
@@ -44,7 +53,7 @@ fn run() -> Result<(), Error> {
 fn main() {
     if run().is_err() {
         eprintln!(
-            "BLOCKED: no retry or force cleanup; backend left running; inspect manually. Usage: plan <v4-uuid> <model-key> <expires-unix> <absolute-node-exe> <absolute-sdk-mjs> <node-sha256> <sdk-sha256> | execute <reviewed-manifest.json> <separate-operator-consent.json> <approval-token>. Raw identities only to ignored local output."
+            "BLOCKED: no retry or force cleanup; backend left running; inspect manually. Usage: plan|plan-tool-followup <v4-uuid> <model-key> <expires-unix> <absolute-node-exe> <absolute-sdk-mjs> <node-sha256> <sdk-sha256> | execute <reviewed-manifest.json> <separate-operator-consent.json> <approval-token>. Raw identities only to ignored local output."
         );
         std::process::exit(2);
     }
