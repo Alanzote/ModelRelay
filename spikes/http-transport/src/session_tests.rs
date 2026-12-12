@@ -641,3 +641,126 @@ fn shared_listener_remains_exclusively_bound_between_phases() {
         assert!(TcpListener::bind(address).await.is_ok());
     });
 }
+
+#[cfg(feature = "experimental-harness")]
+mod events {
+    use super::*;
+
+    type Records = Arc<Mutex<Vec<(&'static str, usize, u64)>>>;
+
+    async fn observed(mode: Mode, reject: &'static str) -> (Fixture, Records) {
+        let mut f = fixture_mode(4, mode).await;
+        let records = Records::default();
+        let log = records.clone();
+        let sessions = Arc::get_mut(&mut f.sessions).unwrap();
+        sessions.transport = sessions
+            .transport
+            .clone()
+            .bounded_experiment()
+            .with_event_sink(Arc::new(move |name, id, us| {
+                log.lock().unwrap().push((name, id, us));
+                name != reject
+            }));
+        (f, records)
+    }
+
+    #[test]
+    fn admission_ids_survive_queued_cancellation() {
+        run(async {
+            let (f, records) = observed(Mode::Full, "").await;
+            let s = &f.sessions;
+            let first = serve(s);
+            receive(request(s).await).await;
+            let token = first.await.unwrap().unwrap();
+            let canceled = serve(s);
+            let socket = request(s).await;
+            queued(&s.transport, 1).await;
+            let next = serve(s);
+            let next_socket = request(s).await;
+            queued(&s.transport, 2).await;
+            drop(socket);
+            assert!(timeout(WAIT, canceled).await.unwrap().unwrap().is_err());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            verify(&s.transport, &token, &proof(&token)).unwrap();
+            receive(next_socket).await;
+            assert_eq!(next.await.unwrap().unwrap().exchange_id(), 2);
+            let log = records.lock().unwrap();
+            assert_eq!(
+                log.iter()
+                    .map(|&(name, id, _)| (name, id))
+                    .collect::<Vec<_>>(),
+                [
+                    ("request_admitted", 1),
+                    ("queue_acquired", 1),
+                    ("upstream_attempt", 1),
+                    ("response_complete", 1),
+                    ("request_admitted", 2),
+                    ("request_admitted", 3),
+                    ("queue_abandoned", 2),
+                    ("queue_acquired", 3),
+                    ("upstream_attempt", 3),
+                    ("response_complete", 3)
+                ]
+            );
+            assert!(log[7].2 >= 5000);
+            assert!(log.iter().all(|&(name, _, us)| !matches!(
+                name,
+                "request_admitted" | "upstream_attempt"
+            ) || us == 0));
+        });
+    }
+
+    #[test]
+    fn queued_sink_failure_blocks_and_active_drop_records_one_interruption() {
+        run(async {
+            use tokio::io::AsyncReadExt;
+            let (f, records) = observed(Mode::Stall, "queue_abandoned").await;
+            let s = &f.sessions;
+            let active = serve(s);
+            let mut socket = request(s).await;
+            timeout(WAIT, socket.read_exact(&mut [0; 1]))
+                .await
+                .unwrap()
+                .unwrap();
+            let cancel = serve(s);
+            let waiting = request(s).await;
+            queued(&s.transport, 1).await;
+            drop(waiting);
+            assert!(timeout(WAIT, cancel).await.unwrap().unwrap().is_err());
+            assert_eq!(s.transport.state(), GateState::Uncertain);
+            drop(socket);
+            assert!(timeout(WAIT, active).await.unwrap().unwrap().is_err());
+            let rejected = serve(s);
+            let _socket = request(s).await;
+            assert!(timeout(WAIT, rejected).await.unwrap().unwrap().is_err());
+            let log = records.lock().unwrap();
+            assert_eq!(log.len(), 6);
+            assert_eq!(log[5].0, "response_interrupted");
+            assert_eq!(log[5].1, 1);
+            assert!(log[5].2 > 0);
+            assert_eq!(s.transport.prepared(), 1);
+        });
+    }
+
+    #[test]
+    fn rejected_attempt_never_sends_http_bytes() {
+        run(async {
+            use tokio::io::AsyncReadExt;
+            let (mut f, _) = observed(Mode::Full, "upstream_attempt").await;
+            let mock = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            Arc::get_mut(&mut f.sessions).unwrap().transport.endpoint = mock.local_addr().unwrap();
+            let served = serve(&f.sessions);
+            let _socket = request(&f.sessions).await;
+            let (mut upstream, _) = timeout(WAIT, mock.accept()).await.unwrap().unwrap();
+            assert!(timeout(WAIT, served).await.unwrap().unwrap().is_err());
+            assert_eq!(
+                timeout(WAIT, upstream.read(&mut [0; 1]))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                0
+            );
+            assert_eq!(f.sessions.transport.state(), GateState::Uncertain);
+        });
+    }
+}

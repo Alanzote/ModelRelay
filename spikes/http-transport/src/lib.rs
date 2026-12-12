@@ -44,8 +44,63 @@ pub enum GateState {
     AwaitingVerification,
     Uncertain,
 }
+#[cfg(feature = "experimental-harness")]
+pub type EventSink = Arc<dyn Fn(&'static str, usize, u64) -> bool + Send + Sync>;
+
+#[cfg(feature = "experimental-harness")]
+struct Events {
+    sink: EventSink,
+    sequence: Mutex<usize>,
+    gate: Arc<Semaphore>,
+}
+
+#[cfg(feature = "experimental-harness")]
+impl Events {
+    // Serialize callback failures with admission and upstream dispatch.
+    fn emit(&self, name: &'static str, id: usize, elapsed: Duration) -> Result<(), Error> {
+        let micros = elapsed.as_micros().try_into().unwrap_or(u64::MAX);
+        if !(self.sink)(name, id, micros) {
+            self.gate.close();
+        }
+        if self.gate.is_closed() {
+            Err(fault())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(feature = "experimental-harness")]
+struct Trace {
+    events: Arc<Events>,
+    id: usize,
+    start: Instant,
+    pending: Option<&'static str>,
+}
+
+#[cfg(feature = "experimental-harness")]
+impl Trace {
+    fn finish(&mut self, event: &'static str) -> Result<(), Error> {
+        self.pending = None;
+        let elapsed = self.start.elapsed();
+        let _lock = self.events.sequence.lock().unwrap();
+        self.events.emit(event, self.id, elapsed)
+    }
+}
+
+#[cfg(feature = "experimental-harness")]
+impl Drop for Trace {
+    fn drop(&mut self) {
+        if let Some(event) = self.pending {
+            let _ = self.finish(event);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Transport {
+    #[cfg(feature = "experimental-harness")]
+    events: Option<Arc<Events>>,
     limits: Limits,
     witness: Option<Arc<Mutex<Vec<u8>>>>,
     expected_request: Arc<Mutex<Option<serde_json::Value>>>,
@@ -109,6 +164,8 @@ impl Transport {
             return Err(fault());
         }
         Ok(Self {
+            #[cfg(feature = "experimental-harness")]
+            events: None,
             limits: Limits::default(),
             witness: None,
             expected_request: Arc::new(Mutex::new(None)),
@@ -135,10 +192,29 @@ impl Transport {
         self.witness = Some(Arc::new(Mutex::new(Vec::new())));
         self
     }
+    /// Attach before cloning the bounded transport for Sessions. The synchronous
+    /// callback must not reenter the transport. Returning false closes the gate.
+    #[cfg(feature = "experimental-harness")]
+    pub fn with_event_sink(mut self, sink: EventSink) -> Self {
+        self.events = Some(Arc::new(Events {
+            sink,
+            sequence: Mutex::new(0),
+            gate: self.gate.clone(),
+        }));
+        self
+    }
     pub fn is_blocked(&self) -> bool {
+        #[cfg(feature = "experimental-harness")]
+        if self.gate.is_closed() {
+            return true;
+        }
         self.blocked.load(Ordering::SeqCst) >= 2
     }
     pub fn state(&self) -> GateState {
+        #[cfg(feature = "experimental-harness")]
+        if self.gate.is_closed() {
+            return GateState::Uncertain;
+        }
         match self.blocked.load(Ordering::SeqCst) {
             0 => GateState::Ready,
             1 => GateState::Active,
@@ -205,7 +281,42 @@ impl Transport {
         if previous >= self.queue_limit {
             return Err(fault());
         }
-        let permit = timeout(self.limits.wait, self.gate.clone().acquire_owned()).await??;
+        let acquire = self.gate.clone().acquire_owned();
+        #[cfg(feature = "experimental-harness")]
+        let mut trace = None;
+        #[cfg(feature = "experimental-harness")]
+        let mut acquire = std::pin::pin!(acquire);
+        #[cfg(feature = "experimental-harness")]
+        let acquire = std::future::poll_fn(|cx| {
+            if let Some(events) = &self.events
+                && trace.is_none()
+            {
+                if self.witness.is_none() || tracking.is_none() || events.gate.is_closed() {
+                    return Poll::Ready(Err(fault()));
+                }
+                // Tokio registers the FIFO waiter on first poll. Keep that
+                // poll and assignment of its admission ID in the same order.
+                let mut sequence = events.sequence.lock().unwrap();
+                *sequence += 1;
+                trace = Some(Trace {
+                    events: events.clone(),
+                    id: *sequence,
+                    start: Instant::now(),
+                    pending: Some("queue_abandoned"),
+                });
+                events.emit("request_admitted", *sequence, Duration::ZERO)?;
+                // A cooperative yield here could let another waiter register first.
+                return std::pin::pin!(tokio::task::unconstrained(acquire.as_mut()))
+                    .poll(cx)
+                    .map_err(Into::into);
+            }
+            acquire.as_mut().poll(cx).map_err(Into::into)
+        });
+        let permit = timeout(self.limits.wait, acquire).await??;
+        #[cfg(feature = "experimental-harness")]
+        if let Some(trace) = &mut trace {
+            trace.finish("queue_acquired")?;
+        }
         drop(waiting);
         if self.is_blocked() {
             return Err(fault());
@@ -221,8 +332,13 @@ impl Transport {
             complete: false,
         };
         let id = self.prepared.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Some(tracking) = tracking {
-            *tracking.lock().unwrap() = Some(Exchange { id, route });
+        if let Some(tracking) = &tracking {
+            *tracking.lock().unwrap() = Some(Exchange {
+                id,
+                route,
+                #[cfg(feature = "experimental-harness")]
+                trace,
+            });
         }
         strip_hop_headers(&mut parts.headers);
         // Caller credentials and arbitrary extension headers never cross this boundary.
@@ -245,7 +361,28 @@ impl Transport {
         let driver = Driver(tokio::spawn(async move {
             let _ = connection.await;
         }));
-        let response = timeout(self.limits.wait, sender.send_request(request)).await??;
+        let send = {
+            #[cfg(feature = "experimental-harness")]
+            let _dispatch = if let Some(events) = &self.events {
+                let lock = events.sequence.lock().unwrap();
+                if events.gate.is_closed() {
+                    return Err(fault());
+                }
+                let mut slot = tracking.as_ref().ok_or_else(fault)?.lock().unwrap();
+                let trace = slot
+                    .as_mut()
+                    .and_then(|e| e.trace.as_mut())
+                    .ok_or_else(fault)?;
+                events.emit("upstream_attempt", trace.id, Duration::ZERO)?;
+                trace.start = Instant::now();
+                trace.pending = Some("response_interrupted");
+                Some(lock)
+            } else {
+                None
+            };
+            sender.send_request(request)
+        };
+        let response = timeout(self.limits.wait, send).await??;
         let (mut parts, body) = response.into_parts();
         strip_hop_headers(&mut parts.headers);
         if body.is_end_stream() {
@@ -276,6 +413,8 @@ pub struct Binding {
     pub backend_generation: u64,
 }
 struct Exchange {
+    #[cfg(feature = "experimental-harness")]
+    trace: Option<Trace>,
     id: usize,
     route: String,
 }
@@ -484,10 +623,17 @@ impl Sessions {
             builder.serve_connection(TokioIo::new(socket), service),
         )
         .await??;
+        // Recording completion can synchronously flush a journal. It must not
+        // extend the freshness window measured from the actual socket write.
+        let expires = Instant::now() + WAIT;
         if self.transport.state() != GateState::AwaitingVerification {
             return Err(fault());
         }
         let exchange = tracking.lock().unwrap().take().ok_or_else(fault)?;
+        #[cfg(feature = "experimental-harness")]
+        if let Some(mut trace) = exchange.trace {
+            trace.finish("response_complete")?;
+        }
         let binding = self
             .bindings
             .get(&exchange.route)
@@ -499,7 +645,7 @@ impl Sessions {
             route: exchange.route,
             binding,
             transport: self.transport.clone(),
-            expires: Instant::now() + WAIT,
+            expires,
         })
     }
 }
