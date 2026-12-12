@@ -1,4 +1,5 @@
 /target/
+/fixtures/mock-backend/target/
 /local/
 /logs/
 /backups/

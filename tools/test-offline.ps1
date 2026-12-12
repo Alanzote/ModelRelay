@@ -1,0 +1,39 @@
+[CmdletBinding()]
+param([switch] $IncludeSpikes)
+
+$ErrorActionPreference = 'Stop'
+function Invoke-RelayCargo([string[]] $Options) {
+    & cargo @Options
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo $($Options -join ' ') exited with $LASTEXITCODE"
+    }
+}
+
+Push-Location (Split-Path -Parent $PSScriptRoot)
+try {
+    $suites = [ordered]@{
+        'Cargo.toml' = 'target'
+        'fixtures/mock-backend/Cargo.toml' = 'local/mock-build'
+    }
+    if ($IncludeSpikes) {
+        foreach ($name in 'lmstudio-readonly', 'http-transport') {
+            $suites["spikes/$name/Cargo.toml"] = "local/$name/target"
+        }
+    }
+    foreach ($manifest in $suites.Keys) {
+        Invoke-RelayCargo @('fmt', '--manifest-path', $manifest, '--', '--check')
+        $common = @('--locked', '--offline', '--manifest-path', $manifest,
+                    '--target-dir', $suites[$manifest])
+        $modes = @('default')
+        if ($manifest -eq 'spikes/http-transport/Cargo.toml') { $modes += 'experimental-harness' }
+        foreach ($mode in $modes) {
+            $flags = $common
+            if ($mode -ne 'default') { $flags += @('--features', $mode) }
+            Invoke-RelayCargo (@('check') + $flags + '--all-targets')
+            Invoke-RelayCargo (@('clippy') + $flags + @('--all-targets', '--', '-D', 'warnings'))
+            Invoke-RelayCargo (@('test') + $flags)
+        }
+    }
+} finally {
+    Pop-Location
+}

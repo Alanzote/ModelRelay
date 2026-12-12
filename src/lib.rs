@@ -1,0 +1,182 @@
+//! Offline backend supervision. No model lifecycle or inference methods.
+mod config;
+mod ipc;
+use config::{Config, Plugin, registry};
+pub use config::{Role, Route, executable_hash};
+use ipc::Session;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, value::RawValue};
+use std::{net::SocketAddr, path::Path, time::Duration};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    File,
+    Config,
+    Path,
+    Manifest,
+    Duplicate,
+    Disabled,
+    Integrity,
+    Endpoint,
+    Launch,
+    Handshake,
+    Protocol,
+    Rejected,
+    Timeout,
+    Disconnected,
+    Blocked,
+    Unverified,
+    Unsupported,
+}
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Inventory is inert. Only a configured backend and matching binary pin enable execution.
+pub fn discover(root: &Path) -> Result<Vec<String>> {
+    Ok(registry(root)?.into_keys().collect())
+}
+#[derive(Serialize)]
+struct Validation<'a> {
+    model: &'a str,
+    context: u32,
+    settings: &'a RawValue,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Validated {
+    valid: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Inspection {
+    state: String,
+    endpoint: SocketAddr,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Applied {
+    applied: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Blocked,
+    AwaitingInspection,
+    VerifiedEmpty,
+}
+
+#[derive(Serialize)]
+pub struct Status<'a> {
+    pub backend: &'a str,
+    pub plugin: &'a str,
+    pub state: State,
+    pub routes: &'a [Route],
+    pub roles: &'a [Role],
+}
+
+pub struct Supervisor {
+    config: Config,
+    plugin: Plugin,
+    session: Option<Session>,
+    verified: bool,
+    timeout: Duration,
+}
+impl Supervisor {
+    pub fn open(root: &Path, timeout: Duration) -> Result<Self> {
+        let mut plugins = registry(root)?;
+        let config = Config::load(root, &plugins)?;
+        if timeout.is_zero() || timeout > Duration::from_secs(30) || config.backends.len() != 1 {
+            return Err(Error::Config);
+        }
+        let plugin = plugins
+            .remove(&config.backends[0].plugin)
+            .ok_or(Error::Disabled)?;
+        Ok(Self {
+            config,
+            plugin,
+            session: None,
+            verified: false,
+            timeout,
+        })
+    }
+    pub fn status(&self) -> Status<'_> {
+        let backend = &self.config.backends[0];
+        Status {
+            backend: &backend.id,
+            plugin: &backend.plugin,
+            state: match (&self.session, self.verified) {
+                (None, _) => State::Blocked,
+                (Some(_), false) => State::AwaitingInspection,
+                (Some(_), true) => State::VerifiedEmpty,
+            },
+            routes: &self.config.routes,
+            roles: &self.config.roles,
+        }
+    }
+    /// Explicit single start attempt. Revalidate every profile before inspection.
+    pub fn connect(&mut self) -> Result<()> {
+        self.session = None;
+        self.verified = false;
+        let mut session =
+            Session::start(&self.plugin, &self.config.backends[0].sha256, self.timeout)?;
+        for profile in &self.config.profiles {
+            let model = self
+                .config
+                .models
+                .iter()
+                .find(|m| m.id == profile.model)
+                .ok_or(Error::Config)?;
+            let result: Validated = session.call(
+                "validate",
+                Validation {
+                    model: &model.key,
+                    context: profile.context,
+                    settings: &profile.settings,
+                },
+            )?;
+            if !result.valid {
+                return Err(Error::Rejected);
+            }
+        }
+        self.session = Some(session);
+        Ok(())
+    }
+    pub fn inspect(&mut self) -> Result<()> {
+        self.verified = false;
+        let mut session = self.session.take().ok_or(Error::Blocked)?;
+        let report: Inspection = session.call("inspect", json!({}))?;
+        if report.endpoint != self.config.backends[0].endpoint {
+            return Err(Error::Endpoint);
+        }
+        if report.state != "empty" {
+            return Err(Error::Unverified);
+        }
+        self.session = Some(session);
+        self.verified = true;
+        Ok(())
+    }
+    /// Synthetic protocol exercise only. Consumes the inspection on every attempt.
+    /// There is no implicit recovery and no retry of an unanswered operation.
+    pub fn probe(&mut self) -> Result<()> {
+        if !self.verified {
+            return Err(Error::Blocked);
+        }
+        if !self
+            .plugin
+            .manifest
+            .capabilities
+            .iter()
+            .any(|c| c == "probe")
+        {
+            return Err(Error::Unsupported);
+        }
+        self.verified = false;
+        let mut session = self.session.take().ok_or(Error::Blocked)?;
+        let result: Applied = session.call("probe", json!({}))?;
+        if !result.applied {
+            return Err(Error::Unverified);
+        }
+        self.session = Some(session);
+        Ok(())
+    }
+}

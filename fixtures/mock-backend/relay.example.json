@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "backends": [
+    {"id": "local", "plugin": "mock", "sha256": "REPLACE_WITH_REVIEWED_SHA256", "endpoint": "127.0.0.1:12345"}
+  ],
+  "models": [{"id": "sample", "key": "synthetic/small"}],
+  "profiles": [
+    {"id": "compact", "backend": "local", "model": "sample", "context": 4096, "settings": {"lanes": 2}}
+  ],
+  "routes": [{"id": "fast", "profile": "compact", "output_cap": 512}],
+  "roles": [{"id": "writer", "route": "fast"}, {"id": "reviewer", "route": "fast"}]
+}

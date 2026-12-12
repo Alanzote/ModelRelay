@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+exclude = ["fixtures/mock-backend", "spikes/http-transport", "spikes/lmstudio-readonly"]
+
+[package]
+name = "modelrelay"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.154", features = ["raw_value"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Security_Cryptography"] }
