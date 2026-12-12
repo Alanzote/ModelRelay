@@ -11,7 +11,7 @@ ModelRelay is a Windows companion for running local coding agents. The goal is t
 | Pick up the next task | [Contributor instructions](AGENTS.md), [status](STATUS.md) and [milestones and acceptance criteria](docs/roadmap.md) |
 | Understand the technical choices | [Decision record](DECISIONS.md) and [architecture](docs/architecture.md) |
 | Run offline regression | [Testing guide](TESTING.md) |
-| Review the proposed live window | [Qualification runbook](docs/consolidated-qualification-batch.md). The revised batch is ready for review. Live execution needs explicit approval. |
+| Review the completed M1 window | [Live results and limitations](docs/m1-live-evidence.md) and [qualification runbook](docs/consolidated-qualification-batch.md) |
 
 ## Initial product scope
 

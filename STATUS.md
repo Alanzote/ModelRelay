@@ -1,18 +1,16 @@
 # ModelRelay status
 
-Reviewed 2026-12-12 at `e869921`. The repository contains Rust feasibility spikes and qualification harnesses. Production routing, plugins and the Windows companion remain unimplemented.
+Reviewed 2026-12-12 at `5725b6e` with Rust checkpoint `e869921`. The repository contains Rust feasibility spikes and qualification harnesses. Production routing, plugins and the Windows companion remain unimplemented.
 
-The [offline regression commands](TESTING.md) passed on this baseline. The lifecycle suite ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check, Clippy and three source-only Node checks passed. No live run was performed for this review.
+The [offline regression commands](TESTING.md) passed on this baseline. The lifecycle suite ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check, Clippy and three source-only Node checks passed.
 
 ## Current goal
 
-**M1 offline checks complete. Live qualification awaits approval.** The [R04 assessment](docs/r04-feasibility.md) recommends continuing with Rust and records the installed desktop update from 0.4.29+2 at discovery to 0.4.31+1 on disk. The new baseline needs live verification. The SDK source hash is unchanged.
+**M1 assessment complete with a PARTIAL verdict.** The [approved live run](docs/m1-live-evidence.md) on the 0.4.31+1 desktop baseline passed all seven completed HTTP exchanges, queued cancellation and active HTTP blocking. The independent checker reconciled all 84 records and all three SDK observations. The fixed schedule produced one startup, two transitions and zero same-profile reloads.
 
-The [v2 reporter](spikes/lmstudio-readonly/src/batch_report.rs) now counts observed attempts and verified lifecycle events. An [independent checker](spikes/lmstudio-readonly/tools/verify_batch.py) reconciled the full mock run and rejected missing and duplicated evidence. Unknown final residency stays unknown. The next M1 step is one authorized, isolated qualification window.
+**Last known backend state.** The final Architect instance was left resident by design. The last snapshot did not establish idle. No automatic release or cleanup occurred. The single-run approval is spent. Recovery requires fresh authorization and exact-instance checks.
 
-**M2 can proceed offline.** Start the [core and plugin foundation](docs/architecture.md) with generic configuration, an independently built mock executable and fault checks through shared CLI/state interfaces.
-
-The [consolidated batch](docs/consolidated-qualification-batch.md) has mock coverage only. **Live batch NOT RUN.** It starts empty and fixes each phase's profile in advance. Grouped Architect → Developer → Developer → Architect targets one startup, two transitions and zero reloads. P01 requires request-driven selection starting with verified Architect residency. A future live window requires fresh explicit approval of the exact plan and separate consent. Final disconnect precludes automatic cleanup.
+**Next is M2, offline.** Start the [core and plugin foundation](docs/architecture.md) with generic configuration, an independently built mock executable and fault checks through shared CLI/state interfaces. This work needs no live backend or model cleanup.
 
 ## Evidence by gate
 
@@ -22,12 +20,12 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | --- | --- |
 | R01 | [Bounded live PASS](docs/r01-readonly-evidence.md) for Rust and SDK resident/config parity. Sequential reads are non-atomic. |
 | R02 | [Controlled live PASS](docs/r02-sdk-live-evidence.md) for both exact profiles, SDK parity and verified empty cleanup under operator assumptions. Hardware effectiveness remains open. |
-| R03 | PARTIAL. [Live v3](docs/r03-v3-live-evidence.md) accepted 4/5 including SSE and the fixture tool. Exact followup failed. [Focused v4](docs/r03-followup-live-evidence.md) accepted 2/2 separately. Live cancellation and full error coverage remain open. |
-| R04 | PARTIAL. [Feasibility report](docs/r04-feasibility.md) includes the release harness, dependency inventory and mock overhead. Current live compatibility, production authority and redistribution review remain open. No runtime bridge approved. |
+| R03 | PARTIAL. [M1](docs/m1-live-evidence.md) passed nonstream, SSE, required tool, follow-up and fail-closed disconnect. Engine cancellation correlation and full live error coverage remain open. |
+| R04 | PARTIAL. [Feasibility report](docs/r04-feasibility.md) includes the release harness, version review, measured overhead and live evidence. Production authority and redistribution review remain open. No runtime bridge approved. |
 | C01, C02, C03 | NOT RUN. Adapter fixtures do not exercise generic config, plugin discovery or supervision. |
 | P01 | NOT RUN for request-driven routing. See the fixed schedule above. |
-| P02, P03 | PARTIAL. [Transport tests](docs/r03-offline-transport.md), mock FIFO and limited live SSE cover parts of serialization and parity. Full routed concurrency remains open. |
-| P04 | PARTIAL. [Disconnect harness](docs/r03-cancellation-harness.md) and mock queued cancellation only. Live abort NOT RUN. |
+| P02, P03 | PARTIAL. [Transport tests](docs/r03-offline-transport.md) and [live FIFO and SSE](docs/m1-live-evidence.md) cover retained-lease contention and byte parity. Full routed concurrency remains open. |
+| P04 | PARTIAL for the product. [Live harness PASS](docs/m1-live-evidence.md) for zero queued-cancel work and an active disconnect that stayed blocked. No native completion proof. |
 | P05, P06 | PARTIAL. [Mock lifecycle faults](docs/mock-lifecycle-evidence.md) and [verified batch counters](docs/r04-feasibility.md) leave actual restart recovery and dynamic routing metrics open. |
 | P07 | NOT RUN. [Historical 128 budget](docs/lmstudio-rust.md) was user-reported. Saved configuration parity cannot verify per-route reasoning or effective sampler/thread settings. |
 | D01, D02, D03 | NOT RUN. [Service ownership, tray and startup](docs/desktop-installation.md) remain design work. |

@@ -1,12 +1,12 @@
 # Consolidated qualification batch
 
-Revised 2026-12-12 for M1. Offline mock measurements only.
-**Live batch NOT RUN.** This is a bounded developer qualification window, not
-an agent runtime, production scheduler, service manager or release claim.
+**One [v2 live window](m1-live-evidence.md) completed on 2026-12-12.**
+The operator's approval covered that single execution. The final Architect
+instance was left resident. No automatic recovery was attempted.
 Existing R02/R03 live reports retain their original scope. Direct baseline
 inference already measured there is not repeated here.
 
-> **Awaiting approval.** Version 2 replaces the fixed v1 totals with observed counts. The schedule below is the target. This fixed sequence cannot qualify request-driven routing (P01). Review the [R04 findings](r04-feasibility.md) before authorizing a live attempt.
+> **Any additional run requires fresh approval.** Version 2 replaces the fixed v1 totals with observed counts. The schedule below is the target. This fixed sequence cannot qualify request-driven routing (P01). Review the [R04 findings](r04-feasibility.md) before authorizing another live attempt.
 
 ## One reviewed window
 
@@ -217,8 +217,8 @@ Pure plan, requiring no backend connection:
 local/m1-release/target/release/qualification-batch.exe plan <fresh-v4-UUID> <exact-installed-model-key> <expiry-unix> <absolute-node-exe> <absolute-sdk-mjs> <node-sha256> <sdk-sha256>
 ```
 
-Future live command, **NOT RUN**; only after explicit approval of the complete
-fresh manifest and separate matching consent assertion:
+The live command requires explicit approval of a complete fresh manifest
+and a separate matching consent assertion.
 
 ```text
 local/m1-release/target/release/qualification-batch.exe execute <reviewed-manifest.json> <separate-consent.json> <reviewed-token>

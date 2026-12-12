@@ -9,12 +9,12 @@
 | R01 inspection | [Rust and SDK comparison](r01-readonly-evidence.md) matched identity, 40 load fields and nine base prediction fields. Sequential reads cannot establish exclusive ownership. |
 | R02 lifecycle | [Controlled two-profile run](r02-sdk-live-evidence.md) loaded, inspected and unloaded Architect and Developer under operator exclusivity. Both exact profiles matched. Each unload was followed by an empty check. The 55.941 s total includes setup and observations. It gives no individual switch latency. |
 | R03 inference | [Five-request v3](r03-v3-live-evidence.md) passed four scenarios. All four proxied entities matched their corresponding upstream bytes. The final answer failed the literal requirement. A [separate two-request run](r03-followup-live-evidence.md) passed the revised instruction and observed-ID mapping. No real tool executed. |
-| M1 batch v2 | [Offline checks](../TESTING.md) verified an actual mock native session and local HTTP connections with simulated SDK observations. The [controlled live window](consolidated-qualification-batch.md) remains NOT RUN. Neither the scripted sequence nor the synthetic plugin design qualifies P01. |
+| M1 batch v2 | [Live evidence](m1-live-evidence.md) confirms exact profile parity on three loads, seven accepted responses with byte equality, queued cancellation and an active disconnect that stayed blocked. The scripted sequence does not qualify P01. |
 | Recovery | The [inspected interface](idle-identity-evidence.md) supplies no demonstrated native exclusive lease, restart epoch, atomic exact-instance unload or HTTP-to-prediction completion link. Keep the permit on uncertainty. A later idle observation cannot authorize cleanup. |
 
 ## Compatibility and maintenance
 
-The historical [discovery baseline](phase0-discovery.md) recorded LM Studio 0.4.29+2. Some later runs did not recheck app or engine versions. On 2026-12-12 the executable at the running desktop process path reported product 0.4.31.0, file 0.4.31+1. This identifies the file on disk. An engine version and current live compatibility are **unverified**. No backend request was made for the offline review.
+The historical [discovery baseline](phase0-discovery.md) recorded LM Studio 0.4.29+2. Some later runs did not recheck app or engine versions. On 2026-12-12 the executable at the running desktop process path reported product 0.4.31.0, file 0.4.31+1. The approved run confirmed the exercised operations on that setup. The file version identifies the desktop executable on disk. Engine version and other combinations remain unverified.
 
 The private native protocol is version-sensitive. Keep the adapter limited to the authenticated numeric-loopback WebSocket session, correlated read RPCs, explicit load channel, inspection and identifier-based unload. Reject unsupported messages, missing close, drift or lost continuity. Recheck pinned declarations and profile goldens on upgrades. Require a fresh approved parity run before extending the supported baseline. Continue to use HTTP/1 for inference. No REST-only lifecycle fallback has demonstrated all critical fields.
 
@@ -58,8 +58,10 @@ Formatting, locked offline check, Clippy with warnings denied, 72 lifecycle test
 | Final inspection unavailable | 9 / 8 | 3 / 2 | Residency unknown. No idle claim. Efficiency PARTIAL. |
 | Clean EOF race | 9 / 8 | 3 / 2 | Eight completions. Active disconnect NOT_EXERCISED. Efficiency PARTIAL. |
 
-The checker rejected each of 84 individual omissions and 84 duplicates from the complete trace, contradictory counts, changed identity or configuration, invalid event timing and false cleanup authority. Its output contains only aggregate predicates, counts and durations. Actual journal records stay private. The release plan was checked against 16 source and lockfile bindings, both references and the observer. Synthetic requests, profile settings, deadlines and ceilings were compared to v1. No consent was generated.
+The checker rejected each of 84 individual omissions and 84 duplicates from the complete mock trace, contradictory counts, changed identity or configuration, invalid event timing and false cleanup authority. Its output contains only aggregate predicates, counts and durations. Actual journal records stay private. The release plan was checked against 16 source and lockfile bindings, both references and the observer. Synthetic requests, profile settings, deadlines and ceilings were compared to v1. Offline preparation generated no consent.
 
-## Remaining qualification
+## Live conclusion and remaining qualification
 
-Obtain explicit review of the [v2 window](consolidated-qualification-batch.md) before any disruptive operation. Recheck the installed desktop, Node and SDK identities. Record actual observation and protocol compatibility separately from historical evidence. Preserve unresolved cancellation and unload races even if every HTTP comparison passes. Current hardware effects, request-driven scheduling, real agent tools, service ownership, recovery, installer, tray and repository pilot remain outside this verdict.
+The [single approved live window](m1-live-evidence.md) took 102.089 s. Measured load and unload intervals occupied 86.916 s of this short workload. The measured schedule met the target of two transitions with zero same-profile reloads. The terminal HTTP block worked. The final observation confirmed Architect residency without establishing idle. No cleanup was attempted.
+
+Proceed to M2 offline. Keep engine cancellation, ownership across restarts and identifier-only unload races open. Current hardware effects, request-driven scheduling, real agent tools, service ownership, recovery, installer, tray and repository pilot remain outside this verdict.

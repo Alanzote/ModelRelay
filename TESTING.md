@@ -135,9 +135,9 @@ credentials and consent tokens. Keep local journals and review artifacts private
 
 ## Controlled live qualification
 
-**Consolidated live batch NOT RUN.** The v2 report has offline coverage.
-Require review of the installed version change and explicit approval of the
-complete fresh manifest with separate consent.
+**One [v2 live run](docs/m1-live-evidence.md) completed on 2026-12-12.**
+Any new run needs a version review and explicit approval of a fresh manifest
+with separate consent.
 See the [bounded runbook](docs/consolidated-qualification-batch.md). Prior
 experiments confer no authority for another run. Obtain separate approval for
 disruptive tests or application changes. Preserve native platform approvals.
