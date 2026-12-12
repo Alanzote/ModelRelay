@@ -31,3 +31,42 @@ The Architect owns scope, design, independent acceptance and Git checkpoints. Pr
 ## Engineering defaults
 
 Use stable Rust, a small Cargo workspace with committed lockfile for product code, typed contracts, explicit protocol negotiation and independently compiled plugin fixtures. The experiments have separate manifests and lockfiles. Keep dependencies lean and use the approved cache. Run formatting, Clippy and relevant tests. CLI and tray share one supervisor. Validate the Windows event loop before choosing UI dependencies. Keep machine configuration, journals, logs and backups out of Git. No production claim before actual integration and a repository pilot.
+
+## Tool and Context Efficiency
+
+Optimize for validated task completion while minimizing redundant tool calls, inference requests and context growth.
+
+### Repository inspection
+
+- Reuse information already available in the active conversation context.
+- Do not repeatedly read unchanged files merely to reconfirm information.
+- Re-read a file when there is a concrete reason to believe it changed, when relevant information is missing, or when context compaction makes earlier information unavailable.
+- Prefer targeted searches, relevant line ranges and diffs over full-file reads.
+- Treat unchanged requirements documents and architectural contracts as authoritative once they have been inspected.
+
+### Tool execution
+
+- Group related independent read-only operations into a single tool invocation where practical.
+- Avoid repeating commands when neither repository state nor diagnostic conditions have changed.
+- Avoid unnecessary intermediate status checks.
+- Execute the smallest set of commands necessary to resolve the current uncertainty.
+
+### Validation
+
+- Perform targeted validation after meaningful implementation milestones.
+- Run comprehensive validation before declaring the task complete.
+- Avoid repeating repository-wide checks after minor changes unless those changes justify them.
+- Run `git diff --check` at meaningful checkpoints and during final validation, rather than automatically after every editing batch.
+- Never omit required acceptance tests or safety-critical verification solely to reduce tool usage.
+
+### Troubleshooting
+
+- Establish explicit diagnostic hypotheses.
+- Select tests that distinguish between competing explanations.
+- When a fix fails, determine why it failed before attempting another speculative fix.
+- Avoid broad code changes without supporting diagnostic evidence.
+- Escalate unresolved uncertainty instead of repeating ineffective diagnostic loops.
+
+### Completion
+
+The objective is not to minimize commands at the expense of correctness. The objective is to maximize correctly completed and independently validated work per unit of inference, context, quota and elapsed time.
