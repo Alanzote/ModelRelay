@@ -2,7 +2,7 @@
 
 ModelRelay is a Windows companion for running local coding agents. The goal is to open T3 Code, select Architect or Developer and start working. ModelRelay will attach to an existing backend or start an authorized one, load the requested hardware profile on demand and keep concurrent requests in order. OpenCode and T3 Code retain control of conversations, tools and delegation.
 
-**Development status** — Two Rust experiments have demonstrated native model loading and HTTP streaming on the tested setup. There is no installable application yet. The [Rust feasibility assessment](docs/r04-feasibility.md) supports a CLI-operated loopback proxy as the next usable deliverable. See [current evidence and blockers](STATUS.md).
+**Development status** — The [Windows development CLI](docs/m2-contract.md) can discover and check a separately built mock plugin offline. Two Rust experiments have demonstrated native model loading and HTTP streaming on the tested setup. There is no installable application yet. The [Rust feasibility assessment](docs/r04-feasibility.md) supports a CLI-operated loopback proxy as the next usable deliverable. See [current evidence and blockers](STATUS.md).
 
 ## Start here
 

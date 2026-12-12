@@ -33,3 +33,9 @@ After an ambiguous operation, retain the block, report the last verified state a
 Deliver a CLI proxy first. Preserve the current route IDs and the working JavaScript proxy while qualifying the replacement on a separate port. Resolve OpenCode provider precedence before proposing changes. Use an isolated, reversible integration and a disposable repository to verify real tools and native T3 delegation. Then build the tray and installer against the same supervisor.
 
 Keep installation transactions independent for each platform. Require plans, consent, ownership receipts, drift checks and rollback. No private application databases, overlapping agent runtime, speculative scheduler or additional platform in the first release.
+
+## 6. Pin the executable and validate each new session
+
+M2 uses [schema 1 JSON and length-prefixed stdio](docs/m2-contract.md). Keep the approved SHA-256 digest in the operator's backend configuration so replacing a plugin directory cannot grant consent. Use Windows CNG from the cached Windows bindings. Recheck the image on every launch and compare the negotiated capabilities with the manifest. Start with one backend instance per supervisor.
+
+Every session begins without a verified observation. The fixture must validate every profile and report empty on the configured loopback endpoint before a synthetic probe. Failure discards the session. A fresh handshake cannot release the block on its own. The offline fixture has no durable side effects beyond its test trace. Design durable reconciliation separately before real lifecycle mutations.

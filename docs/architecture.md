@@ -21,7 +21,7 @@ T3 Code owns orchestration semantics and user-facing workflow; OpenCode owns cod
 
 ## Plugin design
 
-The [decision record](../DECISIONS.md) defines the process boundary. M2 will exercise the wire format, compatibility checks and fault behavior with a separately compiled fixture. The schemas and endpoint names below are design proposals.
+The [decision record](../DECISIONS.md) defines the process boundary. The [M2 contract](m2-contract.md) specifies the implemented JSON formats, compatibility checks and fault behavior. The broader schemas and endpoint names below remain design proposals.
 
 Drop a directory with manifest, independently compiled executable, optional schema and assets into `plugins/`. Discover without executing; require explicit enablement of new/untrusted plugins; validate manifest/path containment, duplicate IDs, kind, executable integrity, host/protocol compatibility and declared dependencies. First-party release bundles may be preapproved through installation consent. No DLL ABI dependency: Rust's native ABI is not stable; `abi_stable` and C ABI considered but process isolation/versioning and simpler updates favor executable plugins. No hot-unload promise; drain, stop owned child, replace, re-handshake. Process separation is crash isolation, not security sandbox.
 

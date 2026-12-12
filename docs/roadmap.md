@@ -4,7 +4,7 @@
 
 ## Delivery milestones
 
-**Start M1 and M2 in parallel.** M2 needs no live backend. Keep its workspace independent of the experiments so changes to product code do not invalidate a reviewed experiment. The first usable deliverable is M3.
+**M1 and M2 are assessed.** See the [live limitations](m1-live-evidence.md) and [offline foundation](m2-contract.md). Keep the workspace independent of the experiments so changes to product code do not invalidate a reviewed experiment. The first usable proxy is M3.
 
 ### M1. Finish the Rust feasibility assessment · R01–R04
 
@@ -79,7 +79,7 @@ Record outcomes using the [testing guide](../TESTING.md). Separate functional co
 ## Questions that affect delivery
 
 - **M1 and M3** — Which backend versions and operations can be supported safely? What can establish quiescence, exclusive use and identity after restart? Does a bounded drain help without relaxing the gate? Which thread, sampler and reasoning settings have observable effects?
-- **M2** — Settle config format, framing, version negotiation, timeout semantics, endpoint validation and upgrade policy through an independent executable fixture.
+- **M2** — [Version 1 decisions](m2-contract.md) cover configuration, framing, negotiation, timeouts, endpoints and manual upgrades. Revisit compatibility before supporting other plugin kinds.
 - **M4** — Which OpenCode configuration is active? How are skills installed and full child contracts delivered? Locate any additional Track B work before duplicating it. Preserve existing route IDs unless a migration is explicitly approved.
 - **M5** — Determine which desktop or daemon lifecycle operations have adequate ownership evidence. Validate the Windows UI event loop and packaging approach before selecting dependencies.
 

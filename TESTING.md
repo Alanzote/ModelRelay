@@ -7,43 +7,25 @@ mocks. They need no running backend, models, credentials or application changes.
 
 ## Offline regression on Windows
 
-Run the whole block from the repository root in PowerShell. Use an existing
-Rust 2024-compatible toolchain with rustfmt, Clippy and the approved Cargo
-cache. The Windows lifecycle suite runs a synthetic child fixture using the
-installed `C:/Program Files/nodejs/node.exe`. It does not import the SDK.
-If anything is missing, record the blocker and seek approval before
-installing or fetching dependencies. Keep build output under ignored `local/`.
+From the repository root run the [offline entry point](tools/test-offline.ps1)
+with Rust 2024, rustfmt, Clippy and the approved Cargo cache. No dependency
+fetch is permitted. The root workspace uses Windows CNG for SHA-256.
 
 ```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    function Invoke-RelayCargo([string[]] $Options) {
-        & cargo @Options
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo $($Options -join ' ') exited with $LASTEXITCODE"
-        }
-    }
-
-    foreach ($spike in 'lmstudio-readonly', 'http-transport') {
-        $manifest = "spikes/$spike/Cargo.toml"
-        Invoke-RelayCargo @('fmt', '--manifest-path', $manifest, '--', '--check')
-        $common = @('--locked', '--offline', '--manifest-path', $manifest,
-                    '--target-dir', "local/$spike/target")
-        $modes = @('default')
-        if ($spike -eq 'http-transport') { $modes += 'experimental-harness' }
-        foreach ($mode in $modes) {
-            $flags = $common
-            if ($mode -ne 'default') { $flags += @('--features', $mode) }
-            Invoke-RelayCargo (@('check') + $flags + '--all-targets')
-            Invoke-RelayCargo (@('clippy') + $flags + @('--all-targets', '--', '-D', 'warnings'))
-            Invoke-RelayCargo (@('test') + $flags)
-        }
-    }
-}
+./tools/test-offline.ps1
 ```
 
-The lifecycle spike enables the experimental transport dependency. Run both
-transport modes directly to test the default surface and feature-specific code.
+This checks formatting, all targets, Clippy with warnings denied and tests
+for the host and independent fixture. [Acceptance tests](tests/acceptance.rs)
+compile the fixture using its own locked offline build. They create isolated
+directories under ignored `local/` and verify method traces across restarts.
+The product uses ignored `target/`. See [the example](docs/m2-contract.md)
+for a manual CLI check.
+
+Use `./tools/test-offline.ps1 -IncludeSpikes` for the complete Rust regression,
+including both transport modes and the lifecycle suite. The latter requires
+the existing `C:/Program Files/nodejs/node.exe` for a synthetic child.
+It does not import the SDK. The separate optional checks below are unchanged.
 
 | Suite | What to inspect |
 | --- | --- |
