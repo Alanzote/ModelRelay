@@ -1,17 +1,17 @@
 # Consolidated qualification batch
 
-2026-12-11: executable preparation and actual offline mock measurements only.
+Revised 2026-12-12 for M1. Offline mock measurements only.
 **Live batch NOT RUN.** This is a bounded developer qualification window, not
 an agent runtime, production scheduler, service manager or release claim.
 Existing R02/R03 live reports retain their original scope. Direct baseline
 inference already measured there is not repeated here.
 
-> **Live execution on hold.** The prepared executor at `ca5d2f6` derives completed totals from its fixed schedule and can report a resident model even when the final snapshot fails. Correct the reporting and verify it offline under [M1](roadmap.md) before reviewing a fresh plan for approval. Treat the counts and end state below as expectations. This fixed sequence cannot qualify request-driven routing (P01).
+> **Awaiting approval.** Version 2 replaces the fixed v1 totals with observed counts. The schedule below is the target. This fixed sequence cannot qualify request-driven routing (P01). Review the [R04 findings](r04-feasibility.md) before authorizing a live attempt.
 
 ## One reviewed window
 
-`qualification-batch plan` generates `modelrelay-qualification-batch-v1`.
-`execute` accepts one separate exact `modelrelay-qualification-batch-consent-v1`
+`qualification-batch plan` generates `modelrelay-qualification-batch-v2`.
+`execute` accepts one separate exact `modelrelay-qualification-batch-consent-v2`
 assertion for the complete batch. There is no per-scenario confirmation. The
 receipt/token asserts prior human review; file presence is not security or
 ownership authority. This preparation grants no live consent.
@@ -103,6 +103,15 @@ followup and later phases.
 
 ## Consent, stops and recovery
 
+The installed desktop executable now reports 0.4.31+1. Check its version and
+hash against [R04](r04-feasibility.md) before execution. This is a manual
+preflight, separate from the Node and SDK checks in the binary. Record any
+drift and stop for review. With approval, first check empty residency through a
+bounded, read-only local SDK observation. Require the executor's own native
+authentication and empty check before loading. An empty list establishes
+neither engine version nor full compatibility. Each load still requires exact
+configuration and independent SDK parity before inference.
+
 Prior approval must cover the complete generated manifest, one isolated window,
 initial empty residency, operator exclusivity, identifier-only unload TOCTOU,
 all requests/models/identifiers/timeouts and the expected left-resident outcome.
@@ -110,7 +119,7 @@ Required receipt fields, in addition to exact reviewed_manifest and token, are:
 
 ```json
 {
-  "schema": "modelrelay-qualification-batch-consent-v1",
+  "schema": "modelrelay-qualification-batch-consent-v2",
   "operator_cleared_empty": true,
   "operator_exclusive_use_assumption": true,
   "accept_identifier_unload_toctou": true,
@@ -136,8 +145,8 @@ Unknown/multiple residency, changed model/reference/config, active/unknown state
 continuity loss, unsupported messages, timeout, journal failure or ambiguous
 mutation stops the batch without retry or cleanup. A semantic failure stops
 before the next phase after its completed exchange has been checked. The
-backend always remains running. Failure can leave the current owned test model
-resident. Final cancellation intentionally leaves the final Architect resident,
+harness never requests a backend stop. Failure can leave the current test model
+resident. Final cancellation deliberately skips unloading the final Architect,
 including a finite-EOF race. There is **no automatic recovery option**.
 
 Manual recovery requires a fresh separately authorized exact-instance decision.
@@ -151,19 +160,53 @@ native records retain full model/reference/config metadata for inspection.
 Operational events contain fixed names, counts, status and predicates only,
 never prompt/response/tool-argument content, reviewed source blobs or approval
 tokens. The manifest itself is a review artifact containing fixed synthetic
-requests and source bytes. Reported complete-window counts are derived from
-successful phase completion; independent live review must reconcile actual
-three load intents/successes, two unload acknowledgements/empty checks, three
-SDK parity records and eight upstream attempts with phase events. They are not
-new live measurements in this report.
+requests and source bytes.
+
+## Interpreting v2 evidence
+
+A new `result.json` beside the journal records the observed counters and
+verdicts. The executor reduces events only after writing them to the bounded
+journal. A failed or incomplete journal cannot qualify a window. A process
+crash or file failure may leave no result. Do not rerun the batch to replace
+missing evidence.
+
+- Each transport has its own admission sequence. Use phase plus admission ID.
+  Admission follows validation. An attempt records dispatch immediately before
+  sending the HTTP request. This count cannot establish engine acceptance.
+  An HTTP completion records downstream socket completion. It says nothing
+  about model quiescence.
+- Queue time runs from admission to acquisition or abandonment. Response time
+  runs from dispatch to downstream completion or interruption. Timings use
+  monotonic microseconds. Queue and lifecycle timings can include journal I/O.
+  These are local measurements, never a token timestamp.
+- Count verified loads separately from intent and unverified success. Compare
+  consecutive full configurations for startup, transition and reload counts.
+  Load time ends at clean channel close. Unload time ends at acknowledgement.
+  Configuration, SDK parity, idle and empty verification have separate samples.
+- The successful disconnect case has seven complete responses, one interrupted
+  and one abandoned waiter. Expect the terminal `blocked_uncertain` record.
+  The snapshot can report observed matching residency or unknown. The idle
+  candidate is never authority to continue. Missing final inspection or a clean
+  EOF race leaves efficiency PARTIAL. A control failure blocks the run.
+- Independently check the reviewed manifest, journal and summary with
+  [the offline verifier](../spikes/lmstudio-readonly/tools/verify_batch.py).
+  Review the three separate SDK observation files against their journal entries.
+  The verifier accepts a consistent full trace, including correctly labeled
+  unknown or EOF outcomes. An early stop is never a full trace. Its nonzero
+  result requires review of the partial counts. No verifier grants authority.
+
+```text
+python -B spikes/lmstudio-readonly/tools/verify_batch.py <manifest.json> <journal.jsonl> <result.json>
+```
 
 ## Commands and directly measured offline evidence
 
-From repository root; all dependencies use existing approved cached graphs.
+Use the [testing guide](../TESTING.md) for v2 regression and fixture export.
+From the repository root, all dependencies use existing approved cached graphs.
 No Cargo manifest or lockfile dependency change was made.
 
 ```text
-cargo build --offline --locked --manifest-path spikes/lmstudio-readonly/Cargo.toml --target-dir local/lmstudio-readonly/target --bin qualification-batch
+cargo build --release --offline --locked --manifest-path spikes/lmstudio-readonly/Cargo.toml --target-dir local/m1-release/target --bin qualification-batch
 cargo test --offline --locked --manifest-path spikes/lmstudio-readonly/Cargo.toml --target-dir local/lmstudio-readonly/target
 cargo test --offline --locked --manifest-path spikes/http-transport/Cargo.toml --target-dir local/http-transport/target --features experimental-harness
 ```
@@ -171,17 +214,17 @@ cargo test --offline --locked --manifest-path spikes/http-transport/Cargo.toml -
 Pure plan, requiring no backend connection:
 
 ```text
-local/lmstudio-readonly/target/debug/qualification-batch.exe plan <fresh-v4-UUID> <exact-installed-model-key> <expiry-unix> <absolute-node-exe> <absolute-sdk-mjs> <node-sha256> <sdk-sha256>
+local/m1-release/target/release/qualification-batch.exe plan <fresh-v4-UUID> <exact-installed-model-key> <expiry-unix> <absolute-node-exe> <absolute-sdk-mjs> <node-sha256> <sdk-sha256>
 ```
 
 Future live command, **NOT RUN**; only after explicit approval of the complete
 fresh manifest and separate matching consent assertion:
 
 ```text
-local/lmstudio-readonly/target/debug/qualification-batch.exe execute <reviewed-manifest.json> <separate-consent.json> <reviewed-token>
+local/m1-release/target/release/qualification-batch.exe execute <reviewed-manifest.json> <separate-consent.json> <reviewed-token>
 ```
 
-Six added lifecycle tests use the actual Batch::work execution path with an
+The original six batch tests use the actual Batch::work execution path with an
 authenticated native mock, full40 profiles, fake SDK parity observations and
 actual ephemeral loopback Hyper HTTP bodies/streams. They measure the full
 three-load/two-unload/eight-upstream sequence, real queued cancellation and final
@@ -196,7 +239,7 @@ subsequent phase or unload.
 Two transport tests add finite exact-budget rejection and exclusive listener
 continuity. Existing independent tests and fixtures are unchanged.
 
-Final validation: lifecycle/protocol 67 tests; experimental transport 21 tests.
+Original v1 validation: lifecycle/protocol 67 tests; experimental transport 21 tests.
 Fmt, locked offline check, all-target clippy with warnings denied, and all three
 source-only JavaScript declaration/provenance/comparator checks passed. Default
 transport also passes 17 tests (11 library and six network).

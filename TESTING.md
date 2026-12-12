@@ -71,6 +71,31 @@ read SDK files without importing the SDK or connecting to LM Studio.
 }
 ```
 
+### Independent M1 journal check
+
+Use Python 3.9+ with the standard library only. The opt-in Rust test exports
+fresh synthetic journals and summaries below ignored `local/`. No SDK import,
+live target, receipt or model access is involved. The independent verifier
+checks four outcomes, removes and duplicates every record in turn and tests
+contradictions. The benchmark is a [separate optional offline run](docs/m1-offline-overhead.md).
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $name = 'm1-check-' + [guid]::NewGuid().ToString('N')
+    $prior = $env:MODELRELAY_MOCK_BATCH_DIR
+    try {
+        $env:MODELRELAY_MOCK_BATCH_DIR = $name
+        cargo test --offline --locked --manifest-path spikes/lmstudio-readonly/Cargo.toml --target-dir local/lmstudio-readonly/target --lib qualification_batch::tests::export_mock_journals -- --exact
+        if ($LASTEXITCODE -ne 0) { throw 'Mock export failed' }
+    } finally {
+        $env:MODELRELAY_MOCK_BATCH_DIR = $prior
+    }
+    python -B spikes/lmstudio-readonly/tools/test_verify_batch.py "local/$name"
+    if ($LASTEXITCODE -ne 0) { throw 'Independent journal verification failed' }
+}
+```
+
 ## Acceptance and fault injection
 
 Keep independent acceptance tests, fixtures and thresholds under independent
@@ -110,9 +135,9 @@ credentials and consent tokens. Keep local journals and review artifacts private
 
 ## Controlled live qualification
 
-**Consolidated batch on HOLD and NOT RUN.** Fix and verify accurate reporting
-of actual outcomes, including partial runs and failures, before fresh review
-and explicit approval of the complete new manifest and separate consent.
+**Consolidated live batch NOT RUN.** The v2 report has offline coverage.
+Require review of the installed version change and explicit approval of the
+complete fresh manifest with separate consent.
 See the [bounded runbook](docs/consolidated-qualification-batch.md). Prior
 experiments confer no authority for another run. Obtain separate approval for
 disruptive tests or application changes. Preserve native platform approvals.

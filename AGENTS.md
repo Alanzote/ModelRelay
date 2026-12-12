@@ -18,7 +18,7 @@ Implement the updated ModelRelay direction in README and docs. All earlier hando
 
 Read [README](README.md), [current status](STATUS.md) and the relevant [roadmap gates](docs/roadmap.md). Check Git state, [decisions](DECISIONS.md), [test instructions](TESTING.md) and the evidence for the assigned boundary. Discovery has already been recorded in [Phase 0](docs/phase0-discovery.md). Recheck local versions, source, lockfiles and prior Track B work when relevant. Preserve the original proxy and reference snapshots. Record discrepancies and adapt the smallest affected boundary.
 
-Obtain approval before disruptive live tests or application configuration changes. No previous experiment grants continuing authority. The consolidated live batch is on hold pending reporting fixes, offline verification and review of a fresh plan.
+Obtain approval before disruptive live tests or application configuration changes. No previous experiment grants continuing authority. The v2 consolidated batch requires review of the current [version evidence](docs/r04-feasibility.md), a fresh exact plan and explicit approval before live execution.
 
 ## Development delegation
 

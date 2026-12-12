@@ -2,7 +2,7 @@
 
 ## Tested scope
 
-Use the Rust native control plane for the first backend plugin. The [discovery baseline](phase0-discovery.md) identified LM Studio 0.4.29.0 and SDK 2.1.0. Treat this as one tested combination. [Current status](../STATUS.md) tracks which operations have evidence. Recheck the installed version, protocol and profile compatibility before expanding support.
+Use the Rust native control plane for the first backend plugin. The [discovery baseline](phase0-discovery.md) identified LM Studio 0.4.29.0 and SDK 2.1.0. The [M1 review](r04-feasibility.md) found a newer desktop executable, 0.4.31+1. No live result has been established on that baseline. [Current status](../STATUS.md) tracks which operations have evidence. Recheck the installed version, protocol and profile compatibility before expanding support.
 
 ## Reference hardware and prototype
 
