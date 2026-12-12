@@ -2,13 +2,71 @@ use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
+    sync::{Arc, Mutex},
     time::Duration,
 };
+mod http;
+
+#[derive(Default)]
+struct State {
+    resident: Value,
+    busy: bool,
+}
+type Shared = Arc<Mutex<State>>;
+
+fn record(method: &str) -> io::Result<()> {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("calls.txt")?
+        .write_all(format!("{method}\n").as_bytes())
+}
+
+fn valid_profile(value: &Value) -> bool {
+    value["model"].as_str().is_some_and(|m| !m.is_empty())
+        && value["context"].as_u64().is_some_and(|n| n > 0)
+        && value["settings"].as_object().is_some_and(|s| s.len() == 1)
+        && matches!(value["settings"]["lanes"].as_u64(), Some(1..=16))
+}
+
+fn valid_resident(value: &Value) -> bool {
+    value.as_object().is_some_and(|r| r.len() == 5)
+        && ["instance", "profile"]
+            .iter()
+            .all(|key| value[*key].as_str().is_some_and(|s| !s.is_empty()))
+        && valid_profile(value)
+        && value["context"].as_u64().unwrap() <= u64::from(u32::MAX)
+}
+
+fn snapshot(resident: &Value, busy: bool, fault: &str) -> Value {
+    if fault == "unknown" {
+        return Value::Null;
+    }
+    let mut view = resident.clone();
+    if !view.is_null() {
+        match fault {
+            "foreign" => {
+                view["instance"] = json!(format!(
+                    "foreign-{}",
+                    resident["instance"].as_str().unwrap()
+                ))
+            }
+            "drift" => {
+                view["settings"]["lanes"] =
+                    json!(resident["settings"]["lanes"].as_u64().unwrap() + 1)
+            }
+            _ => (),
+        }
+    }
+    json!({"epoch":if fault == "restart" {2} else {1}, "idle":!busy && fault != "busy", "resident":view})
+}
 
 fn main() -> io::Result<()> {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut last = 0;
+    let shared = Shared::default();
+    let mut listening = false;
     loop {
         let mut prefix = [0; 4];
         if input.read_exact(&mut prefix).is_err() {
@@ -31,23 +89,30 @@ fn main() -> io::Result<()> {
         let params = &request["params"];
         if request.as_object().unwrap().len() != 3
             || !params.is_object()
-            || !matches!(method, "hello" | "validate" | "inspect" | "probe")
+            || !matches!(
+                method,
+                "hello"
+                    | "validate"
+                    | "inspect"
+                    | "probe"
+                    | "snapshot"
+                    | "sim_load"
+                    | "sim_unload"
+                    | "sim_listen"
+            )
         {
             return Ok(());
         }
-        writeln!(
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("calls.txt")?,
-            "{method}"
-        )?;
+        record(method)?;
         let fault = fs::read_to_string("fault.txt").unwrap_or_default();
         let fault = fault.trim();
         let mut reply_id = id;
+        let mut state = shared.lock().unwrap();
+        let busy = state.busy || fault == "busy";
+        let resident = &mut state.resident;
         let result = match method {
             "hello" if params == &json!({"min":1,"max":1}) => {
-                let mut info = json!({"plugin":"mock","version":1,"capabilities":["inspect","validate","probe"]});
+                let mut info = json!({"plugin":"mock","version":1,"capabilities":["inspect","validate","probe","simulation"]});
                 match fault {
                     "incompatible" => info["version"] = json!(2),
                     "wrong-plugin" => info["plugin"] = json!("other"),
@@ -56,14 +121,50 @@ fn main() -> io::Result<()> {
                 }
                 info
             }
-            "validate"
-                if params.as_object().unwrap().len() == 3
-                    && params["model"].as_str().is_some_and(|m| !m.is_empty())
-                    && params["context"].as_u64().is_some_and(|n| n > 0)
-                    && params["settings"].as_object().is_some_and(|s| s.len() == 1)
-                    && matches!(params["settings"]["lanes"].as_u64(), Some(1..=16)) =>
-            {
+            "validate" if params.as_object().unwrap().len() == 3 && valid_profile(params) => {
                 json!({"valid":true})
+            }
+            "sim_listen" if !listening && params.as_object().unwrap().len() == 1 => {
+                if let Some(endpoint) = http::listen(&params["endpoint"], shared.clone()) {
+                    listening = true;
+                    json!({"endpoint":endpoint})
+                } else {
+                    Value::Null
+                }
+            }
+            "snapshot" if params == &json!({}) => snapshot(resident, busy, fault),
+            "sim_load"
+                if params.as_object().unwrap().len() == 2
+                    && params["epoch"] == 1
+                    && !busy
+                    && resident.is_null()
+                    && valid_resident(&params["resident"])
+                    && fault != "load-fail" =>
+            {
+                *resident = params["resident"].clone();
+                if fault == "wrong-loaded" {
+                    resident["context"] = json!(resident["context"].as_u64().unwrap() + 1);
+                }
+                if fault == "lost-load" {
+                    std::process::exit(17);
+                }
+                json!({"applied":true})
+            }
+            "sim_unload"
+                if params.as_object().unwrap().len() == 2
+                    && params["epoch"] == 1
+                    && !busy
+                    && !resident.is_null()
+                    && params["instance"] == resident["instance"]
+                    && fault != "unload-fail" =>
+            {
+                if fault != "stuck" {
+                    *resident = Value::Null;
+                }
+                if fault == "lost-unload" {
+                    std::process::exit(18);
+                }
+                json!({"applied":true})
             }
             "inspect" if params == &json!({}) => {
                 json!({"state":match fault {"unknown"|"busy"=>fault,_=>"empty"},"endpoint":if fault=="remote" {"192.0.2.1:12345"}else{"127.0.0.1:12345"}})
@@ -86,6 +187,7 @@ fn main() -> io::Result<()> {
             }
             _ => Value::Null,
         };
+        drop(state);
         let reply = if result.is_null() {
             json!({"id":reply_id,"error":"rejected"})
         } else {

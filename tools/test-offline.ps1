@@ -34,6 +34,9 @@ try {
             Invoke-RelayCargo (@('test') + $flags)
         }
     }
+    Invoke-RelayCargo @('build', '--offline', '--locked', '--target-dir', 'target')
+    & python -B tests/simulation.py
+    if ($LASTEXITCODE -ne 0) { throw 'Simulation acceptance failed' }
 } finally {
     Pop-Location
 }

@@ -7,6 +7,21 @@ fn run() -> Result<String, Error> {
     };
     let root = Path::new(root);
     match action.to_str() {
+        Some("simulate") => {
+            let host = Supervisor::open(root, Duration::from_secs(3))?;
+            return tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| Error::Launch)?
+                .block_on(async move {
+                    let proxy =
+                        modelrelay::proxy::Simulation::bind(host, ([127, 0, 0, 1], 0).into())
+                            .await?;
+                    println!("simulation http://{}", proxy.address()?);
+                    proxy.serve().await?;
+                    Ok(String::new())
+                });
+        }
         Some("discover") => serde_json::to_string(&discover(root)?),
         Some("check") => {
             let mut host = Supervisor::open(root, Duration::from_secs(3))?;
@@ -25,7 +40,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(reason) => {
-            eprintln!("blocked ({reason:?}). Usage: modelrelay discover|check DIRECTORY");
+            eprintln!("blocked ({reason:?}). Usage: modelrelay discover|check|simulate DIRECTORY");
             ExitCode::FAILURE
         }
     }

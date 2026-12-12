@@ -1,6 +1,8 @@
-//! Offline backend supervision. No model lifecycle or inference methods.
+//! Backend supervision and offline simulation.
 mod config;
 mod ipc;
+pub mod proxy;
+mod scheduler;
 use config::{Config, Plugin, registry};
 pub use config::{Role, Route, executable_hash};
 use ipc::Session;
@@ -10,6 +12,7 @@ use std::{net::SocketAddr, path::Path, time::Duration};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    Busy,
     File,
     Config,
     Path,
