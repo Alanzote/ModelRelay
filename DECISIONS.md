@@ -43,3 +43,7 @@ Every session begins without a verified observation. The fixture must validate e
 ## 7. Keep simulation authority separate from native lifecycle authority
 
 The [M3 CLI simulation](docs/m3-simulation.md) requires an explicit simulation capability and starts a loopback listener in the synthetic child. The scheduler selects only from configured routes and retains one permit until both downstream connection completion and a fresh idle inspection of the same resident. Any incomplete active exchange closes the gate. The mock owns all of its in-memory state. Its epoch and completion signals grant no authority over an external service. Native adapters must supply independently verified evidence before any real mutation.
+
+## 8. Consume a diagnostic session after one observation
+
+The [observation capability](docs/m3-native-inspection.md) uses the public handshake and pin checks. Only an explicit observation requests backend reads. The adapter keeps native identity, settings and guest material inside the child. The host maps validated match indices to logical profile IDs and consumes the session. Even a complete match grants no inference, mutation or ownership authority. A future lifecycle contract must address those separately.

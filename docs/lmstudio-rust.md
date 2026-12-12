@@ -2,6 +2,8 @@
 
 ## Tested scope
 
+The [M3 read-only plugin](m3-native-inspection.md) is a separate executable tested against an offline WebSocket peer. The live results below apply to earlier experiments.
+
 Use the Rust native control plane for the first backend plugin. The [discovery baseline](phase0-discovery.md) identified LM Studio 0.4.29.0 and SDK 2.1.0. The [M1 live run](m1-live-evidence.md) confirmed both profiles and HTTP exchanges with the 0.4.31+1 desktop executable on disk. Engine version and cancellation correlation remain unverified. [Current status](../STATUS.md) tracks which operations have evidence. Recheck the installed version, protocol and profile compatibility before expanding support.
 
 ## Reference hardware and prototype

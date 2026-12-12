@@ -24,6 +24,12 @@ for a manual CLI check. The [simulation suite](tests/simulation.py) then runs
 the actual CLI and mock executable on temporary loopback ports, compares
 method traces and metrics, and checks the [M3 fault cases](docs/m3-simulation.md).
 
+The same entry point builds the [native plugin](plugins/lmstudio-backend/Cargo.toml)
+separately into `local/lmstudio-plugin`. The [inspection tests](tests/native_inspection.py)
+start their own temporary WebSocket peer and run the real CLI against it. They
+use committed fixtures and synthetic prediction values. No running LM Studio
+instance or SDK is needed. See the [evidence and limits](docs/m3-native-inspection.md).
+
 Use `./tools/test-offline.ps1 -IncludeSpikes` for the complete Rust regression,
 including both transport modes and the lifecycle suite. The latter requires
 the existing `C:/Program Files/nodejs/node.exe` for a synthetic child.

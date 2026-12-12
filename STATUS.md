@@ -1,8 +1,8 @@
 # ModelRelay status
 
-Reviewed 2026-12-12 at M3 simulation checkpoint `f888ce6`. The Windows CLI supports offline discovery, validation and request-driven routing against a stateful fixture. Native plugins and the tray remain unimplemented.
+Reviewed 2026-12-12 at M3 inspection checkpoint `a5cce8d`. The Windows CLI supports offline discovery, validation and request-driven routing against a stateful fixture. The first native backend plugin supports read-only observation. Native routing, lifecycle control and the tray remain unimplemented.
 
-The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one scheduler unit test and nine black-box CLI tests. The lifecycle suite ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check and Clippy passed. The separate source-only Node checks and independent journal verifier were last run at M1.
+The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one scheduler unit test, nine simulation tests and five native inspection tests. The lifecycle suite ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check and Clippy passed. The separate source-only Node checks and independent journal verifier were last run at M1.
 
 ## Current goal
 
@@ -10,7 +10,7 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 **Last known backend state.** The final Architect instance was left resident by design. The last snapshot did not establish idle. No automatic release or cleanup occurred. The single-run approval is spent. Recovery requires fresh authorization and exact-instance checks.
 
-**M3 is in progress.** The [loopback simulation](docs/m3-simulation.md) extends the [M2 foundation](docs/m2-contract.md). Next, exercise a read-only native plugin against recorded protocol fixtures, keeping uncertain ownership and completion blocked. No live authorization is implied.
+**M3 is in progress.** The [loopback simulation](docs/m3-simulation.md) and [read-only native observation](docs/m3-native-inspection.md) passed offline. The new plugin has never been qualified live. Next, exercise native lifecycle rules against isolated protocol simulations, including lost acknowledgements and restart reconciliation. No live authorization is implied.
 
 ## Evidence by gate
 
