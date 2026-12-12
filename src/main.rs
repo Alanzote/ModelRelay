@@ -23,6 +23,10 @@ fn run() -> Result<String, Error> {
                 });
         }
         Some("discover") => serde_json::to_string(&discover(root)?),
+        Some("observe") => {
+            let host = Supervisor::open(root, Duration::from_secs(7))?;
+            serde_json::to_string(&host.observe()?)
+        }
         Some("check") => {
             let mut host = Supervisor::open(root, Duration::from_secs(3))?;
             host.connect()?;
@@ -40,7 +44,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(reason) => {
-            eprintln!("blocked ({reason:?}). Usage: modelrelay discover|check|simulate DIRECTORY");
+            eprintln!(
+                "blocked ({reason:?}). Usage: modelrelay discover|check|observe|simulate DIRECTORY"
+            );
             ExitCode::FAILURE
         }
     }

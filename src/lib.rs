@@ -1,4 +1,4 @@
-//! Backend supervision and offline simulation.
+//! Backend supervision, diagnostic observations and offline simulation.
 mod config;
 mod ipc;
 pub mod proxy;
@@ -53,6 +53,31 @@ struct Validated {
 struct Inspection {
     state: String,
     endpoint: SocketAddr,
+}
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Residency {
+    Empty,
+    Resident,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ObservationReply {
+    endpoint: SocketAddr,
+    state: Residency,
+    load_fields: usize,
+    prediction_fields: usize,
+    matches: Vec<usize>,
+}
+
+/// A sequential diagnostic sample carries no authority to serve or mutate.
+#[derive(Serialize)]
+pub struct Observation {
+    pub state: Residency,
+    pub load_fields: usize,
+    pub prediction_fields: usize,
+    pub matching_profiles: Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,6 +171,15 @@ impl Supervisor {
     }
     pub fn inspect(&mut self) -> Result<()> {
         self.verified = false;
+        if self
+            .plugin
+            .manifest
+            .capabilities
+            .iter()
+            .any(|c| c == "observation")
+        {
+            return Err(Error::Unsupported);
+        }
         let mut session = self.session.take().ok_or(Error::Blocked)?;
         let report: Inspection = session.call("inspect", json!({}))?;
         if report.endpoint != self.config.backends[0].endpoint {
@@ -157,6 +191,59 @@ impl Supervisor {
         self.session = Some(session);
         self.verified = true;
         Ok(())
+    }
+    /// Consume the supervisor so this exchange can never promote a session
+    /// into the synthetic probe or the scheduler.
+    pub fn observe(mut self) -> Result<Observation> {
+        if !self
+            .plugin
+            .manifest
+            .capabilities
+            .iter()
+            .any(|c| c == "observation")
+        {
+            return Err(Error::Unsupported);
+        }
+        self.connect()?;
+        let endpoint = self.config.backends[0].endpoint;
+        let mut session = self.session.take().ok_or(Error::Blocked)?;
+        let report: ObservationReply = session.call("inspect", json!({"endpoint":endpoint}))?;
+        if report.endpoint != endpoint {
+            return Err(Error::Endpoint);
+        }
+        match report.state {
+            Residency::Empty
+                if report.load_fields != 0
+                    || report.prediction_fields != 0
+                    || !report.matches.is_empty() =>
+            {
+                return Err(Error::Protocol);
+            }
+            Residency::Resident if report.load_fields == 0 || report.prediction_fields == 0 => {
+                return Err(Error::Unverified);
+            }
+            _ => (),
+        }
+        if report.matches.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(Error::Protocol);
+        }
+        let matching_profiles = report
+            .matches
+            .into_iter()
+            .map(|i| {
+                self.config
+                    .profiles
+                    .get(i)
+                    .map(|p| p.id.clone())
+                    .ok_or(Error::Protocol)
+            })
+            .collect::<Result<_>>()?;
+        Ok(Observation {
+            state: report.state,
+            load_fields: report.load_fields,
+            prediction_fields: report.prediction_fields,
+            matching_profiles,
+        })
     }
     /// Synthetic protocol exercise only. Consumes the inspection on every attempt.
     /// There is no implicit recovery and no retry of an unanswered operation.

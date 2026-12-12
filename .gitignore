@@ -1,5 +1,6 @@
 /target/
 /fixtures/mock-backend/target/
+/plugins/lmstudio-backend/target/
 /local/
 /logs/
 /backups/

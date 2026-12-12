@@ -14,6 +14,7 @@ try {
     $suites = [ordered]@{
         'Cargo.toml' = 'target'
         'fixtures/mock-backend/Cargo.toml' = 'local/mock-build'
+        'plugins/lmstudio-backend/Cargo.toml' = 'local/lmstudio-plugin'
     }
     if ($IncludeSpikes) {
         foreach ($name in 'lmstudio-readonly', 'http-transport') {
@@ -37,6 +38,10 @@ try {
     Invoke-RelayCargo @('build', '--offline', '--locked', '--target-dir', 'target')
     & python -B tests/simulation.py
     if ($LASTEXITCODE -ne 0) { throw 'Simulation acceptance failed' }
+    Invoke-RelayCargo @('build', '--offline', '--locked', '--manifest-path',
+                        'plugins/lmstudio-backend/Cargo.toml', '--target-dir', 'local/lmstudio-plugin')
+    & python -B tests/native_inspection.py
+    if ($LASTEXITCODE -ne 0) { throw 'Read-only plugin acceptance failed' }
 } finally {
     Pop-Location
 }
