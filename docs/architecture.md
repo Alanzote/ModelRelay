@@ -64,7 +64,7 @@ Example configuration semantics (not implemented schema): backend plugin instanc
 
 ## Proxy and scheduler
 
-The target scheduler owns one FIFO queue and one exclusive permit per backend across all routes. The current [scripted batch](consolidated-qualification-batch.md) preselects each resident. In the product, the next admitted request determines the profile.
+The [M3 simulation](m3-simulation.md) uses one FIFO queue and one exclusive permit across all routes. The next admitted request determines the profile. The historical [scripted batch](consolidated-qualification-batch.md) preselected each resident. Native integration still needs its own evidence for the transitions below.
 
 | State | What allows the next step |
 |---|---|

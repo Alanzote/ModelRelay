@@ -39,3 +39,7 @@ Keep installation transactions independent for each platform. Require plans, con
 M2 uses [schema 1 JSON and length-prefixed stdio](docs/m2-contract.md). Keep the approved SHA-256 digest in the operator's backend configuration so replacing a plugin directory cannot grant consent. Use Windows CNG from the cached Windows bindings. Recheck the image on every launch and compare the negotiated capabilities with the manifest. Start with one backend instance per supervisor.
 
 Every session begins without a verified observation. The fixture must validate every profile and report empty on the configured loopback endpoint before a synthetic probe. Failure discards the session. A fresh handshake cannot release the block on its own. The offline fixture has no durable side effects beyond its test trace. Design durable reconciliation separately before real lifecycle mutations.
+
+## 7. Keep simulation authority separate from native lifecycle authority
+
+The [M3 CLI simulation](docs/m3-simulation.md) requires an explicit simulation capability and starts a loopback listener in the synthetic child. The scheduler selects only from configured routes and retains one permit until both downstream connection completion and a fresh idle inspection of the same resident. Any incomplete active exchange closes the gate. The mock owns all of its in-memory state. Its epoch and completion signals grant no authority over an external service. Native adapters must supply independently verified evidence before any real mutation.

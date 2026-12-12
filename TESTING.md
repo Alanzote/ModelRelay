@@ -8,7 +8,7 @@ mocks. They need no running backend, models, credentials or application changes.
 ## Offline regression on Windows
 
 From the repository root run the [offline entry point](tools/test-offline.ps1)
-with Rust 2024, rustfmt, Clippy and the approved Cargo cache. No dependency
+with Rust 2024, rustfmt, Clippy, Python 3.9+ and the approved Cargo cache. No dependency
 fetch is permitted. The root workspace uses Windows CNG for SHA-256.
 
 ```powershell
@@ -20,7 +20,9 @@ for the host and independent fixture. [Acceptance tests](tests/acceptance.rs)
 compile the fixture using its own locked offline build. They create isolated
 directories under ignored `local/` and verify method traces across restarts.
 The product uses ignored `target/`. See [the example](docs/m2-contract.md)
-for a manual CLI check.
+for a manual CLI check. The [simulation suite](tests/simulation.py) then runs
+the actual CLI and mock executable on temporary loopback ports, compares
+method traces and metrics, and checks the [M3 fault cases](docs/m3-simulation.md).
 
 Use `./tools/test-offline.ps1 -IncludeSpikes` for the complete Rust regression,
 including both transport modes and the lifecycle suite. The latter requires

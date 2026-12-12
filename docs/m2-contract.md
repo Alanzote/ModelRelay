@@ -1,6 +1,6 @@
 # M2 offline contract · version 1
 
-This Windows development build validates one backend instance with any number of profiles. It has no listener, model lifecycle, platform integration or installer. The [host](../src/lib.rs) and [fixture](../fixtures/mock-backend/src/main.rs) compile in separate Cargo workspaces. The fixture implements the wire format without host imports.
+The M2 commands validate one backend instance with any number of profiles. They start no listener or model lifecycle. The later [M3 simulation](m3-simulation.md) adds a separate command and capability. The [host](../src/lib.rs) and [fixture](../fixtures/mock-backend/src/main.rs) compile in separate Cargo workspaces. The fixture implements the wire format without host imports.
 
 ## Try it
 
