@@ -1,14 +1,45 @@
-# Roadmap, acceptance tests and open questions
+# Roadmap and acceptance criteria
 
-All new implementation tests are NOT RUN. Historical functional proof does not qualify new Rust/plugin/UI code. Stop synthetic arithmetic experiments on existing proxy; use focused regression for new implementation only.
+[Status](../STATUS.md) tracks evidence for each gate. [Decisions](../DECISIONS.md) records design choices. [Testing](../TESTING.md) gives the reproducible offline checks and approval boundaries. The original [discovery report](phase0-discovery.md) is a dated baseline.
 
-## Phases
+## Delivery milestones
 
-0. **Discovery and decision**: inspect original JS proxy, local SDK and exact versions, current ModelRelay/Rust feasibility and Track B artifacts. Reconcile actual evidence, investigate native service APIs, platform skill mechanisms and existing working config. Preserve original. Report plan and feasibility verdict; Rust core preferred, pure Rust backend conditional. No full rewrite before decision. If separate Rust spike already exists, reuse. Ask before disruptive live operations or Node bridge.
-1. **Core/plugin foundation**: minimal protocol schema, handshake, SDK, independently compiled mock plugin, host supervision, validated registry/preset, CLI and state; FIFO proxy streaming tests. LM Studio plugin native lifecycle (after feasibility), actual exact-profile regression, reconnect/ownership. No extra real backends.
-2. **Desktop companion**: service ownership/start/stop/recovery, tray and responsive settings, startup registration; safe install/update/rollback foundation. Begin CLI first so UI shares commands. Test on Windows.
-3. **Platform integrations**: OpenCode agentic plugin (provider registration and actual catalog), T3 skill plugin (native skill/instructions and delegation contract), separate manifests and dependency binding. Reuse Track B findings, no prior host implementation. Install/update ownership and versioning end-to-end. Real tool and nested regression on new proxy if necessary.
-4. **Practical development and release**: first disposable repo pilot; use actual code and independent tests. Diagnose quality and efficiency issues; no speculative scheduler. Package reproducible Windows release, verify user setup and recovery. Matched benchmarks afterward. No cloud/private repo without authorization.
+**Start M1 and M2 in parallel.** M2 needs no live backend. Keep its workspace independent of the experiments so changes to product code do not invalidate a reviewed experiment. The first usable deliverable is M3.
+
+### M1. Finish the Rust feasibility assessment · R01–R04
+
+First correct the [qualification batch](consolidated-qualification-batch.md) offline. Keep its scope, safety limits and acceptance predicates intact.
+
+- Record distinct request admission, upstream attempt, lifecycle intent, verified load, SDK observation, unload acknowledgement and empty verification events. Count startup, transition and same-profile reload by the verified profile history. Separately record queue, load, unload, verification and response durations using a monotonic clock.
+- Compute the summary from those events. Compare observed totals with the plan. Distinguish a decision to leave the backend untouched from a verified final observation. An unavailable inspection yields unknown state.
+- Independently reconstruct results from the redacted journal. Test a completed run, an early stop, missing or contradictory events, unavailable final inspection and an EOF race. Preserve partial evidence and never award complete-window efficiency on incomplete counts.
+- Rebuild, generate a fresh source-bound plan and obtain explicit approval for one isolated live window. No change here authorizes execution or cleanup. Keep the active disconnect last. Record any unsupported or unexercised behavior.
+
+Publish R04 with a verdict, scope of usable Rust operations, remaining blockers and a version/maintenance assessment. Include license provenance, release binary size, dependencies, memory and proxy overhead where measured. Mark gaps explicitly. A partial verdict can support continued offline development. It cannot authorize unsafe operations.
+
+### M2. Build the offline foundation · C01–C03
+
+1. Create a small Cargo workspace and committed lockfile. Define a versioned configuration with independent route, model, profile, role and backend references. Accept a different synthetic model without core changes. Reject invalid references, paths and versions before launching plugins. Validate opaque adapter settings through the enabled plugin before mutation.
+2. Discover manifests without execution. Use a separately built mock executable to negotiate a bounded protocol and capabilities. No concrete vendor dependency in core. Demonstrate disabled, duplicate and incompatible plugins.
+3. Expose validated state and diagnostics through a minimal CLI. Inject child crashes, timeouts and malformed frames. Verify that an ambiguous mutation stays blocked across restart until reinspection. Add one offline regression entry point as the workspace becomes runnable.
+
+### M3. Deliver a CLI-operated loopback proxy · P01–P07
+
+Build one [request-driven scheduler](architecture.md) and exercise it against the mock backend before integrating the native plugin. Use M1 findings to constrain real operations. Keep the working JavaScript proxy available during qualification. Start with an externally running backend and a separate listener. Only authorized operations with sufficient ownership evidence may proceed.
+
+For P01 send requests through the same running proxy, starting with verified Architect residency. Observe Architect → Developer → Developer → Architect, two actual transitions and no same-profile reload. Vary the order and overlap requests across routes while streaming. Verify no wrong-profile inference, no work for a canceled waiter, and safe behavior on reconnect, drift and unknown completion. A scripted profile sequence cannot pass P01. P07 changes saved settings and requires its own approved restoration plan.
+
+### M4. Pilot the real coding workflow · I04–I05, O01–O04, W01
+
+Resolve provider precedence and supported skill installation read-only first. Prepare an isolated, reversible registration with ownership checks, backup, consent and rollback before any temporary change. Verify both route IDs, streaming, actual local tools, role delivery and native asynchronous delegation. Use a disposable authorized repository with independent acceptance tests. Record correctness, interventions and switch costs. A pilot does not qualify the general installer.
+
+### M5. Add the Windows companion and reversible setup · D01–D03, I01–I03
+
+Share the CLI supervisor with the tray. Test actual Windows startup, single-instance behavior, responsiveness, drain and preservation of external services. Qualify installation, update, rollback and uninstall against unrelated entries, user edits, partial failures and pending native approvals. Repeat catalog and skill verification through the installed path.
+
+### M6. Qualify a release · W02
+
+Verify a reproducible clean setup, restart and recovery, supported versions and rollback. Review all critical gates against current evidence and document limitations. Compare performance only on matched workloads after functional acceptance.
 
 ## Acceptance matrix
 
@@ -43,18 +74,14 @@ All new implementation tests are NOT RUN. Historical functional proof does not q
 | W01 | Real repository | two/three tasks and dependency, scope/diff verification, independent actual tests pass; one mutable worker at a time |
 | W02 | Release | reproducible clean setup, documented version/platform support, known limitations, acceptance evidence and rollback |
 
-For each record PASS/FAIL/NOT RUN, exact versions, commands, setup, timestamps and evidence. Functional pass separate from efficiency. P01 hard routing gate; O02 two transitions target may fail due platform scheduling, diagnose trace before policy changes. No release claim if critical gates unmet; explicitly agreed waivers only. Mock tests do not substitute for live Windows/LM Studio/T3 tests.
+Record outcomes using the [testing guide](../TESTING.md). Separate functional correctness from efficiency. P01 is a hard routing gate. For O02 diagnose deviations from the transition target using the actual trace before changing policy. Mock evidence cannot replace required live tests. Release requires critical gates to pass or explicit, recorded waivers.
 
-## Open questions (resolve explicitly)
+## Questions that affect delivery
 
-- Rust feasibility verdict unknown: existing report? Which native RPC calls, schema and compatibility risks? Can pure Rust match complete configs and safely detect idle after abort? Is newer REST/CLI equivalent? If not, user approval for small official SDK plugin bridge; no assumption.
-- Exact installed T3/OpenCode/LM Studio versions and config paths; package compatibility and reload/catalog behavior; T3 skill support and permissions/child inheritance; actual Track B progress. Native async nested behavior proven for old proxy, not new implementation.
-- Plugin protocol framing/versioning/capability schema, timeout/cancel/recovery semantics, endpoint trust, upgrade workflow; confirm independent compile and execution. Process isolation not sandbox; signing/distribution policy later, no public marketplace now.
-- Service startup/shutdown: desktop vs daemon support, whether server ownership distinguishable, actual quiescence API, safe restore after restart. GUI stop may not equal backend stop. Choose default attach/managed policy at setup. UI library/event loop spike and Windows packaging.
-- Whether every sampler and 8 threads effective in REST; 128 cap verified only as user report without per-route outputs. 8192 is desired saved value. Penalty/exhaustion message not all in snapshot. Do not silently mutate.
-- Final prior host regression 3 switches unknown cause; historical only. T3.4 optimal loads user-confirmed but raw count/duration trace absent; no exact request count. No need to diagnose unless new issue.
-- Profile context reduction, OpenCode compaction, role effort choices, actual repo concurrency/acceptance quality, retries and recovery; evaluate Track B. No evidence multi-agent outperforms single agent yet.
-- Stable route rename vs preserving working IDs; choose explicit migration with old sessions in mind. Config format TOML/JSON and crate boundaries are proposed, not user-fixed. Optional hardware telemetry, headless mode, tray polish, idle unload after MVP.
+- **M1 and M3** — Which backend versions and operations can be supported safely? What can establish quiescence, exclusive use and identity after restart? Does a bounded drain help without relaxing the gate? Which thread, sampler and reasoning settings have observable effects?
+- **M2** — Settle config format, framing, version negotiation, timeout semantics, endpoint validation and upgrade policy through an independent executable fixture.
+- **M4** — Which OpenCode configuration is active? How are skills installed and full child contracts delivered? Locate any additional Track B work before duplicating it. Preserve existing route IDs unless a migration is explicitly approved.
+- **M5** — Determine which desktop or daemon lifecycle operations have adequate ownership evidence. Validate the Windows UI event loop and packaging approach before selecting dependencies.
 
 ## Comparative evaluation (Track B)
 

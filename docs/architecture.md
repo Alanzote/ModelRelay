@@ -19,7 +19,9 @@ flowchart TD
 
 T3 Code owns orchestration semantics and user-facing workflow; OpenCode owns coding agent runtime and provider registration; LM Studio owns inference. Core routes and supervises, not session planning. prior host historically combines both platform roles, so capability negotiation may allow one plugin to expose multiple interfaces later; no implementation now. T3 integration declares a dependency on a compatible OpenCode agentic integration (explicit instance/route binding), not a combined platform contract. Avoid requiring every Skill Platform to have identical tool APIs. Skill installation and provider registration are distinct transactions.
 
-## Plugin design (proposed, settle details in Phase 0/1)
+## Plugin design
+
+The [decision record](../DECISIONS.md) defines the process boundary. M2 will exercise the wire format, compatibility checks and fault behavior with a separately compiled fixture. The schemas and endpoint names below are design proposals.
 
 Drop a directory with manifest, independently compiled executable, optional schema and assets into `plugins/`. Discover without executing; require explicit enablement of new/untrusted plugins; validate manifest/path containment, duplicate IDs, kind, executable integrity, host/protocol compatibility and declared dependencies. First-party release bundles may be preapproved through installation consent. No DLL ABI dependency: Rust's native ABI is not stable; `abi_stable` and C ABI considered but process isolation/versioning and simpler updates favor executable plugins. No hot-unload promise; drain, stop owned child, replace, re-handshake. Process separation is crash isolation, not security sandbox.
 
@@ -61,6 +63,19 @@ Versioned TOML or JSON manifest, validated at runtime; explicit migration and lo
 Example configuration semantics (not implemented schema): backend plugin instance `lmstudio-local`, loopback HTTP 1234 and native WS 1234; proxy 1236; OpenCode provider `modelrelay`; T3 binds to installed OpenCode instance; Architect route qwen-architect -> profile q6-512k; Coordinator/Developer -> qwen-developer -> q6-64k; output cap 32768; reasoning effort high initially for OpenCode; saved budget 8192. Preset supplies exact JSON references. Model-dependent capabilities explicit. New models require profile qualification and tool tests, not changes to core or role logic. Do not advertise unavailable vision/reasoning levels. Profile reduction does not compact existing context: separate threads until native context management verified.
 
 ## Proxy and scheduler
+
+The target scheduler owns one FIFO queue and one exclusive permit per backend across all routes. The current [scripted batch](consolidated-qualification-batch.md) preselects each resident. In the product, the next admitted request determines the profile.
+
+| State | What allows the next step |
+|---|---|
+| Offline or reconnecting | Probe capabilities and reconcile live residency. Discard stale authority on lost continuity. |
+| Empty or verified resident | Select the oldest valid waiter. Remove canceled waiters before any backend work. Reinspect the request's target and actual resident. |
+| Switching | Verify ownership and quiescence before unloading. Confirm empty, load the requested profile and verify identity and full configuration. Skip switching on verified reuse. |
+| Serving | Allow one upstream inference. Hold the permit across the entire stream, backpressure and downstream completion. |
+| Verifying completion | Establish completion and quiescence for the same work and instance before admitting another request. |
+| Blocked | Reject new work with a safe reason. Preserve the last verified observation separately from present uncertainty. Require explicit reconciliation before resuming. |
+
+Ambiguity from any state leads to Blocked. The active disconnect experiment intentionally ends there. A process-local binding or random correlation value cannot prove backend generation. The proposed [drain investigation](../DECISIONS.md) has no release authority.
 
 Endpoints `GET /health`, `/status`, `/metrics`, `/v1/models`, `POST /v1/chat/completions`. Catalog lists configured routes even when backend offline, readiness separate. No unknown route auto-load. Forward request JSON including unknown keys, tools, tool-choice, reasoning, usage and output limits; rewrite only validated model routing and explicit policy, preserve smaller caller limits. Raw upstream HTTP status and SSE bytes/backpressure; no model-specific reasoning reconstruction. Strip hop-by-hop headers. Bound body, queue, timeouts. FIFO across routes; verify actual resident config/identity; unload owned old instance, await completion, load and inspect target before inference. Hold gate through response lifetime; cancel queued request without loading, abort active request and establish idle before release; if not provable, block. Handle disconnect/restart by invalidating cached state and reinspection, no replay. Single instance/process lock per backend; direct clients bypass proxy, disclose limitation and require exclusive managed use for switching. Unknown/multiple residents: refuse, ask operator to resolve. Adopt known existing profile only with explicit policy/verification.
 

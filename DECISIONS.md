@@ -1,0 +1,35 @@
+# Architecture decisions
+
+These choices guide development as of 2026-12-12. [Status](STATUS.md) records what has been demonstrated. When a decision changes, preserve its rationale and link the new evidence.
+
+## 1. Use Rust for the core, HTTP transport and first backend plugin
+
+Proceed with Rust on the tested LM Studio baseline. The [native lifecycle run](docs/r02-sdk-live-evidence.md) matched both profiles against the official SDK. The [transport run](docs/r03-v3-live-evidence.md) and [focused follow-up](docs/r03-followup-live-evidence.md) demonstrated streaming and tool exchanges. Keep the SDK as an independent development oracle. A Node lifecycle bridge would require a specific parity gap, a proposal and explicit approval.
+
+The experiments stay available for regression. Extract validated behavior into small production components with independent tests. Keep fixed prompts, observer scripts, approval receipts and experimental idle assumptions out of the application. Record version compatibility, maintenance, licensing questions and overhead in R04 before making support claims.
+
+## 2. Separate lifecycle control from inference traffic
+
+Use independently deployable executables with a versioned local protocol. Discover manifests without execution and require explicit enablement of unknown plugins. First-party plugins use the same handshake and capability checks as the synthetic fixture. They run with user privileges.
+
+The backend plugin owns native inspection and lifecycle operations. The proxy sends inference directly to a verified loopback endpoint and preserves HTTP status, SSE entity bytes, tool IDs, reasoning and backpressure. This keeps large model traffic out of plugin IPC. Keep model-specific settings in presets and adapters. See the [contract design](docs/architecture.md).
+
+## 3. Give one scheduler authority over the backend
+
+One supervisor serves the CLI and eventual tray. A bounded FIFO spans every route. The selected request holds exclusive access through inspection, any authorized profile change, response completion and verification of idle state. Reuse requires matching identity and complete configuration. A queued cancellation must cause no load or upstream request.
+
+A scripted load sequence cannot establish dynamic routing. Prove P01 with requests arriving at the same long-lived scheduler, starting with verified Architect residency. Test other arrival orders and fault paths too. Keep role assignment and agent dependencies in the native platforms.
+
+## 4. Block when ownership or completion is uncertain
+
+The [observed native interface](docs/idle-identity-evidence.md) provides an activity snapshot and identifier-based unload. It does not establish an exclusive lease, a server generation, an atomic unload of an exact instance or a link from an HTTP disconnect to prediction completion. An experiment ID, process ID or later idle snapshot cannot fill those gaps.
+
+After an ambiguous operation, retain the block, report the last verified state and require fresh evidence before any recovery. No automatic replay, adoption, unload or service stop. Keep external services running. The current qualification window uses a separately approved exclusive-use assumption limited to that run.
+
+**Open investigation.** Prefer correlated backend completion if available. Evaluate bounded upstream draining in a mock experiment only. It may consume additional compute after the client leaves. A drain must keep the gate, discard output without logging, enforce a deadline and require independent quiescence evidence. Failure or timeout stays blocked. This proposal changes no current cancellation behavior or live authorization.
+
+## 5. Validate the coding workflow before desktop polish
+
+Deliver a CLI proxy first. Preserve the current route IDs and the working JavaScript proxy while qualifying the replacement on a separate port. Resolve OpenCode provider precedence before proposing changes. Use an isolated, reversible integration and a disposable repository to verify real tools and native T3 delegation. Then build the tray and installer against the same supervisor.
+
+Keep installation transactions independent for each platform. Require plans, consent, ownership receipts, drift checks and rollback. No private application databases, overlapping agent runtime, speculative scheduler or additional platform in the first release.

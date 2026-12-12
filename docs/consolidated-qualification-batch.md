@@ -6,6 +6,8 @@ an agent runtime, production scheduler, service manager or release claim.
 Existing R02/R03 live reports retain their original scope. Direct baseline
 inference already measured there is not repeated here.
 
+> **Live execution on hold.** The prepared executor at `ca5d2f6` derives completed totals from its fixed schedule and can report a resident model even when the final snapshot fails. Correct the reporting and verify it offline under [M1](roadmap.md) before reviewing a fresh plan for approval. Treat the counts and end state below as expectations. This fixed sequence cannot qualify request-driven routing (P01).
+
 ## One reviewed window
 
 `qualification-batch plan` generates `modelrelay-qualification-batch-v1`.
