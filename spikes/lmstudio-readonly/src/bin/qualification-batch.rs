@@ -44,7 +44,7 @@ fn run() -> Result<(), Error> {
 fn main() {
     if run().is_err() {
         eprintln!(
-            "BLOCKED: no retry or force cleanup; backend left running; inspect manually. Usage: plan <v4-uuid> <model-key> <expires-unix> <absolute-node-exe> <absolute-sdk-mjs> <node-sha256> <sdk-sha256> | execute <reviewed-manifest.json> <separate-operator-consent.json> <approval-token>. Raw identities only to ignored local output."
+            "BLOCKED: no retry or force cleanup; no backend stop requested; inspect manually. Usage: plan <v4-uuid> <model-key> <expires-unix> <absolute-node-exe> <absolute-sdk-mjs> <node-sha256> <sdk-sha256> | execute <reviewed-manifest.json> <separate-operator-consent.json> <approval-token>. Raw identities only to ignored local output."
         );
         std::process::exit(2);
     }

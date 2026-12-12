@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
     path::Path,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -106,14 +107,64 @@ pub(crate) struct Run<'a> {
     observation: &'a Value,
     observe: &'a mut dyn FnMut(&Value) -> Result<Value, Error>,
 }
-struct Journal {
+pub(crate) type EventSink = Arc<dyn Fn(&'static str, usize, u64) -> bool + Send + Sync>;
+
+/// Serialize native and HTTP observations with the same size limit and failure latch.
+/// Only durable records in the approved batch contribute to its in-memory reduction.
+#[derive(Clone, Default)]
+struct Journal(Arc<Mutex<Writer>>);
+#[derive(Default)]
+struct Writer {
+    closed: bool,
+    events: Option<Vec<Value>>,
     file: Option<std::fs::File>,
     bytes: usize,
 }
 impl Journal {
-    fn record(&mut self, value: Value) -> Result<(), Error> {
+    fn new(file: Option<std::fs::File>, batch: bool) -> Self {
+        Self(Arc::new(Mutex::new(Writer {
+            file,
+            events: batch.then(Vec::new),
+            ..Writer::default()
+        })))
+    }
+    fn record(&self, value: Value) -> Result<(), Error> {
+        let mut writer = self.0.lock().map_err(|_| Error::State)?;
+        if writer.closed {
+            return Err(Error::State);
+        }
+        // A failed write or a terminal block forbids later transport drops
+        // from extending the evidence after the report has been calculated.
+        writer.closed = true;
+        let terminal = value["event"] == "blocked_uncertain";
+        writer.write(&value)?;
+        if let Some(events) = &mut writer.events {
+            events.push(value);
+        }
+        writer.closed = terminal;
+        Ok(())
+    }
+    fn finish_batch(&self, m: &Value, directory: &Path) -> Result<Value, Error> {
+        let terminal = self.record(json!({"event":"blocked_uncertain","backend_stop_requested":false,
+            "recovery":"manual inspection only; no replay or automatic unload; journal is not ownership"}));
+        let report = {
+            let writer = self.0.lock().map_err(|_| Error::State)?;
+            let events = writer.events.as_deref().ok_or(Error::State)?;
+            crate::qualification_batch::report(m, events)
+        };
+        // Preserve the durable prefix on failure, even if the terminal write failed.
+        crate::qualification_batch::write_result(directory, &report)?;
+        terminal?;
+        if report["functional"] == "BLOCKED" {
+            return Err(Error::State);
+        }
+        Ok(report)
+    }
+}
+impl Writer {
+    fn write(&mut self, value: &Value) -> Result<(), Error> {
         use std::io::Write;
-        let mut bytes = serde_json::to_vec(&value).map_err(|_| Error::State)?;
+        let mut bytes = serde_json::to_vec(value).map_err(|_| Error::State)?;
         bytes.push(b'\n');
         self.bytes = self.bytes.checked_add(bytes.len()).ok_or(Error::TooLarge)?;
         if self.bytes > 16 * crate::MAX_MESSAGE_BYTES {
@@ -128,7 +179,16 @@ impl Journal {
         Ok(())
     }
 }
+pub(crate) fn elapsed_us(start: Instant) -> u64 {
+    start.elapsed().as_micros() as u64
+}
 impl Run<'_> {
+    pub(crate) fn event_sink(&self, phase: &'static str) -> EventSink {
+        let journal = self.journal.clone();
+        Arc::new(move |event, admission_id, duration_us| {
+            journal.record(json!({ "event":event, "phase":phase, "admission_id":admission_id, "duration_us":duration_us })).is_ok()
+        })
+    }
     fn bound(&mut self, seconds: u64) -> Result<(), Error> {
         if Instant::now() >= self.total {
             return Err(Error::Expired);
@@ -217,6 +277,7 @@ impl Run<'_> {
             .ok_or(Error::InvalidResult)?;
         self.bound(LOAD_SECONDS)?;
         let id = self.id()?;
+        let started = Instant::now();
         self.journal.record(json!({"event":"load_intent","identifier":identifier,"model_key":model,"role":p["role"],"ownership":false}))?;
         if epoch()? >= self.expires || Instant::now() >= self.total {
             return Err(Error::Expired);
@@ -256,9 +317,12 @@ impl Run<'_> {
             }
         }
         let identity = success.ok_or(Error::Unexpected)?;
+        let load_us = elapsed_us(started);
+        let check = Instant::now();
         // Only after clean close AND exact full config verification is this a run-created receipt.
         let load = self.exact(&identity, &profile)?;
-        self.journal.record(json!({"event":"verified_config","identity":identity,"loadKV":load,"ownership":"current connection only; journal cannot authorize unload"}))?;
+        self.journal.record(json!({"event":"verified_config","load_us":load_us,"verification_us":elapsed_us(check),"identity":identity,"loadKV":load,"ownership":"current connection only; journal cannot authorize unload"}))?;
+        let parity = Instant::now();
         let prediction = self.rpc(
             "getBasePredictionConfig",
             Some(specifier(&identity)),
@@ -278,7 +342,7 @@ impl Run<'_> {
         {
             return Err(Error::InvalidResult);
         }
-        self.journal.record(json!({"event":"sdk_parity_verified","identity":identity,"observation":sdk,"basePredictionKV":prediction,"scope":"same-reference full native load/base prediction parity; SDK omits resident engine metadata; effectiveness unmeasured"}))?;
+        self.journal.record(json!({"event":"sdk_parity_verified","verification_us":elapsed_us(parity),"identity":identity,"observation":sdk,"basePredictionKV":prediction,"scope":"same-reference full native load/base prediction parity; SDK omits resident engine metadata; effectiveness unmeasured"}))?;
         work(self, &identity, &profile)?;
         let mut state_parameter = specifier(&identity);
         state_parameter["throwIfNotFound"] = json!(true);
@@ -292,8 +356,10 @@ impl Run<'_> {
             return Err(Error::State);
         }
         self.exact(&identity, &profile)?; // Immediately recheck reference and all40 before identifier-only unload.
+        let verification_us = elapsed_us(freshness);
         disk(root)?;
-        self.journal.record(json!({"event":"unload_intent","identity":identity,"processing_state":state,"authority":"operator exclusive-use assumption; identifier TOCTOU remains"}))?;
+        let unload = Instant::now();
+        self.journal.record(json!({"event":"unload_intent","verification_us":verification_us,"identity":identity,"processing_state":state,"authority":"operator exclusive-use assumption; identifier TOCTOU remains"}))?;
         if freshness.elapsed() > Duration::from_secs(1) {
             return Err(Error::Expired);
         }
@@ -305,9 +371,11 @@ impl Run<'_> {
             Some(json!({"identifier":identifier})),
             UNLOAD_SECONDS,
         )?;
+        self.journal.record(json!({"event":"unload_acknowledged","identity":identity,"unload_us":elapsed_us(unload)}))?;
+        let check = Instant::now();
         self.empty()?;
         self.journal
-            .record(json!({"event":"unloaded_verified_empty","identity":identity}))?;
+            .record(json!({"event":"unloaded_verified_empty","verification_us":elapsed_us(check),"identity":identity}))?;
         Ok(
             json!({"role":p["role"],"info":identity,"loadKV":load,"basePredictionKV":prediction,"processing_state":state,"rust_exact40":true,"unloaded_and_empty":true,"sdk_parity":"PASS"}),
         )
@@ -329,6 +397,7 @@ impl Run<'_> {
             return Err(Error::State);
         }
         self.exact(identity, profile)?;
+        self.journal.record(json!({"event":"idle_verified","identity":identity,"verification_us":elapsed_us(freshness)}))?;
         if freshness.elapsed() > Duration::from_secs(1) || epoch()? >= self.expires {
             return Err(Error::Expired);
         }
@@ -353,7 +422,7 @@ impl Run<'_> {
     }
     #[cfg(test)]
     pub(crate) fn test_journal(&mut self, file: Option<std::fs::File>) {
-        self.journal.file = file;
+        self.journal.0.lock().unwrap().file = file;
     }
     pub(crate) fn safe_event(&mut self, event: Value) -> Result<(), Error> {
         self.journal.record(event)
@@ -386,33 +455,31 @@ pub(crate) fn owned_scope(
         .create_new(true)
         .open(directory.join("journal.jsonl"))
         .map_err(|_| Error::State)?;
-    let mut journal = Journal {
-        file: Some(file),
-        bytes: 0,
-    };
-    if m["schema"] == "modelrelay-qualification-batch-v1" {
+    let batch = m["schema"] == crate::qualification_batch::SCHEMA;
+    let mut journal = Journal::new(Some(file), batch);
+    if batch {
         journal.record(crate::qualification_batch::start_event(m))?;
     } else {
         journal.record(json!({"event":"approved_run_start","schema":m["schema"],"run_uuid":m["run_uuid"],"model_key":m["model_key"],"profile":m["profile"],"observer":m["observer"],"limits":m["limits"]}))?;
     }
     let total = Instant::now() + Duration::from_secs(seconds);
-    observer::preflight(
-        root,
-        &m["observer"],
-        &directory.join("sdk-preflight.json"),
-        total.min(Instant::now() + Duration::from_secs(observer::SECONDS)),
-    )?;
-    let mut observation_sequence = 0;
-    let mut observe = |_: &Value| {
-        observation_sequence += 1;
-        observer::observe(
+    let result = (|| {
+        observer::preflight(
             root,
             &m["observer"],
-            &directory.join(format!("sdk-{observation_sequence}.json")),
-            total,
-        )
-    };
-    let result = (|| {
+            &directory.join("sdk-preflight.json"),
+            total.min(Instant::now() + Duration::from_secs(observer::SECONDS)),
+        )?;
+        let mut observation_sequence = 0;
+        let mut observe = |_: &Value| {
+            observation_sequence += 1;
+            observer::observe(
+                root,
+                &m["observer"],
+                &directory.join(format!("sdk-{observation_sequence}.json")),
+                total,
+            )
+        };
         let mut client = Client::connect(
             "127.0.0.1:1234".parse().expect("constant"),
             ENDPOINT,
@@ -428,7 +495,7 @@ pub(crate) fn owned_scope(
         };
         let mut results = Vec::new();
         for profile in profiles {
-            if m["schema"] == "modelrelay-qualification-batch-v1" {
+            if batch {
                 crate::qualification_batch::disk(root)?;
             }
             results.push(run.cycle_with(
@@ -447,6 +514,7 @@ pub(crate) fn owned_scope(
                 json!({"result":"bounded R03 completed; inspect safe scenario verdicts","backend_left_running":true}),
             )
         }
+        Err(_) if batch => journal.finish_batch(m, &directory),
         Err(e) => {
             let _ = journal.record(json!({"event":"blocked_uncertain","backend_left_running":true,"recovery":"manual inspection only; no replay or automatic unload; journal is not ownership"}));
             Err(e)
@@ -456,7 +524,7 @@ pub(crate) fn owned_scope(
 fn specifier(v: &Value) -> Value {
     json!({"specifier":{"type":"instanceReference","instanceReference":v["instanceReference"]}})
 }
-fn valid_identity(v: &Value, model: &str, id: &str) -> bool {
+pub(crate) fn valid_identity(v: &Value, model: &str, id: &str) -> bool {
     v["type"] == "llm"
         && v["modelKey"] == model
         && v["identifier"] == id
@@ -491,10 +559,7 @@ pub fn execute(manifest: &[u8], receipt: &[u8], token: &str, root: &Path) -> Res
         .create_new(true)
         .open(directory.join("journal.jsonl"))
         .map_err(|_| Error::State)?;
-    let mut journal = Journal {
-        file: Some(file),
-        bytes: 0,
-    };
+    let mut journal = Journal::new(Some(file), false);
     journal.record(json!({"event":"approved_run_start","manifest":m,"consent":"operator assertion only; bounded child independently rechecks installed hashes before import"}))?;
     let overall = Instant::now() + Duration::from_secs(TOTAL_SECONDS);
     let preflight_total = overall.min(Instant::now() + Duration::from_secs(observer::SECONDS));
@@ -684,16 +749,31 @@ pub(crate) mod tests {
     fn journal_write_failure_and_bound_stop_progress() {
         let file =
             std::fs::File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
-        let mut journal = Journal {
-            file: Some(file),
-            bytes: 0,
-        };
+        let journal = Journal::new(Some(file), false);
         assert!(journal.record(json!({"event":"test"})).is_err());
-        let mut bounded = Journal {
-            file: None,
-            bytes: 16 * crate::MAX_MESSAGE_BYTES,
-        };
+        let bounded = Journal::default();
+        bounded.0.lock().unwrap().bytes = 16 * crate::MAX_MESSAGE_BYTES;
         assert!(bounded.record(json!({"event":"test"})).is_err());
+    }
+    #[test]
+    fn http_journal_failure_latches_across_writers_and_blocks_unload() {
+        let (result, unloads, loads) = mock_work(
+            0,
+            &mut |run, _, _| {
+                let sink = run.event_sink("initial_architect");
+                run.test_journal(Some(
+                    std::fs::File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+                        .unwrap(),
+                ));
+                assert!(!sink("request_admitted", 1, 0));
+                run.test_journal(None);
+                assert!(!sink("queue_acquired", 1, 1));
+                run.safe_event(json!({"event":"test"}))
+            },
+            false,
+        );
+        assert!(result.is_err());
+        assert_eq!((loads, unloads), (1, 0));
     }
     fn prediction_fixture() -> Value {
         json!({"fields":(0..9).map(|n|json!({"key":format!("prediction.{n}"),"value":n})).collect::<Vec<_>>()})
@@ -712,7 +792,7 @@ pub(crate) mod tests {
         fault: u8,
         work: &mut OwnedWork<'_>,
         developer_only: bool,
-        profiles: Option<Value>,
+        batch_data: Option<(&Value, &Path)>,
     ) -> (Result<Value, Error>, usize, usize) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -730,9 +810,20 @@ pub(crate) mod tests {
         if developer_only {
             m["profiles"] = json!([m["profiles"][1].clone()]);
         }
-        let batch = profiles.is_some();
-        if let Some(profiles) = profiles {
-            m["profiles"] = profiles;
+        let batch = batch_data.is_some();
+        let mut journal = Journal::default();
+        if let Some((plan, directory)) = batch_data {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(directory.join("journal.jsonl"))
+                .unwrap();
+            m["profiles"] = plan["profiles"].clone();
+            assert_eq!(m["observer"], plan["observer"]);
+            journal = Journal::new(Some(file), true);
+            journal
+                .record(crate::qualification_batch::start_event(plan))
+                .unwrap();
         }
         let server_m = m.clone();
         let server = thread::spawn(move || {
@@ -811,7 +902,9 @@ pub(crate) mod tests {
                         if fault == 7 && count == 0 {
                             json!([{"external":true}])
                         } else if let Some(ref i) = resident {
-                            if fault == 2 {
+                            if fault == 14 && count == 3 && inspections >= 3 {
+                                break;
+                            } else if fault == 2 {
                                 json!([i, i])
                             } else if fault == 3 && inspections > 0 {
                                 let mut changed = i.clone();
@@ -912,13 +1005,21 @@ pub(crate) mod tests {
             } else {
                 1800
             }),
-            &mut Journal {
-                file: None,
-                bytes: 0,
-            },
+            &mut journal,
             &mut observe,
             work,
         );
+        if let Some((plan, directory)) = batch_data {
+            assert!(result.is_err()); // Even the intentional disconnect forbids cleanup.
+            let finished = journal.finish_batch(plan, directory);
+            assert!(journal.record(json!({"event":"late"})).is_err());
+            server.join().unwrap();
+            return (
+                finished,
+                unloads.load(Ordering::SeqCst),
+                loads.load(Ordering::SeqCst),
+            );
+        }
         server.join().unwrap();
         (
             result,
@@ -988,7 +1089,7 @@ pub(crate) mod tests {
                 "modelrelay-r03-diagnostics-{}-{focused}.jsonl",
                 std::process::id()
             ));
-            run.journal.file = Some(std::fs::File::create(&journal_path).unwrap());
+            run.test_journal(Some(std::fs::File::create(&journal_path).unwrap()));
             let result = crate::r03_harness::infer(
                 run,
                 identity,
@@ -1002,7 +1103,7 @@ pub(crate) mod tests {
                     crate::r03_harness::ExperimentMode::FullFive
                 },
             );
-            run.journal.file = None;
+            run.test_journal(None);
             let journal_text = std::fs::read_to_string(&journal_path).unwrap();
             std::fs::remove_file(&journal_path).unwrap();
             let events: Vec<Value> = journal_text
@@ -1206,7 +1307,7 @@ pub(crate) mod tests {
                 "modelrelay-r03-error-diagnostics-{}.jsonl",
                 std::process::id()
             ));
-            run.journal.file = Some(std::fs::File::create(&journal_path).unwrap());
+            run.test_journal(Some(std::fs::File::create(&journal_path).unwrap()));
             let result = crate::r03_harness::infer(
                 run,
                 identity,
@@ -1216,7 +1317,7 @@ pub(crate) mod tests {
                 &rt,
                 crate::r03_harness::ExperimentMode::FullFive,
             );
-            run.journal.file = None;
+            run.test_journal(None);
             let journal_text = std::fs::read_to_string(&journal_path).unwrap();
             std::fs::remove_file(&journal_path).unwrap();
             let events: Vec<Value> = journal_text

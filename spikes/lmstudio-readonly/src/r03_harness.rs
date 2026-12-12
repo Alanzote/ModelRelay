@@ -566,6 +566,11 @@ pub(crate) fn infer_shared(
     )
     .map_err(|_| Error::State)?
     .bounded_experiment();
+    let transport = if mode == ExperimentMode::ProxyFour {
+        transport.with_event_sink(run.event_sink("developer_normal"))
+    } else {
+        transport
+    };
     let sessions = Sessions::new_shared(
         listener,
         transport,
@@ -621,7 +626,7 @@ pub(crate) fn infer_shared(
                     run, identity, profile, binding: binding.clone(),
                 }).map_err(|_| Error::State)?;
                 run.safe_event(json!({"event":"scenario_verdict","scenario":name,"request":sent,"status":status,"bytes":body.len(),"same_exchange_entity_equal":true,"schema":semantic,"diagnostics":diagnostics(&body,*name=="proxy_sse",cap,*name=="proxy_tool",status),"tool_fixture_mapping":if *name=="proxy_tool" {Some(next.is_some())}else{None},"verdict":if status==200 && semantic {"PASS"}else{"PARTIAL"}}))?;
-                if status != 200 {
+                if status != 200 || (mode == ExperimentMode::ProxyFour && !semantic) {
                     return Err(Error::InvalidResult);
                 }
                 passed += usize::from(semantic);

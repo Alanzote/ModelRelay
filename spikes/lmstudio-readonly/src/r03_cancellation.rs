@@ -118,6 +118,7 @@ pub(crate) async fn exercise(
         backend,
         identifier,
         fingerprint,
+        None,
     )
     .await
 }
@@ -126,6 +127,7 @@ pub(crate) async fn exercise_shared(
     backend: SocketAddr,
     identifier: &str,
     fingerprint: String,
+    sink: Option<lifecycle::EventSink>,
 ) -> Result<Value, Error> {
     let transport = Transport::new(
         backend,
@@ -134,6 +136,11 @@ pub(crate) async fn exercise_shared(
     )
     .map_err(|_| Error::State)?
     .bounded_experiment();
+    let transport = if let Some(sink) = sink {
+        transport.with_event_sink(sink)
+    } else {
+        transport
+    };
     let sessions = Sessions::new_shared(
         listener,
         transport.clone(),
