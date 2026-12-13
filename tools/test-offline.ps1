@@ -54,6 +54,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Supervised routing against isolated peer failed' }
     & python -B tests/role_contracts.py
     if ($LASTEXITCODE -ne 0) { throw 'Role release acceptance failed' }
+    & python -B tests/m4_window.py
+    if ($LASTEXITCODE -ne 0) { throw 'M4 loopback window acceptance failed' }
 } finally {
     Pop-Location
 }

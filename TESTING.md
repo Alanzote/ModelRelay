@@ -142,6 +142,10 @@ The offline entry point also checks the [role bundle](tests/role_contracts.py) w
 
 ## Which tests to batch
 
+The [M4 operator launcher](tools/m4_window.py) is a temporary raw TCP forwarder for the existing OpenCode endpoint. It requires a reviewed JSON file and its independent SHA-256 via `--plan` and `--sha256`. Stage standalone file copies, since Cargo may hard-link images. Only a numeric loopback port of 1236 or an OS-assigned test port of 0 is supported. The host must be isolated and other clients idle. The listener has no client authentication. No existing listener is displaced.
+
+The launcher consumes the plan by appending `.consumed` to its filename before starting the qualification CLI. Adding `.stop` to the original filename signals shutdown. Stop only after checking idle proxy counters or a terminal block. Shutdown ends the owned CLI without unloading or stopping LM Studio. The [offline checks](tests/m4_window.py) use an isolated peer and port 0. Never point them at an installed service.
+
 | Window | Scope and boundary |
 | --- | --- |
 | Offline regression | Run the checks above together at implementation checkpoints. Add scheduler and process-fault suites as they become available. |
