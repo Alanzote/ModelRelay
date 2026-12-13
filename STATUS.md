@@ -1,8 +1,8 @@
 # ModelRelay status
 
-Reviewed 2026-12-12 at M3 process recovery checkpoint `0182d86`. The Windows CLI supports offline discovery, validation and request-driven routing against a persistent synthetic fixture. The native plugin remains read-only. Its lifecycle controller runs only in isolated Rust tests. Native routing and the tray remain unimplemented.
+Reviewed 2026-12-12 at M3 integrated routing checkpoint `114d799`. The Windows CLI supports offline discovery, validation and request-driven routing against a persistent synthetic fixture. The native plugin remains read-only. Its lifecycle controller runs in isolated tests and a separate qualification executable. Live routing and the tray remain unimplemented.
 
-The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one scheduler unit test, 15 simulation tests, eight native lifecycle tests and six native executable tests. The lifecycle spike ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check and Clippy passed. The separate source-only Node checks and independent journal verifier were last run at M1.
+The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one scheduler unit test, 15 simulation tests, eight native lifecycle tests, six native executable tests and six integrated routing tests. The lifecycle spike ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check and Clippy passed. The separate source-only Node checks and independent journal verifier were last run at M1.
 
 ## Current goal
 
@@ -10,7 +10,7 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 **Last known backend state.** The final Architect instance was left resident by design. The last snapshot did not establish idle. No automatic release or cleanup occurred. The single-run approval is spent. Recovery requires fresh authorization and exact-instance checks.
 
-**M3 is in progress.** The [loopback simulation](docs/m3-simulation.md), [read-only native observation](docs/m3-native-inspection.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md) and [process interruption tests](docs/m3-process-recovery.md) passed offline. Next, exercise the scheduler and native protocol controller together against an isolated peer. No live authorization is implied.
+**M3 is in progress.** The [loopback simulation](docs/m3-simulation.md), [read-only native observation](docs/m3-native-inspection.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md) and [process interruption tests](docs/m3-process-recovery.md) passed offline. The [integrated routing suite](docs/m3-integrated-routing.md) now exercises the scheduler and native protocol controller together. Next, review what live read-only inspection can establish and prepare a bounded plan before seeking authorization. Native switching remains blocked.
 
 ## Evidence by gate
 
@@ -25,9 +25,9 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | C01 | PASS offline. [CLI and configuration tests](tests/acceptance.rs) cover two synthetic models, shared roles, invalid references, caps, paths and settings. |
 | C02 | PASS offline. [Separate executable](fixtures/mock-backend/Cargo.toml), inert discovery, disabled and duplicate plugins, image pin and incompatible handshakes checked. |
 | C03 | PASS for the [synthetic probe](docs/m2-contract.md). Seven fault modes blocked further calls across child restart, failed inspection and supervisor recreation. No automatic replay. |
-| P01 | PASS in [simulation](docs/m3-simulation.md). One verified large-profile warm-up, then four requests through one proxy. Two transitions, two reuses and no reload. Native routing NOT RUN. |
+| P01 | PASS in [simulation](docs/m3-simulation.md). One verified large-profile warm-up, then four requests through one proxy. Two transitions, two reuses and no reload. The [integrated native protocol simulation](docs/m3-integrated-routing.md) independently confirmed that sequence. Live routing NOT RUN. |
 | P02, P03 | PASS for [tested mock cases](tests/simulation.py). FIFO across routes, eight-waiter bound, slow-reader digest, synthetic SSE and nonstream responses, HTTP error bytes. Real routed streams remain open. |
-| P04 | Mock queued cancellation and terminal active block passed. [Live harness](docs/m1-live-evidence.md) also blocked on disconnect. No native completion proof. |
+| P04 | Queued cancellation and terminal active blocking passed through both synthetic backends. [Live harness](docs/m1-live-evidence.md) also blocked on disconnect. No native completion proof. |
 | P05, P06 | PARTIAL. Synthetic drift, changed epoch, port conflict and counter checks passed. [Process interruption](docs/m3-process-recovery.md) preserved the host block across actual CLI and mock child loss. [Native protocol tests](docs/m3-native-lifecycle.md) separately covered controller recreation. Native process recovery and real metrics remain open. |
 | P07 | NOT RUN. [Historical 128 budget](docs/lmstudio-rust.md) was user-reported. Saved configuration parity cannot verify per-route reasoning or effective sampler/thread settings. |
 | D01, D02, D03 | NOT RUN. [Service ownership, tray and startup](docs/desktop-installation.md) remain design work. |

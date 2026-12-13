@@ -21,7 +21,7 @@ A comparison expects **all** keys, including hardware settings, checked flags, t
 
 The adapter negotiates `observation` in addition to `inspect` and `validate`. Validation is local. After all profiles validate, the host sends one `inspect` request with the configured `endpoint`. The plugin replies with that endpoint, `state` (empty or resident), `load_fields`, `prediction_fields` and `matches` (ascending zero-based validation indices). The host rejects unexpected endpoints, invalid counts or invalid indices. It prints only state, counts and the corresponding logical profile IDs. A successful observation can have no matching profile. That is a diagnostic result, never permission to route, adopt or evict.
 
-The [native transport](../plugins/lmstudio-backend/src/native.rs) performs a single handshake on `/llm` with fresh guest material. It accepts no redirect, uses a 16 KiB handshake budget, limits frames and messages to 1 MiB and applies a five-second deadline. The CLI allows seven seconds per IPC call. No guest material or raw upstream error is reported.
+The [native transport](../plugins/lmstudio-backend/src/native/wire.rs) performs a single handshake on `/llm` with fresh guest material. It accepts no redirect, uses a 16 KiB handshake budget, limits frames and messages to 1 MiB and applies a five-second deadline. The CLI allows seven seconds per IPC call. No guest material or raw upstream error is reported.
 
 1. Read `listLoaded`. Reject multiple residents and invalid identities.
 2. For one resident, use its exact instance reference for `getLoadConfig` and `getBasePredictionConfig`. Validate envelope shape, request correlation, unique JSON members and KV keys.
@@ -38,4 +38,4 @@ The independent Python peer checks the actual guest handshake, allowed RPC names
 - Multiple residents, identity changes, an appearing resident, authentication failure, upstream errors, redirects, wrong IDs, duplicates, oversize and timeout blocked observation.
 - Discovery, simulation, ordinary checks and mismatched profile context opened no socket to the peer.
 
-Next, qualify lifecycle control against isolated protocol simulations with explicit ownership and reconciliation rules. Keep live switching blocked until the evidence required by the [decision record](../DECISIONS.md) exists.
+The [integrated routing tests](m3-integrated-routing.md) exercise lifecycle control in a separate qualification executable. Keep live switching blocked until the evidence required by the [decision record](../DECISIONS.md) exists.

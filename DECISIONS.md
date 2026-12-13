@@ -53,3 +53,7 @@ The [observation capability](docs/m3-native-inspection.md) uses the public hands
 The [isolated lifecycle controller](docs/m3-native-lifecycle.md) persists intent before each synthetic mutation. It keeps authority on the verified connection only. Reopening a journal can block work but cannot establish ownership. A clean history also requires fresh empty observations. Even a later empty snapshot cannot resolve a lost acknowledgement on its own.
 
 The [simulation host](docs/m3-process-recovery.md) persists its intent separately from the mock's resident. After process loss, either history can prevent the next request. A blocked simulation exposes diagnostics and refuses inference. Durable state never transfers an earlier session's permission to unload. Native integration still requires independent ownership and completion evidence.
+
+## 10. Exercise native routing in a distinct qualification executable
+
+The [integrated fixture](docs/m3-integrated-routing.md) uses the existing simulation capability and the same controller as the isolated lifecycle tests. HTTP checks the actual identifier and configuration held by the WebSocket peer. The controller can only connect to its embedded peer. The regular executable exposes observation alone and has no switch to enable lifecycle control. This keeps the integration test independent of any installed service.

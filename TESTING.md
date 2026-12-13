@@ -34,10 +34,16 @@ use committed fixtures and synthetic prediction values. No running LM Studio
 instance or SDK is needed. See the [evidence and limits](docs/m3-native-inspection.md).
 
 The plugin's Rust test binary also runs [lifecycle acceptance](plugins/lmstudio-backend/src/native/lifecycle/acceptance.rs)
-against an isolated WebSocket listener. The controller and peer compile only
-for tests. Temporary journals stay under ignored `local/`. The normal binary
+against an isolated WebSocket listener. The controller and peer compile in Rust tests and a separate
+qualification example. Temporary journals stay under ignored `local/`. The normal binary
 is checked separately for rejection of mutation methods. See the
 [fault cases and recovery limits](docs/m3-native-lifecycle.md).
+
+The entry point also builds the `native-fixture` Cargo example and runs
+[the integrated routing tests](tests/native_routing.py). The actual CLI starts
+the pinned fixture in a fresh directory. Its HTTP and WebSocket endpoints
+share a synthetic resident. The normal plugin never receives a mutation.
+See [the integrated evidence](docs/m3-integrated-routing.md).
 
 Use `./tools/test-offline.ps1 -IncludeSpikes` for the complete Rust regression,
 including both transport modes and the lifecycle suite. The latter requires
