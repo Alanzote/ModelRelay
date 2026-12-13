@@ -145,7 +145,7 @@ regular read-only plugin. It has a separate, expiring local plan and requires
 explicit single-use approval. It is outside the offline regression and does
 not authorize any part of the M1 lifecycle batch.
 
-**One [v2 live run](docs/m1-live-evidence.md) completed on 2026-12-12.**
+**The [first v2 run](docs/m1-live-evidence.md) completed on 2026-12-12 and the [repeat with separate M3 inspection](docs/m3-resident-review.md#live-result) on 2026-12-13.**
 Any new run needs a version review and explicit approval of a fresh manifest
 with separate consent.
 See the [bounded runbook](docs/consolidated-qualification-batch.md). Prior

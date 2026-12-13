@@ -1,7 +1,7 @@
 # Consolidated qualification batch
 
-**One [v2 live window](m1-live-evidence.md) completed on 2026-12-12.**
-The operator's approval covered that single execution. The final Architect
+**The [first v2 window](m1-live-evidence.md) completed on 2026-12-12. A [separately approved repeat](m3-resident-review.md#live-result) completed on 2026-12-13.**
+Each approval covered one execution. The final Architect
 instance was left resident. No automatic recovery was attempted.
 Existing R02/R03 live reports retain their original scope. Direct baseline
 inference already measured there is not repeated here.

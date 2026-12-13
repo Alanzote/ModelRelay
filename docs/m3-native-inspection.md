@@ -1,6 +1,6 @@
 # M3 read-only LM Studio plugin
 
-**Live empty discovery passed on 2026-12-13.** The [single approved observation](m3-observation-plan.md#live-result) found no resident on LM Studio 0.4.31+1. The [independent executable](../plugins/lmstudio-backend/Cargo.toml) has exercised occupied configuration comparison only offline. The [R01 comparison](r01-readonly-evidence.md) and [M1 qualification](m1-live-evidence.md) used different binaries.
+**Live empty discovery and Architect parity passed on 2026-12-13.** The [first observation](m3-observation-plan.md#live-result) found no resident on LM Studio 0.4.31+1. The [second observation](m3-resident-review.md#live-result) uniquely matched Architect. Developer remains offline-only for this plugin. The [R01 comparison](r01-readonly-evidence.md) and [M1 qualification](m1-live-evidence.md) used different binaries.
 
 ## Operator boundary
 

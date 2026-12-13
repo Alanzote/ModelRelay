@@ -1,18 +1,18 @@
 # ModelRelay status
 
-Reviewed 2026-12-12 at M3 integrated routing checkpoint `114d799`. The Windows CLI supports offline discovery, validation and request-driven routing against a persistent synthetic fixture. The native plugin remains read-only. Its lifecycle controller runs in isolated tests and a separate qualification executable. Live routing and the tray remain unimplemented.
+Reviewed 2026-12-13 after live Architect inspection. The Windows CLI supports offline discovery, validation and request-driven routing against a persistent synthetic fixture. The native plugin remains read-only. Its lifecycle controller runs in isolated tests and a separate qualification executable. Live routing and the tray remain unimplemented.
 
 The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one scheduler unit test, 15 simulation tests, eight native lifecycle tests, six native executable tests and six integrated routing tests. The lifecycle spike ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check and Clippy passed. The separate source-only Node checks and independent journal verifier were last run at M1.
 
 ## Current goal
 
-**Pending M3 review, NOT RUN.** The [single-resident plan](docs/m3-resident-review.md) requires confirmation of one already-loaded profile, idle clients and fresh approval. Preparation made no backend requests.
+**Live Architect inspection passed.** The [repeat batch and M3 observation](docs/m3-resident-review.md#live-result) verified both profiles through the SDK and Architect through the regular plugin. The fixed schedule passed again. Engine cancellation remains unverified.
 
 **M1 assessment complete with a PARTIAL verdict.** The [approved live run](docs/m1-live-evidence.md) on the 0.4.31+1 desktop baseline passed all seven completed HTTP exchanges, queued cancellation and active HTTP blocking. The independent checker reconciled all 84 records and all three SDK observations. The fixed schedule produced one startup, two transitions and zero same-profile reloads.
 
-**Last observed backend state.** On 2026-12-13 at 08:31:42 São Paulo time the [approved M3 observation](docs/m3-observation-plan.md#live-result) returned two empty resident lists. M1 had left Architect loaded. The later empty observation does not explain the change or resolve M1 cancellation. Both approvals are spent.
+**Last observed backend state.** On 2026-12-13 at 08:38:01 São Paulo time the plugin observed Architect after the terminal disconnect. Leave the gate blocked. No automatic cleanup or continuing approval.
 
-**M3 is in progress.** The [loopback simulation](docs/m3-simulation.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md), [process interruption tests](docs/m3-process-recovery.md) and [integrated routing suite](docs/m3-integrated-routing.md) passed offline. The [read-only plugin](docs/m3-native-inspection.md) passed six offline inspection tests, three historical configuration replays and live empty discovery. A separately approved observation with one resident is needed to test live profile parity. Native switching remains blocked.
+**M3 is in progress.** The [loopback simulation](docs/m3-simulation.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md), [process interruption tests](docs/m3-process-recovery.md) and [integrated routing suite](docs/m3-integrated-routing.md) passed offline. The [read-only plugin](docs/m3-native-inspection.md) passed six offline inspection tests, three historical configuration replays, [live empty discovery](docs/m3-observation-plan.md#live-result) and live Architect parity. Developer parity through the regular plugin remains open. Native switching remains blocked.
 
 ## Evidence by gate
 
