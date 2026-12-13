@@ -81,3 +81,7 @@ Freeze the assignment digest separately from the role bundle. Compare the actual
 For a read-only qualification the Architect may freeze [evidence-only Coordinator duties](roles/v1/coordinator.md). Supply the verified workspace state and a complete assignment mapping. The Coordinator checks native events and reported results, blocks dependent work on missing or conflicting required evidence, and leaves independent checks pending. The Architect verifies the actual messages, files, hashes, commands, scope and terminal tree before accepting anything. Default integration duties still apply outside this explicit mode.
 
 Role instructions do not restrict the runtime. Require separate evidence for [native tool enforcement](docs/m4-restrictions.md) and retain the existing admission limit.
+
+## 15. Separate workflow qualification from permission hardening
+
+The operator prioritized a complete nested workflow and a disposable repository pilot. T3 and OpenCode retain native permission decisions. Defer further permission-mode experiments to integration hardening. Keep independent acceptance, scope auditing, native approvals and ownership checks in force. Workflow success provides no evidence of sandboxing. Finish the operator CLI before tray work.

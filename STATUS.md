@@ -6,7 +6,7 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 ## Current goal
 
-**M4 is in progress.** The [managed permission comparison](docs/m4-restrictions.md#managed-full-access-comparison) found that T3 full-access allowed all three prohibited fixture operations. Standalone OpenCode rejected all three. Both allowed the acknowledgement. The managed test was top-level because T3 rejected cross-project delegation. Approval-required mode and child enforcement remain unverified. O02 remains open and the writable pilot is blocked.
+**M4 is in progress.** Resume O02 with the revised Coordinator and independent Architect checks, then run the disposable W01 coding pilot. Operator CLI improvements precede the tray. Further [platform permission comparisons](docs/m4-restrictions.md#managed-full-access-comparison) are deferred to integration hardening. Full-access allowed prohibited fixture operations, so keep the pilot isolated and verify actual scope.
 
 **M3 supervised routing passed the live P01 sequence.** The [live report](docs/m3-live-routing.md) separates live results, isolated fault coverage and remaining limits. The supervised CLI is experimental. Live byte-for-byte transport parity and destructive fault behavior on this listener are unmeasured. Engine cancellation remains unverified.
 

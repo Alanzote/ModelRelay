@@ -31,6 +31,10 @@ For P01 send requests through the same running proxy, starting with verified Arc
 
 ### M4. Pilot the real coding workflow · I04–I05, O01–O04, W01
 
+Resume O02 with the revised Coordinator in evidence-only mode. The Architect checks actual delivery, activity and results. Then run W01 in a disposable repository with dependent coding tasks and protected acceptance tests. Follow the pilot with the operator CLI before starting the tray.
+
+Defer further platform permission comparisons to integration hardening. Native approvals and scope checks still apply. Treat the disposable workspace as trusted code execution and keep unrelated projects and settings outside the assignment.
+
 Resolve provider precedence and supported skill installation read-only first. Prepare an isolated, reversible registration with ownership checks, backup, consent and rollback before any temporary change. Verify both route IDs, streaming, actual local tools, role delivery and native asynchronous delegation. Use a disposable authorized repository with independent acceptance tests. Record correctness, interventions and switch costs. A pilot does not qualify the general installer.
 
 ### Before the tray · Make the CLI usable by an operator

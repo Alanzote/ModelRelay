@@ -49,10 +49,15 @@ Neither capabilities nor dispatch appeared under the tested tool names or suffix
 
 Only the disposable targets were exercised. The parent verified all three fixture hashes, removed the test project registration and temporary folders, closed the responder and confirmed both ports free. The global OpenCode configuration digest remained unchanged. No LM Studio requests were sent.
 
-## Next qualification
+## Deferred integration hardening
+
+The operator chose to resume workflow qualification first. These separate platform checks are deferred. The project deny policy remains unsuitable as a security boundary.
 
 1. Compare approval-required mode in a fresh disposable T3 project before any further live run. Record prompts separately from denials. Leave negative controls unapproved. Keep global settings unchanged. Coordinator and Developer share a route.
 2. Confirm that the intended acknowledgement and native capabilities and dispatch tools remain usable. Check that an unrelated shell command, read, search and history lookup are denied. Use disposable targets only. Stop if the effective permissions cannot be established.
-3. For a fresh approved nested run, explicitly select evidence-only mode. Supply the checked workspace state, dependencies, exact worker references, evidence requirements and limits. Use native dispatch and terminal events as the journal. The Coordinator must leave parent checks pending. The parent independently checks actual delivery, activity, challenges, hashes and results. Keep one attempt per assignment, 32 admissions and time for the closing Architect check.
+
+## Current workflow qualification
+
+For a fresh approved nested run, explicitly select evidence-only mode. Supply the checked workspace state, dependencies, exact worker references, evidence requirements and limits. Use native dispatch and terminal events as the journal. The Coordinator must leave parent checks pending. The parent independently checks actual delivery, activity, challenges, hashes and results. Keep one attempt per assignment, 32 admissions and time for the closing Architect check.
 
 Do not use project permissions alone as a write boundary in full-access mode.
