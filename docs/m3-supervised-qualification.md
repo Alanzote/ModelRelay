@@ -4,7 +4,25 @@
 
 The earlier [live window](m3-resident-review.md) exercised a fixed schedule. The next gate requires one running proxy that selects a profile only in response to an incoming request. A supervision window is experimental. It cannot establish an exclusive backend lease or authorize unattended deployment.
 
-**Live P01–P07 on the new proxy are NOT RUN.** The last confirmed resident was Architect after an interrupted HTTP response. Do not clear that block from a journal, elapsed time, a later idle snapshot, or a new process. Leave unrelated and pre-existing models alone. Stop before starting a new window unless the operator has independently resolved the earlier session and an approved fresh inspection confirms an empty backend.
+**Live P01–P07 on the new proxy are NOT RUN.** Do not clear an earlier block from a journal, elapsed time, a later idle snapshot, or a new process. Leave unrelated and pre-existing models alone. Stop before starting a new window unless the operator has independently resolved the earlier session and an approved fresh inspection confirms an empty backend.
+
+## Command and evidence
+
+The [CLI](../src/main.rs) accepts the following arguments only for a reviewed operator window. The [dedicated executable](../plugins/lmstudio-backend/src/live.rs) is built as the native-live example with its [own manifest](../plugins/lmstudio-backend/live.json).
+
+```text
+modelrelay qualify DIRECTORY RELAY_SHA256 MAX_REQUESTS SECONDS --exclusive-use --accept-identifier-unload-race --accept-experimental-idle
+```
+
+The digest pins relay.json, which pins the plugin image. The operator separately verifies the CLI, manifest and exact package inventory. The CLI binds an ephemeral loopback port. A named Windows mutex excludes other participating supervisors for the configured backend port. A fresh directory is mandatory. The request budget counts admissions after FIFO acquisition, up to 32. The outer deadline is at most 1,800 seconds. Expiry ends the window without unloading. The listener has no client authentication, so use only an isolated, trusted machine. Review expiry, exact request selection and approval consumption remain operator responsibilities.
+
+On 2026-12-13 the [independent tests](../tests/supervised.py) passed all nine cases. A bare DONE and a JSON response with an empty choice initially passed the completion check. Both now retain the block. The release CLI and plugin separately replayed both the 8192 and 128 settings on a private peer, with only the endpoint changed. Each five-request replay recorded one startup, two transitions, two reuses and zero reloads.
+
+### First preflight on 2026-12-13
+
+The operator reported the previous interruption resolved, an empty backend and idle clients. Review `9f2a70fa-b943-42bb-8f9b-706f4bcfdc39` was consumed at 11:51:22 UTC. The read-only process returned, but the combined exit, empty stderr and empty report assertion failed. The runner discarded the individual results. Residency and the cause remain unknown. An isolated replay of the copied probe returned the expected double-empty report. This check cannot establish live residency.
+
+No qualification proxy started. There were zero loads, unloads or inference attempts. The saved file still matched its original SHA-256. No prior consent carries forward. Future preflights must record redacted exit, counts and state separately.
 
 ## A. Routing and transport window
 

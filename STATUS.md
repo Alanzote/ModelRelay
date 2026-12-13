@@ -10,9 +10,9 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 **M1 assessment complete with a PARTIAL verdict.** The [approved live run](docs/m1-live-evidence.md) on the 0.4.31+1 desktop baseline passed all seven completed HTTP exchanges, queued cancellation and active HTTP blocking. The independent checker reconciled all 84 records and all three SDK observations. The fixed schedule produced one startup, two transitions and zero same-profile reloads.
 
-**Last observed backend state.** On 2026-12-13 at 08:38:01 São Paulo time the plugin observed Architect after the terminal disconnect. Leave the gate blocked. No automatic cleanup or continuing approval.
+**Last confirmed backend state before the inconclusive preflight.** On 2026-12-13 at 08:38:01 São Paulo time the plugin observed Architect after the terminal disconnect. Leave the gate blocked. No automatic cleanup or continuing approval.
 
-**M3 is in progress.** The release qualification CLI passed five requests each with 8192 and 128 prediction maps on an isolated peer. Neither replay changed saved settings. Live supervised qualification is pending.
+**M3 is in progress.** The release qualification CLI passed five requests each with 8192 and 128 prediction maps on an isolated peer. Neither replay changed saved settings. The [first supervised preflight](docs/m3-supervised-qualification.md#first-preflight-on-2026-12-13) did not establish empty residency. The proxy never started and saved settings were unchanged.
 
 **Earlier evidence.** The [loopback simulation](docs/m3-simulation.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md), [process interruption tests](docs/m3-process-recovery.md) and [integrated routing suite](docs/m3-integrated-routing.md) passed offline. The [read-only plugin](docs/m3-native-inspection.md) passed six offline inspection tests, three historical configuration replays, [live empty discovery](docs/m3-observation-plan.md#live-result) and live Architect parity. Developer parity through the regular plugin remains open. Native switching remains blocked.
 
