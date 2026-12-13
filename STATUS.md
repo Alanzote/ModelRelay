@@ -6,13 +6,13 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 ## Current goal
 
-**M4 is in progress.** The [nested live regression](docs/m4-nested.md) completed all three workers in order. All four receipts verified, but the Coordinator omitted the Developer section from every downstream handoff. The batch was rejected. The [offline handoff check](TESTING.md#m4-handoff-and-result-checks) now rejects missing sections and conflicting worker references. Eight receipt and handoff test groups passed. A fresh read-only nested run with these checks is **NOT RUN**. The writable pilot remains blocked.
+**M4 is in progress.** The [second nested run](docs/m4-nested.md#second-read-only-run) delivered the complete role bodies and matched all four worker identities. An extra blank line in each Developer assignment failed the frozen digest check. The window expired before the closing Architect request. O02 remains open and the writable pilot is blocked.
 
 **M3 supervised routing passed the live P01 sequence.** The [live report](docs/m3-live-routing.md) separates live results, isolated fault coverage and remaining limits. The supervised CLI is experimental. Live byte-for-byte transport parity and destructive fault behavior on this listener are unmeasured. Engine cancellation remains unverified.
 
 **M1 assessment complete with a PARTIAL verdict.** The [approved live run](docs/m1-live-evidence.md) on the 0.4.31+1 desktop baseline passed all seven completed HTTP exchanges, queued cancellation and active HTTP blocking. The independent checker reconciled all 84 records and all three SDK observations. The fixed schedule produced one startup, two transitions and zero same-profile reloads.
 
-**Last confirmed backend state.** The M4 window ended with Architect resident at the restored 8192 budget. The launcher exited cleanly and released port 1236. LM Studio remained running.
+**Last confirmed backend state.** After the second nested window, Developer was resident with matching configuration, idle with zero queued at observation. LM Studio remained running. The launcher exited and released port 1236.
 
 **Prior checkpoints.** Isolated release replays passed for both prediction maps. Two [preflights](docs/m3-supervised-qualification.md) stopped before the separately authorized targeted recovery and successful supervised window.
 
@@ -40,7 +40,7 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | I01, I02, I03 | NOT RUN. Install, update and rollback need ownership and drift tests. |
 | I04 | Both routes served live T3 OpenCode reads through the Rust proxy. Catalog and configured limits were checked separately in [standalone OpenCode](docs/m4-opencode.md). |
 | I05 | [Standalone skill delivery](docs/m4-role-delivery.md) passed. Nested role delivery failed despite matching receipts. T3 child skill discovery remains open. |
-| O01, O02 | [Live asynchronous wake-up](docs/m4-live-receipts.md) passed. [Nested regression](docs/m4-nested.md) reached two transitions and a complete terminal tree. O02 acceptance failed on handoff and result integrity. |
+| O01, O02 | [Live asynchronous wake-up](docs/m4-live-receipts.md) passed. Both [nested runs](docs/m4-nested.md) completed the terminal tree. Neither satisfied every O02 check in one run. |
 | O03, O04 | PARTIAL. Incomplete receipt rejected and no retry. Both protected inputs remained unchanged. Ambiguous dispatch and mutating scope enforcement remain open. |
 | W01, W02 | NOT RUN. No qualifying repository pilot or reproducible Windows release. |
 

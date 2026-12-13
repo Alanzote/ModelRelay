@@ -130,7 +130,8 @@ class Receipts(unittest.TestCase):
             self.check(ok=True)
             self.handoff(dict(e, delivered=missing))
         for changed in (" " + msg, msg + " ", msg.replace("## Route table", "# Route table"),
-                        msg.replace("Read only", "Write"), msg.replace("\n", "\r")):
+                        msg.replace("Read only", "Write"), msg.replace("\n", "\r"),
+                        msg.replace("assignment\nRead", "assignment\n\nRead")):
             self.handoff(dict(e, delivered=changed))
         self.handoff(dict(e, assignmentSha256="0" * 64))
         self.actual.write_text(json.dumps(dict(self.record, attemptId="other")))

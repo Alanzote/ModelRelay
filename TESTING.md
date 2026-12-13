@@ -168,6 +168,8 @@ Only exit zero with `{"verified":true}` passes this comparison. The operator sti
 
 ### OpenCode peer and live window
 
+For a nested qualification, check both shutdown limits before launch. The earlier of absolute `expires_unix` and launch time plus `seconds` must cover the task deadline and a closing request with verification time. Include warm-up and dispatch preparation in the budget. Never extend a consumed plan.
+
 Run `python -B tests/opencode_compat.py -v` from the Windows repository root after creating the ignored local directory through the offline regression. This separate [M4 check](docs/m4-opencode.md) requires the reviewed OpenCode 2.5.1 executable and Git. It creates disposable configuration and session directories. A synthetic loopback peer requests a native read and a native skill invocation in separate tests. Do not point the peer tests at real services. A changed binary requires review before changing the digest.
 
 The offline entry point also checks the [role bundle](tests/role_contracts.py) without OpenCode. After the offline build, run `python -B tests/opencode_roles.py -v` for [complete skill delivery](docs/m4-role-delivery.md) through the Rust proxy. This second opt-in suite uses the same pinned OpenCode binary, temporary Git project and private configuration. It requires no running LM Studio or T3 service.

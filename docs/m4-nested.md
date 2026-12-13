@@ -30,3 +30,22 @@ The relay began empty. The first Architect request succeeded. After the native t
 Final counters showed 19 admissions and completions, one startup, two transitions, 16 reuses, zero reloads and zero failures. No requests remained active, queued or blocked. The supervisor history matched all 19 serving intervals. The native journal recorded three verified loads and two unloads followed by empty observations. The return to Architect came from the direct check. Native Architect review of this batch was **NOT RUN**.
 
 The launcher exited cleanly and released port 1236. Architect remained loaded under the 8192 budget. No persistent integration changes were made.
+
+## Second read-only run
+
+**Rejected on 2026-12-13.** Batch `m4-nest-02` used revision `a6515d7` and one attempt per assignment. The parent pinned the four assignment digests before dispatch. The previous Architect matched its third-load pattern and both configuration maps. Two idle checks preceded targeted unload and two empty observations.
+
+| Assignment | Native interval UTC | Receipt verified UTC | Full handoff |
+| --- | --- | --- | --- |
+| Coordinator including wake-ups | 17:42:32–17:50:34 | 17:43:31 | Pass |
+| Red | 17:45:03–17:46:57 | 17:46:45 | Blocked |
+| Blue | 17:47:30–17:48:29 | 17:48:12 | Blocked |
+| Green | 17:49:07–17:49:59 | 17:49:43 | Blocked |
+
+The parent checked the native tree and sequential completion events. Each participant ran one acknowledgement command. All four receipts, challenges, rendered role bodies and identity comparisons passed. All 19 protected inputs, the OpenCode configuration hash and the clean Git base matched. Blue and Green reported no numeric exit code. The Coordinator summary initially associated Green with Blue's ID and explicitly corrected it. Native records confirmed distinct IDs. The frozen one-attempt limit governed despite the summary mentioning two.
+
+The [handoff verifier](../tools/verify_handoff.py) received the original messages in memory. All three downstream assignments contained two newlines where the frozen assignment required one before the task line. Removing only that extra newline in a separate diagnostic reproduced each frozen digest. No corrected message was accepted. The previous missing Developer section did not recur.
+
+The relay completed 17 requests with zero failures, one startup, one transition and 15 reuses. The last metrics showed no active or queued requests. The supervisor history confirmed 17 serving intervals ending resident. The launcher exited normally at its absolute expiry of 17:50:52 UTC, only 18 seconds after Coordinator completion. The operator had allowed ten minutes from plan creation despite an 18:06 UTC task deadline. The closing metrics connection was refused before any closing inference could be sent. The return to Architect was **NOT RUN**. A read-only observation found one Developer with 40 matching load fields, nine matching prediction fields and idle status with zero queued. No retry or further mutation occurred.
+
+For a fresh run, freeze a literal blank-line separator matching the intended layout and reserve time for the closing check before both launcher limits. Keep exact digest comparison and the writable pilot gate unchanged.
