@@ -6,7 +6,7 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 ## Current goal
 
-**M4 has started.** [OpenCode compatibility](docs/m4-opencode.md) passed two isolated CLI tests. Next verify versioned role delivery in T3 and plan the disposable pilot. The global provider remains unchanged.
+**M4 is in progress.** [Standalone OpenCode](docs/m4-opencode.md) delivered the [three complete role contracts](docs/m4-role-delivery.md) through the Rust proxy against a synthetic backend. Next verify the T3 provider binding and explicit child receipt in a disposable pilot. The global provider remains unchanged.
 
 **M3 supervised routing passed the live P01 sequence.** The [live report](docs/m3-live-routing.md) separates live results, isolated fault coverage and remaining limits. The supervised CLI is experimental. Live byte-for-byte transport parity and destructive fault behavior on this listener are unmeasured. Engine cancellation remains unverified.
 
@@ -38,10 +38,10 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | P07 | Temporary 128 verified on both routes, reasoning counts observed and saved 8192 restored. [Prediction audit](docs/m3-live-routing.md#prediction-audit) records configuration and unknown effects. |
 | D01, D02, D03 | NOT RUN. [Service ownership, tray and startup](docs/desktop-installation.md) remain design work. |
 | I01, I02, I03 | NOT RUN. Install, update and rollback need ownership and drift tests. |
-| I04 | PARTIAL. Standalone OpenCode listed both routes. Streaming, tool round-trips, output caps and project precedence passed with an isolated responder. Rust proxy integration remains open. |
-| I05 | Project-local skill delivery passed in OpenCode. T3-managed child receipt and runtime binding NOT RUN. |
+| I04 | PARTIAL. Standalone OpenCode listed both routes. Streaming, tool round-trips, output caps and project precedence passed. The actual Rust proxy passed with a simulated backend. Real inference through OpenCode remains open. |
+| I05 | All three v1 role bodies reached OpenCode tool results. T3-managed child receipt and runtime binding NOT RUN. |
 | O01, O02 | NOT RUN on the new stack. [T3.3 and T3.4](docs/evidence.md) used the old proxy. Transition outcomes were user-reported. |
-| O03, O04 | NOT RUN. Recovery and role/version/scope controls remain open. |
+| O03, O04 | Offline bundle version, mapping, scope and receipt checks passed. Native dispatch recovery and runtime enforcement NOT RUN. |
 | W01, W02 | NOT RUN. No qualifying repository pilot or reproducible Windows release. |
 
 ## Boundaries that still block deployment

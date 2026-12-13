@@ -36,7 +36,7 @@ def environment(root):
     return env
 
 
-class OpenCode(unittest.TestCase):
+class OpenCodeFixture(unittest.TestCase):
     def setUp(self):
         self.assertEqual(hashlib.sha256(EXE.read_bytes()).hexdigest(),
                          "d0861603553b7c5d247c7ade3b012cfada9214fd3d12b48dc43c64299e33b049")
@@ -89,6 +89,8 @@ class OpenCode(unittest.TestCase):
             self.assertTrue(event["stream"] and event["high_effort"] and event["offered_" + tool])
             self.assertEqual(event["output_cap"], 32768)
 
+
+class OpenCode(OpenCodeFixture):
     def test_catalog_and_native_read(self):
         path = self.repo / "fixture.txt"
         path.write_text("RELAY_FIXTURE_73", encoding="ascii")

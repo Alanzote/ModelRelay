@@ -36,6 +36,7 @@ class Peer(socketserver.ThreadingTCPServer):
         self.release = threading.Event()
         self.disconnect = threading.Event()
         self.stream_body = EVENTS
+        self.chat_reply = None
 
     def handle_error(self, request, client_address):
         import sys
@@ -131,6 +132,8 @@ class Handler(socketserver.StreamRequestHandler):
         stream = req.get("stream", False)
         choice = dict(index=0, finish_reason="stop", message=dict(role="assistant", content="ok"))
         body = s.stream_body if stream else json.dumps(dict(context=context, choices=[choice])).encode()
+        if s.chat_reply is not None:
+            body = s.chat_reply(req, context)
         if s.fault == "empty-finish":
             body = b'data: [DONE]\n\n'
         if s.fault == "no-result":

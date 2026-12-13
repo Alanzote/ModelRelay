@@ -13,20 +13,22 @@ _CALL_ID = "call_modelrelay_read"
 _USAGE = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
 
 
-def _matching_result(messages):
+def _matching_result(messages, expected="RELAY_FIXTURE_73"):
+    if not expected.strip():
+        return False
     for message in reversed(messages):
         if message.get("role") != "tool":
             break
         if message.get("tool_call_id") == _CALL_ID:
             content = message.get("content")
             if isinstance(content, str):
-                return "RELAY_FIXTURE_73" in content
+                return expected in content.replace("\r\n", "\n")
             if isinstance(content, list):
                 return any(
                     isinstance(part, dict)
                     and part.get("type") == "text"
                     and isinstance(part.get("text"), str)
-                    and "RELAY_FIXTURE_73" in part["text"]
+                    and expected in part["text"].replace("\r\n", "\n")
                     for part in content
                 )
     return False

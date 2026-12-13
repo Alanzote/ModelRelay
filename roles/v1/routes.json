@@ -1,0 +1,5 @@
+{
+  "architect": "modelrelay/qwen-architect",
+  "coordinator": "modelrelay/qwen-developer",
+  "developer": "modelrelay/qwen-developer"
+}

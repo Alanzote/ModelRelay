@@ -63,3 +63,9 @@ The [integrated fixture](docs/m3-integrated-routing.md) uses the existing simula
 The [operator window](docs/m3-supervised-qualification.md) uses a separate executable, explicit qualification capability and one-use directory. The regular plugin stays read-only and the synthetic plugin retains its embedded peer. Only the operator may assert exclusive use, acknowledge the identifier-only unload race and accept experimental idle observations after a complete exchange. These assumptions do not resolve an interrupted response, a lost session or a stale receipt.
 
 The Windows mutex coordinates participating supervisors on one port. Other clients can bypass it. An unverified exchange permanently blocks admissions. A fresh directory cannot be used to recover an earlier uncertain operation. Saved settings are outside the proxy contract. Their temporary change and restoration require a separate reviewed procedure.
+
+## 12. Deliver role instructions explicitly through the native platform
+
+The [v1 bundle](docs/m4-role-delivery.md) separates generic role and batch requirements from the platform binding and model routes. The renderer stages self-contained documents with downstream sections for explicit handoff. The active role determines authority. Coordinator and Developer share one route without sharing duties. The renderer installs nothing and schedules no tasks.
+
+OpenCode tool delivery establishes that the requested text reached a model request. Native children must still acknowledge the assigned version, hashes, route and scope. A successful worker report is insufficient for batch acceptance. The Architect checks the terminal tree, protected evidence and integrated changes independently.
