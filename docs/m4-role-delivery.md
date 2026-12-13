@@ -4,6 +4,8 @@
 
 ## Versioned bundle
 
+The sizes and digest below describe the original qualification. For new batches use the [revised Coordinator bundle and manifest pin](m4-restrictions.md#reviewed-role-bundle).
+
 The [shared contract](../roles/v1/shared.md) defines batch, task, result, completion and decision records. Generic [Architect](../roles/v1/architect.md), [Coordinator](../roles/v1/coordinator.md) and [Developer](../roles/v1/developer.md) sources contain the role responsibilities. The [binding](../roles/v1/t3-opencode.md) and [route table](../roles/v1/routes.json) supply the platform-specific instructions.
 
 | Active skill | OpenCode model | Additional sections for explicit handoff | Size in bytes |

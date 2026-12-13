@@ -75,3 +75,9 @@ OpenCode tool delivery establishes that the requested text reached a model reque
 The [nested regression](docs/m4-nested.md) produced valid receipts despite missing role instructions. For the next T3 qualification, assign the unique client request ID as the worker reference before dispatch. The worker can echo that value without guessing its native ID. The operator associates it with the native ID returned at dispatch and checks the same ID at completion.
 
 Freeze the assignment digest separately from the role bundle. Compare the actual child message with both in memory. Keep native message text out of logs and files. This is an operator acceptance check after completion. It grants no permissions and cannot prevent a worker from acting before verification.
+
+## 14. Assign independent verification explicitly
+
+For a read-only qualification the Architect may freeze [evidence-only Coordinator duties](roles/v1/coordinator.md). Supply the verified workspace state and a complete assignment mapping. The Coordinator checks native events and reported results, blocks dependent work on missing or conflicting required evidence, and leaves independent checks pending. The Architect verifies the actual messages, files, hashes, commands, scope and terminal tree before accepting anything. Default integration duties still apply outside this explicit mode.
+
+Role instructions do not restrict the runtime. Require separate evidence for [native tool enforcement](docs/m4-restrictions.md) and retain the existing admission limit.

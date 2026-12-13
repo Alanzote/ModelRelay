@@ -6,7 +6,7 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 ## Current goal
 
-**M4 is in progress.** In the [third nested run](docs/m4-nested.md#third-read-only-run), Red and Blue passed exact handoff verification. The Coordinator exceeded its tool scope and the relay reached its 32-request limit before Green. O02 remains open and the writable pilot is blocked. Check native tool restrictions and clarify evidence ownership before another run.
+**M4 is in progress.** After the [third nested run](docs/m4-nested.md#third-read-only-run), the Coordinator contract now separates native report checks from Architect verification when the plan requires it. [Standalone OpenCode rejected a denied read](docs/m4-restrictions.md). Next confirm whether an isolated T3 child can enforce that restriction while retaining native delegation. O02 remains open and the writable pilot is blocked.
 
 **M3 supervised routing passed the live P01 sequence.** The [live report](docs/m3-live-routing.md) separates live results, isolated fault coverage and remaining limits. The supervised CLI is experimental. Live byte-for-byte transport parity and destructive fault behavior on this listener are unmeasured. Engine cancellation remains unverified.
 

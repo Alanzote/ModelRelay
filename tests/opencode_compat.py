@@ -91,6 +91,31 @@ class OpenCodeFixture(unittest.TestCase):
 
 
 class OpenCode(OpenCodeFixture):
+    def test_restricted_session_rejects_unadvertised_read(self):
+        path = self.repo / "fixture.txt"
+        path.write_text("RELAY_FIXTURE_73", encoding="ascii")
+        with peer(tool=True, file_path=path, request_hidden_read=True) as responder:
+            self.configure(responder.base_url)
+            cfg = json.loads(self.config.read_bytes())
+            cfg["permission"] = {"*": "deny", "bash": {"python -B fixture.py": "allow"}}
+            self.config.write_text(json.dumps(cfg), encoding="utf-8")
+            build = next(a for a in json.loads(self.cli("debug", "agents")) if a["id"] == "build")
+            rules = build["permissions"]
+            deny = dict(action="*", resource="*", effect="deny")
+            allow = dict(action="shell", resource="python -B fixture.py", effect="allow")
+            self.assertTrue(deny in rules and allow in rules and rules.index(deny) < rules.index(allow))
+            output = self.cli("run", "--model", "modelrelay/qwen-developer", "--title", "Fixture",
+                              "--format", "json", "Use the disposable read fixture.")
+            records = [json.loads(line) for line in output.splitlines() if line.strip()]
+            calls = [r["part"] for r in records if r["type"] == "tool_use"]
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0]["tool"] == "read" and calls[0]["id"] == "call_modelrelay_read")
+            self.assertEqual(calls[0]["state"]["status"], "error")
+            self.assertFalse("RELAY_FIXTURE_73" in output)
+            self.assertEqual([e["response_kind"] for e in responder.events], ["tool_call", "failed"])
+            self.assertFalse(any(e["offered_read"] or e["matching_tool_result"]
+                                 for e in responder.events))
+
     def test_catalog_and_native_read(self):
         path = self.repo / "fixture.txt"
         path.write_text("RELAY_FIXTURE_73", encoding="ascii")

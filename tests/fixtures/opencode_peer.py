@@ -171,7 +171,8 @@ class _Handler(BaseHTTPRequestHandler):
         kind = "answer"
         if (self.server.file_path or self.server.skill) and not matched:
             attempted = any(item.get("role") == "tool" for item in messages)
-            kind = "tool_call" if offered and not attempted else "failed"
+            challenge = self.server.request_hidden_read and not self.server.events
+            kind = "tool_call" if (offered or challenge) and not attempted else "failed"
         if kind == "tool_call":
             pending.add(data["model"])
         cap = data.get("max_completion_tokens", data.get("max_tokens"))
@@ -193,9 +194,11 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def peer(tool=False, file_path=None, skill=None):
+def peer(tool=False, file_path=None, skill=None, *, request_hidden_read=False):
     """Use a fresh peer per test. Only the client executes the optional read."""
     path = str(file_path) if tool and file_path is not None else None
+    if request_hidden_read and not tool:
+        raise ValueError("hidden read check requires a disposable read fixture")
     if skill and (tool or skill != "modelrelay-test"):
         raise ValueError("expected only the disposable test skill")
     if tool and (not path or len(path) > 4096):
@@ -204,6 +207,7 @@ def peer(tool=False, file_path=None, skill=None):
         server.events = []
         server.pending = set()
         server.file_path = path
+        server.request_hidden_read = request_hidden_read
         server.skill = skill
         thread = threading.Thread(target=server.serve_forever, args=(0.05,))
         thread.start()

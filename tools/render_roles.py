@@ -12,7 +12,7 @@ SOURCE = ROOT / "roles" / "v1"
 PINS = {
     ".gitattributes": "a79691a93b46e49ce460c26ef22afcc03d6eca1e63bf2edbc20e96159510f6c9",
     "architect.md": "8b2abb070cf0b0309cbad8e54c7dea5dff72cffbbe8489e08006c5716f25614c",
-    "coordinator.md": "47d1a1b10e90a6e0763dd2c69cbfd91313fcc2214f720ab10c344f48d56d0223",
+    "coordinator.md": "af2cba07d0ebdac1e1c0a8429aa1b2d82109c09e5378ddced60aa18bb13e1871",
     "developer.md": "c52262651f0d982643c55a3e6bda3a85767666592578fcbe5690a1cee024cc33",
     "routes.json": "5d36f799df40ca59678cb9a276673fca69edf1019482f7acd7b90dc9049ccddf",
     "shared.md": "1fe7d6b221895bb40496beba47e4a84df0ef1691ac75d15df4c9ee50f705a3d5",

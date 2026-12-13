@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-PIN = "0d0879975691e1ec768dc1ad6b5c4644ca5dae6d9a6b60b6fd45d8771ba16ed5"
+PIN = "7c1b5c7b89016d877abdab5298b026dfc1d1ec664acff17b08989eab1da95654"
 
 
 class Receipts(unittest.TestCase):
