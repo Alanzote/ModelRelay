@@ -28,6 +28,8 @@ The parent dispatched the tasks sequentially. This was not nested delegation. Co
 
 ## Private evidence
 
+The subsequent [strict checker](../tools/verify_receipt.py) rejects either original omission and rejects the pair together. [Independent tests](../tests/receipts.py) also cover role mismatch, stale or conflicting events, duplicate keys, file aliases, artifact drift and invalid input. The failed attempt remains closed. For new work require a separate declaration before task activity, preserve the expected record outside worker write scope and check the native event order.
+
 Run `32de2b56-a873-4b6f-8a70-2b8354da9f4a` is under ignored local storage. SHA-256 digests follow.
 
 | Artifact | Digest |

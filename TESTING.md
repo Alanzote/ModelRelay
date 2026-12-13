@@ -136,6 +136,14 @@ The [supervised runbook](docs/m3-supervised-qualification.md) covers separate li
 
 ## Optional OpenCode compatibility
 
+The offline regression runs [receipt rejection tests](tests/receipts.py) without a model. For a reviewed v1 bundle use the [receipt verifier](tools/verify_receipt.py) with a separately frozen expected record and one or more actual declarations.
+
+```text
+python -B tools/verify_receipt.py BUNDLE MANIFEST_SHA256 EXPECTED_JSON RECEIPT_JSON [RECEIPT_JSON ...]
+```
+
+Each record is a flat JSON object with exactly seven string fields. Use `contractVersion` equal to `v1`, `contractSha256` for the assigned rendered skill, `role` in title case, the full model `route`, and the frozen `batchId`, `taskId` and `attemptId`. IDs start with an ASCII letter or digit and contain at most 96 letters, digits, dots, underscores or hyphens. Supply the trusted manifest digest separately. A changed or conflicting receipt blocks verification. Equivalent repetitions count as duplicates. The verifier checks content only. Verify native identity, timing, full handoff and scope independently before accepting work. Never give a worker permission to edit expectations.
+
 Run `python -B tests/opencode_compat.py -v` from the Windows repository root after creating the ignored local directory through the offline regression. This separate [M4 check](docs/m4-opencode.md) requires the reviewed OpenCode 2.5.1 executable and Git. It creates disposable configuration and session directories. A synthetic loopback peer requests a native read and a native skill invocation in separate tests. Do not point the peer tests at real services. A changed binary requires review before changing the digest.
 
 The offline entry point also checks the [role bundle](tests/role_contracts.py) without OpenCode. After the offline build, run `python -B tests/opencode_roles.py -v` for [complete skill delivery](docs/m4-role-delivery.md) through the Rust proxy. This second opt-in suite uses the same pinned OpenCode binary, temporary Git project and private configuration. It requires no running LM Studio or T3 service.
