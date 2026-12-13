@@ -9,6 +9,11 @@ use std::{
 };
 use tungstenite::{Message, WebSocket, protocol::WebSocketConfig};
 
+#[cfg(test)]
+mod lifecycle;
+#[cfg(test)]
+mod peer;
+
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
@@ -24,9 +29,10 @@ struct Identity {
     model_key: String,
     identifier: String,
     reference: String,
+    device: Option<Value>,
 }
 
-pub(crate) fn inspect(endpoint: SocketAddr) -> Result<Observation, ()> {
+fn connect(endpoint: SocketAddr) -> Result<Client, ()> {
     if endpoint.ip() != Ipv4Addr::LOCALHOST || endpoint.port() == 0 {
         return Err(());
     }
@@ -59,6 +65,12 @@ pub(crate) fn inspect(endpoint: SocketAddr) -> Result<Observation, ()> {
     if auth != json!({"success": true}) {
         return Err(());
     }
+    Ok(client)
+}
+
+pub(crate) fn inspect(endpoint: SocketAddr) -> Result<Observation, ()> {
+    let mut client = connect(endpoint)?;
+    let deadline = client.ws.get_ref().deadline;
     let before = client.resident()?;
     let observation = match &before {
         None => Observation::default(),
@@ -88,11 +100,19 @@ struct Client {
 
 impl Client {
     fn exchange(&mut self, request: Value) -> Result<Value, ()> {
+        self.send(request)?;
+        self.receive()
+    }
+
+    fn send(&mut self, request: Value) -> Result<(), ()> {
         let text = request.to_string();
         if text.len() > MAX_MESSAGE_BYTES {
             return Err(());
         }
-        self.ws.send(Message::text(text)).map_err(|_| ())?;
+        self.ws.send(Message::text(text)).map_err(|_| ())
+    }
+
+    fn receive(&mut self) -> Result<Value, ()> {
         let Message::Text(reply) = self.ws.read().map_err(|_| ())? else {
             return Err(());
         };
@@ -101,9 +121,14 @@ impl Client {
         serde_json::from_str(&reply).map_err(|_| ())
     }
 
-    fn rpc(&mut self, endpoint: &str, reference: Option<&str>) -> Result<Value, ()> {
+    fn sequence(&mut self) -> Result<u32, ()> {
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = id.checked_add(1).ok_or(())?;
+        Ok(id)
+    }
+
+    fn rpc(&mut self, endpoint: &str, reference: Option<&str>) -> Result<Value, ()> {
+        let id = self.sequence()?;
         let mut request = json!({"type":"rpcCall","callId":id,"endpoint":endpoint});
         // listLoaded omits parameter entirely.
         if let Some(reference) = reference {
@@ -125,17 +150,7 @@ impl Client {
         let result = self.rpc("listLoaded", None)?;
         match result.as_array().ok_or(())?.as_slice() {
             [] => Ok(None),
-            [info] if info["type"] == "llm" => {
-                let reference = nonempty(&info["instanceReference"])?;
-                if reference.len() > 4096 {
-                    return Err(());
-                }
-                Ok(Some(Identity {
-                    model_key: nonempty(&info["modelKey"])?.to_owned(),
-                    identifier: nonempty(&info["identifier"])?.to_owned(),
-                    reference: reference.to_owned(),
-                }))
-            }
+            [info] => Identity::parse(info).map(Some),
             _ => Err(()),
         }
     }
@@ -157,6 +172,21 @@ impl Client {
             }
         }
         Ok(config)
+    }
+}
+
+impl Identity {
+    fn parse(info: &Value) -> Result<Self, ()> {
+        let reference = nonempty(&info["instanceReference"])?;
+        if info["type"] != "llm" || reference.len() > 4096 {
+            return Err(());
+        }
+        Ok(Self {
+            model_key: nonempty(&info["modelKey"])?.to_owned(),
+            identifier: nonempty(&info["identifier"])?.to_owned(),
+            reference: reference.to_owned(),
+            device: info.get("deviceIdentifier").cloned(),
+        })
     }
 }
 

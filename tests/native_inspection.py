@@ -158,6 +158,32 @@ def peer(conn, reader, mode):
 
 
 class Inspection(unittest.TestCase):
+    def test_regular_binary_rejects_mutation_methods_after_validation(self):
+        def frame(seq, method, params):
+            body = json.dumps(dict(id=seq, method=method, params=params)).encode()
+            return len(body).to_bytes(4, "big") + body
+
+        example = profile("developer")
+        prefix = frame(1, "hello", {"min": 1, "max": 1}) + frame(2, "validate", {
+            "model": RESIDENT["modelKey"], "context": example["context"],
+            "settings": example["settings"]})
+        for method in ("loadModel", "unloadModel", "sim_load", "sim_unload", "probe"):
+            with self.subTest(method=method):
+                proc = subprocess.run([PLUGIN], input=prefix + frame(3, method, {}),
+                                      timeout=5, capture_output=True, check=True)
+                self.assertFalse(proc.stderr)
+                replies = []
+                data = proc.stdout
+                while data:
+                    size = int.from_bytes(data[:4], "big")
+                    replies.append(json.loads(data[4:4 + size]))
+                    data = data[4 + size:]
+                self.assertEqual(len(replies), 3)
+                self.assertEqual(set(replies[0]["result"]["capabilities"]),
+                                 {"inspect", "observation", "validate"})
+                self.assertEqual(replies[1], {"id": 2, "result": {"valid": True}})
+                self.assertEqual(replies[2], {"id": 3, "error": "rejected"})
+
     def observe(self, mode, success=True):
         with isolated() as (root, config, listener):
             if mode in ("opaque", "opaque-drift"):
