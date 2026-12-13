@@ -6,7 +6,7 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 ## Current goal
 
-**M4 is in progress.** The [live T3 window](docs/m4-live-receipts.md) verified both OpenCode routes, native reads and asynchronous completion. The Developer omitted two receipt fields. The Architect correctly rejected that batch. Next validate complete pre-work receipts before a nested disposable pilot.
+**M4 is in progress.** The [nested live regression](docs/m4-nested.md) completed all three workers in order. All four receipts verified, but the Coordinator omitted the Developer section from every downstream handoff. The batch was rejected. Verify actual instruction delivery and worker identity before a writable pilot.
 
 **M3 supervised routing passed the live P01 sequence.** The [live report](docs/m3-live-routing.md) separates live results, isolated fault coverage and remaining limits. The supervised CLI is experimental. Live byte-for-byte transport parity and destructive fault behavior on this listener are unmeasured. Engine cancellation remains unverified.
 
@@ -39,12 +39,12 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | D01, D02, D03 | NOT RUN. [Service ownership, tray and startup](docs/desktop-installation.md) remain design work. |
 | I01, I02, I03 | NOT RUN. Install, update and rollback need ownership and drift tests. |
 | I04 | Both routes served live T3 OpenCode reads through the Rust proxy. Catalog and configured limits were checked separately in [standalone OpenCode](docs/m4-opencode.md). |
-| I05 | Explicit Architect and Developer contracts reached native children. [Standalone skill delivery](docs/m4-role-delivery.md) passed. T3 child skill discovery and pre-work receipt remain open. |
-| O01, O02 | [Live asynchronous wake-up](docs/m4-live-receipts.md) passed twice, with two transitions overall. Nested delegation NOT RUN on the new stack. |
+| I05 | [Standalone skill delivery](docs/m4-role-delivery.md) passed. Nested role delivery failed despite matching receipts. T3 child skill discovery remains open. |
+| O01, O02 | [Live asynchronous wake-up](docs/m4-live-receipts.md) passed. [Nested regression](docs/m4-nested.md) reached two transitions and a complete terminal tree. O02 acceptance failed on handoff and result integrity. |
 | O03, O04 | PARTIAL. Incomplete receipt rejected and no retry. Both protected inputs remained unchanged. Ambiguous dispatch and mutating scope enforcement remain open. |
 | W01, W02 | NOT RUN. No qualifying repository pilot or reproducible Windows release. |
 
 ## Boundaries that still block deployment
 
 - **UNSUPPORTED in the [inspected SDK scope](docs/idle-identity-evidence.md)** — HTTP-to-native cancellation correlation, atomic drain, restart generation, exclusive access and atomic exact-instance unload. Idle with zero queued is a snapshot. Keep uncertain work blocked without retry, unload or gate reset.
-- **Role receipt enforcement.** The live Developer returned a correct answer with an incomplete receipt. Require an independently checked acknowledgement before granting a write scope.
+- **Role receipt enforcement.** A worker can repeat a valid digest without receiving the role text. Check the actual handoff against the frozen role and reconcile each result with native identity before granting write access.
