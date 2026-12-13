@@ -6,13 +6,13 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 ## Current goal
 
-**M4 is in progress.** [Standalone OpenCode](docs/m4-opencode.md) delivered the [three complete role contracts](docs/m4-role-delivery.md) through the Rust proxy against a synthetic backend. Next verify the T3 provider binding and explicit child receipt in a disposable pilot. The global provider remains unchanged.
+**M4 is in progress.** The [live T3 window](docs/m4-live-receipts.md) verified both OpenCode routes, native reads and asynchronous completion. The Developer omitted two receipt fields. The Architect correctly rejected that batch. Next validate complete pre-work receipts before a nested disposable pilot.
 
 **M3 supervised routing passed the live P01 sequence.** The [live report](docs/m3-live-routing.md) separates live results, isolated fault coverage and remaining limits. The supervised CLI is experimental. Live byte-for-byte transport parity and destructive fault behavior on this listener are unmeasured. Engine cancellation remains unverified.
 
 **M1 assessment complete with a PARTIAL verdict.** The [approved live run](docs/m1-live-evidence.md) on the 0.4.31+1 desktop baseline passed all seven completed HTTP exchanges, queued cancellation and active HTTP blocking. The independent checker reconciled all 84 records and all three SDK observations. The fixed schedule produced one startup, two transitions and zero same-profile reloads.
 
-**Last confirmed backend state.** The final interrupted request left Architect loaded with the temporary budget. The proxy blocked and exited. The saved settings were restored to 8192 and verified against the backup. Treat the resident as uncertain.
+**Last confirmed backend state.** The M4 window ended with Architect resident at the restored 8192 budget. The launcher exited cleanly and released port 1236. LM Studio remained running.
 
 **Prior checkpoints.** Isolated release replays passed for both prediction maps. Two [preflights](docs/m3-supervised-qualification.md) stopped before the separately authorized targeted recovery and successful supervised window.
 
@@ -38,13 +38,13 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | P07 | Temporary 128 verified on both routes, reasoning counts observed and saved 8192 restored. [Prediction audit](docs/m3-live-routing.md#prediction-audit) records configuration and unknown effects. |
 | D01, D02, D03 | NOT RUN. [Service ownership, tray and startup](docs/desktop-installation.md) remain design work. |
 | I01, I02, I03 | NOT RUN. Install, update and rollback need ownership and drift tests. |
-| I04 | PARTIAL. Standalone OpenCode listed both routes. Streaming, tool round-trips, output caps and project precedence passed. The actual Rust proxy passed with a simulated backend. Real inference through OpenCode remains open. |
-| I05 | All three v1 role bodies reached OpenCode tool results. T3-managed child receipt and runtime binding NOT RUN. |
-| O01, O02 | NOT RUN on the new stack. [T3.3 and T3.4](docs/evidence.md) used the old proxy. Transition outcomes were user-reported. |
-| O03, O04 | Offline bundle version, mapping, scope and receipt checks passed. Native dispatch recovery and runtime enforcement NOT RUN. |
+| I04 | Both routes served live T3 OpenCode reads through the Rust proxy. Catalog and configured limits were checked separately in [standalone OpenCode](docs/m4-opencode.md). |
+| I05 | Explicit Architect and Developer contracts reached native children. [Standalone skill delivery](docs/m4-role-delivery.md) passed. T3 child skill discovery and pre-work receipt remain open. |
+| O01, O02 | [Live asynchronous wake-up](docs/m4-live-receipts.md) passed twice, with two transitions overall. Nested delegation NOT RUN on the new stack. |
+| O03, O04 | PARTIAL. Incomplete receipt rejected and no retry. Both protected inputs remained unchanged. Ambiguous dispatch and mutating scope enforcement remain open. |
 | W01, W02 | NOT RUN. No qualifying repository pilot or reproducible Windows release. |
 
 ## Boundaries that still block deployment
 
 - **UNSUPPORTED in the [inspected SDK scope](docs/idle-identity-evidence.md)** — HTTP-to-native cancellation correlation, atomic drain, restart generation, exclusive access and atomic exact-instance unload. Idle with zero queued is a snapshot. Keep uncertain work blocked without retry, unload or gate reset.
-- **T3 binding unresolved.** The [standalone provider checks](docs/m4-opencode.md) do not establish the effective catalog, project scope or skill delivery in a managed child.
+- **Role receipt enforcement.** The live Developer returned a correct answer with an incomplete receipt. Require an independently checked acknowledgement before granting a write scope.
