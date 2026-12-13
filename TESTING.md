@@ -30,6 +30,12 @@ start their own temporary WebSocket peer and run the real CLI against it. They
 use committed fixtures and synthetic prediction values. No running LM Studio
 instance or SDK is needed. See the [evidence and limits](docs/m3-native-inspection.md).
 
+The plugin's Rust test binary also runs [lifecycle acceptance](plugins/lmstudio-backend/src/native/lifecycle/acceptance.rs)
+against an isolated WebSocket listener. The controller and peer compile only
+for tests. Temporary journals stay under ignored `local/`. The normal binary
+is checked separately for rejection of mutation methods. See the
+[fault cases and recovery limits](docs/m3-native-lifecycle.md).
+
 Use `./tools/test-offline.ps1 -IncludeSpikes` for the complete Rust regression,
 including both transport modes and the lifecycle suite. The latter requires
 the existing `C:/Program Files/nodejs/node.exe` for a synthetic child.

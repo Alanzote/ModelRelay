@@ -47,3 +47,7 @@ The [M3 CLI simulation](docs/m3-simulation.md) requires an explicit simulation c
 ## 8. Consume a diagnostic session after one observation
 
 The [observation capability](docs/m3-native-inspection.md) uses the public handshake and pin checks. Only an explicit observation requests backend reads. The adapter keeps native identity, settings and guest material inside the child. The host maps validated match indices to logical profile IDs and consumes the session. Even a complete match grants no inference, mutation or ownership authority. A future lifecycle contract must address those separately.
+
+## 9. Preserve uncertainty across reconnection
+
+The [isolated lifecycle controller](docs/m3-native-lifecycle.md) persists intent before each synthetic mutation. It keeps authority on the verified connection only. Reopening a journal can block work but cannot establish ownership. A clean history also requires fresh empty observations. Even a later empty snapshot cannot resolve a lost acknowledgement on its own. This policy still needs qualification across host and plugin process failures before any live integration.
