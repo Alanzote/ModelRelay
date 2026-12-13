@@ -1,90 +1,29 @@
 //! Read-only adapter. Each process permits one observation after validation.
-mod native;
+mod native {
+    #[cfg(test)]
+    mod lifecycle;
+    pub(crate) mod observation;
+    #[cfg(test)]
+    mod peer;
+    pub(crate) mod wire;
+}
+mod framing;
+mod profile;
+use framing::Request;
+use profile::Profile;
 use serde::Deserialize;
-use serde_json::{Value, json, value::RawValue};
-use std::{
-    collections::BTreeMap,
-    io::{self, Read, Write},
-    net::SocketAddr,
-};
+use serde_json::{Value, json};
+use std::{io, net::SocketAddr};
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    id: u64,
-    method: String,
-    params: Box<RawValue>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Validation {
-    model: String,
-    context: u32,
-    settings: Settings,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Settings {
-    load: Fields,
-    prediction: Fields,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Fields {
-    fields: Vec<Field>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Field {
-    key: String,
-    value: Value,
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Inspect {
     endpoint: SocketAddr,
 }
 
-type Values = BTreeMap<String, Value>;
-impl Fields {
-    fn checked(self) -> Option<Values> {
-        let mut map = Values::new();
-        for field in self.fields {
-            if field.key.trim().is_empty() || map.insert(field.key, field.value).is_some() {
-                return None;
-            }
-        }
-        (!map.is_empty()).then_some(map)
-    }
-}
-
-struct Profile {
-    model: String,
-    load: Values,
-    prediction: Values,
-}
-impl Profile {
-    fn parse(params: &str) -> Option<Self> {
-        let v: Validation = serde_json::from_str(params).ok()?;
-        let load = v.settings.load.checked()?;
-        let prediction = v.settings.prediction.checked()?;
-        if v.model.trim().is_empty()
-            || v.context == 0
-            || load.get("llm.load.contextLength")?.as_u64() != Some(v.context.into())
-        {
-            return None;
-        }
-        Some(Self {
-            model: v.model,
-            load,
-            prediction,
-        })
-    }
-}
-
 fn inspect(params: &str, profiles: &[Profile]) -> Option<Value> {
     let Inspect { endpoint } = serde_json::from_str(params).ok()?;
-    let observed = native::inspect(endpoint).ok()?;
+    let observed = native::observation::inspect(endpoint).ok()?;
     let mut matches = Vec::new();
     let state = if let Some(model) = observed.model {
         if observed.load.is_empty() || observed.prediction.is_empty() {
@@ -110,19 +49,7 @@ fn serve() -> io::Result<()> {
     let mut previous = 0;
     let mut profiles = Vec::new();
     loop {
-        let mut header = [0u8; 4];
-        input.read_exact(&mut header)?;
-        let n = u32::from_be_bytes(header) as usize;
-        if !(1..=65536).contains(&n) {
-            return Ok(());
-        }
-        let mut bytes = vec![0; n];
-        input.read_exact(&mut bytes)?;
-        serde_json::from_slice::<native::UniqueMembers>(&bytes)?;
-        let Request { id, method, params } = serde_json::from_slice(&bytes)?;
-        if id <= previous {
-            return Ok(());
-        }
+        let Request { id, method, params } = framing::read(&mut input, previous)?;
         let result = match method.as_str() {
             "hello"
                 if previous == 0
@@ -142,17 +69,7 @@ fn serve() -> io::Result<()> {
         };
         previous = id;
         let terminal = result.is_none() || method == "inspect";
-        let reply = match result {
-            Some(value) => json!({"id":id,"result":value}),
-            None => json!({"id":id,"error":"rejected"}),
-        };
-        let body = serde_json::to_vec(&reply)?;
-        if body.len() > 65536 {
-            return Ok(());
-        }
-        output.write_all(&(body.len() as u32).to_be_bytes())?;
-        output.write_all(&body)?;
-        output.flush()?;
+        framing::reply(&mut output, id, result)?;
         if terminal {
             return Ok(());
         }

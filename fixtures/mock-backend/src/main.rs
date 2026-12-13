@@ -6,6 +6,8 @@ use std::{
     time::Duration,
 };
 mod http;
+#[path = "../../http_request.rs"]
+mod http_request;
 mod storage;
 
 #[derive(Default)]

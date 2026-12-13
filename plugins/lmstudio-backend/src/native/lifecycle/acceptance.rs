@@ -1,5 +1,6 @@
 //! Acceptance owns the fixture expectations and inspects the wire peer's trace.
 use super::*;
+use crate::native::wire::random_hex;
 use std::{fs, path::PathBuf};
 
 const ARCHITECT: &str = include_str!(concat!(

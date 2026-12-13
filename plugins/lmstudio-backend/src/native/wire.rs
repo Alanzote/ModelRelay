@@ -1,4 +1,4 @@
-//! One read-only observation. Matching snapshots do not establish ownership.
+//! Bounded guest WebSocket transport shared by the reader and isolated peer tests.
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
 use std::{
@@ -9,30 +9,18 @@ use std::{
 };
 use tungstenite::{Message, WebSocket, protocol::WebSocketConfig};
 
-#[cfg(test)]
-mod lifecycle;
-#[cfg(test)]
-mod peer;
-
-const TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
-#[derive(Default)]
-pub(crate) struct Observation {
-    pub model: Option<String>,
-    pub load: BTreeMap<String, Value>,
-    pub prediction: BTreeMap<String, Value>,
-}
-
 #[derive(PartialEq)]
-struct Identity {
-    model_key: String,
-    identifier: String,
-    reference: String,
-    device: Option<Value>,
+pub(super) struct Identity {
+    pub(super) model_key: String,
+    pub(super) identifier: String,
+    pub(super) reference: String,
+    pub(super) device: Option<Value>,
 }
 
-fn connect(endpoint: SocketAddr) -> Result<Client, ()> {
+pub(super) fn connect(endpoint: SocketAddr) -> Result<Client, ()> {
     if endpoint.ip() != Ipv4Addr::LOCALHOST || endpoint.port() == 0 {
         return Err(());
     }
@@ -68,43 +56,28 @@ fn connect(endpoint: SocketAddr) -> Result<Client, ()> {
     Ok(client)
 }
 
-pub(crate) fn inspect(endpoint: SocketAddr) -> Result<Observation, ()> {
-    let mut client = connect(endpoint)?;
-    let deadline = client.ws.get_ref().deadline;
-    let before = client.resident()?;
-    let observation = match &before {
-        None => Observation::default(),
-        Some(identity) => Observation {
-            model: Some(identity.model_key.clone()),
-            load: client.config("getLoadConfig", &identity.reference)?,
-            prediction: client.config("getBasePredictionConfig", &identity.reference)?,
-        },
-    };
-    if client.resident()? != before || Instant::now() >= deadline {
-        return Err(());
-    }
-    Ok(observation)
-}
-
-fn random_hex() -> String {
+pub(super) fn random_hex() -> String {
     rand::random::<[u8; 24]>()
         .iter()
         .map(|v| format!("{v:02x}"))
         .collect()
 }
 
-struct Client {
+pub(super) struct Client {
     ws: WebSocket<DeadlineStream>,
     next_id: u32,
 }
 
 impl Client {
-    fn exchange(&mut self, request: Value) -> Result<Value, ()> {
+    pub(super) fn deadline(&mut self) -> &mut Instant {
+        &mut self.ws.get_mut().deadline
+    }
+    pub(super) fn exchange(&mut self, request: Value) -> Result<Value, ()> {
         self.send(request)?;
         self.receive()
     }
 
-    fn send(&mut self, request: Value) -> Result<(), ()> {
+    pub(super) fn send(&mut self, request: Value) -> Result<(), ()> {
         let text = request.to_string();
         if text.len() > MAX_MESSAGE_BYTES {
             return Err(());
@@ -112,7 +85,7 @@ impl Client {
         self.ws.send(Message::text(text)).map_err(|_| ())
     }
 
-    fn receive(&mut self) -> Result<Value, ()> {
+    pub(super) fn receive(&mut self) -> Result<Value, ()> {
         let Message::Text(reply) = self.ws.read().map_err(|_| ())? else {
             return Err(());
         };
@@ -121,7 +94,7 @@ impl Client {
         serde_json::from_str(&reply).map_err(|_| ())
     }
 
-    fn sequence(&mut self) -> Result<u32, ()> {
+    pub(super) fn sequence(&mut self) -> Result<u32, ()> {
         let id = self.next_id;
         self.next_id = id.checked_add(1).ok_or(())?;
         Ok(id)
@@ -146,7 +119,7 @@ impl Client {
         Ok(reply.get_mut("result").ok_or(())?.take())
     }
 
-    fn resident(&mut self) -> Result<Option<Identity>, ()> {
+    pub(super) fn resident(&mut self) -> Result<Option<Identity>, ()> {
         let result = self.rpc("listLoaded", None)?;
         match result.as_array().ok_or(())?.as_slice() {
             [] => Ok(None),
@@ -155,7 +128,11 @@ impl Client {
         }
     }
 
-    fn config(&mut self, endpoint: &str, reference: &str) -> Result<BTreeMap<String, Value>, ()> {
+    pub(super) fn config(
+        &mut self,
+        endpoint: &str,
+        reference: &str,
+    ) -> Result<BTreeMap<String, Value>, ()> {
         let mut result = self.rpc(endpoint, Some(reference))?;
         if result.as_object().ok_or(())?.len() != 1 {
             return Err(());
@@ -176,7 +153,7 @@ impl Client {
 }
 
 impl Identity {
-    fn parse(info: &Value) -> Result<Self, ()> {
+    pub(super) fn parse(info: &Value) -> Result<Self, ()> {
         let reference = nonempty(&info["instanceReference"])?;
         if info["type"] != "llm" || reference.len() > 4096 {
             return Err(());

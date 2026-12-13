@@ -94,7 +94,7 @@ def installation(conflict=False):
 
 
 @contextmanager
-def launch(root, conflict=False):
+def launch(root, conflict=False, image="mock-backend.exe"):
     directory = root / "plugins" / "fixture"
     with subprocess.Popen([CLI, "simulate", root], stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True) as proc:
@@ -128,7 +128,7 @@ def launch(root, conflict=False):
             deadline = time.monotonic() + 5
             while True:
                 try:
-                    with (directory / "mock-backend.exe").open("r+b"):
+                    with (directory / image).open("r+b"):
                         break
                 except PermissionError:
                     if time.monotonic() > deadline:

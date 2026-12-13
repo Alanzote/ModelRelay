@@ -42,6 +42,11 @@ try {
                         'plugins/lmstudio-backend/Cargo.toml', '--target-dir', 'local/lmstudio-plugin')
     & python -B tests/native_inspection.py
     if ($LASTEXITCODE -ne 0) { throw 'Read-only plugin acceptance failed' }
+    Invoke-RelayCargo @('build', '--offline', '--locked', '--manifest-path',
+                        'plugins/lmstudio-backend/Cargo.toml', '--target-dir', 'local/lmstudio-plugin',
+                        '--example', 'native-fixture')
+    & python -B tests/native_routing.py
+    if ($LASTEXITCODE -ne 0) { throw 'Native routing simulation failed' }
 } finally {
     Pop-Location
 }

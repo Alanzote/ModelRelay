@@ -8,6 +8,10 @@ use std::{
 };
 use tungstenite::{Message, WebSocket};
 
+#[cfg(not(test))]
+#[path = "peer/http.rs"]
+mod http;
+
 pub(super) struct Peer {
     address: SocketAddr,
     state: Arc<Mutex<State>>,
@@ -18,8 +22,14 @@ pub(super) struct Peer {
 struct State {
     active: Option<TcpStream>,
     stopping: bool,
+    busy: bool,
+    #[cfg(not(test))]
+    http_worker: Option<JoinHandle<()>>,
     fault: String,
+    #[cfg(test)]
     calls: Vec<String>,
+    #[cfg(not(test))]
+    trace: Option<std::fs::File>,
     model: Option<Model>,
     generation: u64,
 }
@@ -66,20 +76,32 @@ impl Peer {
         }
     }
 
+    #[cfg(not(test))]
+    pub(super) fn listen(&self, endpoint: SocketAddr) -> Result<(), ()> {
+        self.state.lock().unwrap().trace =
+            Some(std::fs::File::create_new("calls.txt").map_err(|_| ())?);
+        http::listen(endpoint, Arc::clone(&self.state))
+    }
+
     pub(super) fn address(&self) -> SocketAddr {
         self.address
     }
     pub(super) fn fault(&self, mode: &str) {
         self.state.lock().unwrap().fault = mode.into();
     }
+    #[cfg(test)]
     pub(super) fn calls(&self) -> Vec<String> {
         self.state.lock().unwrap().calls.clone()
     }
+    #[cfg(test)]
     pub(super) fn resident(&self) -> bool {
         self.state.lock().unwrap().model.is_some()
     }
     pub(super) fn reset_backend(&self) {
         let mut state = self.state.lock().unwrap();
+        if state.busy {
+            return;
+        }
         state.model = None;
         if let Some(stream) = &state.active {
             let _ = stream.shutdown(Shutdown::Both);
@@ -94,6 +116,14 @@ impl Drop for Peer {
             state.stopping = true;
             if let Some(stream) = &state.active {
                 let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let worker = self.state.lock().unwrap().http_worker.take();
+            if let Some(worker) = worker {
+                worker.thread().unpark();
+                worker.join().unwrap();
             }
         }
         if let Some(worker) = self.worker.take() {
@@ -140,6 +170,17 @@ fn serve(stream: TcpStream, shared: &Mutex<State>) -> Option<()> {
 }
 
 impl State {
+    fn record(&mut self, method: &str) -> std::io::Result<()> {
+        #[cfg(test)]
+        self.calls.push(method.into());
+        #[cfg(not(test))]
+        {
+            use std::io::Write;
+            let file = self.trace.as_mut().ok_or(ErrorKind::NotConnected)?;
+            file.write_all(format!("{method}\n").as_bytes())?;
+        }
+        Ok(())
+    }
     fn handle(&mut self, id: u64, request: &Value) -> Option<Vec<Value>> {
         let endpoint = request["endpoint"].as_str()?;
         if !matches!(
@@ -153,7 +194,10 @@ impl State {
         ) {
             return None;
         }
-        self.calls.push(endpoint.into());
+        self.record(endpoint).ok()?;
+        if self.busy && matches!(endpoint, "loadModel" | "unloadModel") {
+            return None;
+        }
         if endpoint == "loadModel" {
             return self.load(id, request);
         }
@@ -200,7 +244,7 @@ impl State {
                 json!({"fields":fields})
             }
             "getInstanceProcessingState" => json!({
-                "status":if self.fault == "busy" {"generating"} else {"idle"},
+                "status":if self.busy || self.fault == "busy" {"generating"} else {"idle"},
                 "queued":u8::from(self.fault == "queued")
             }),
             "unloadModel" => {

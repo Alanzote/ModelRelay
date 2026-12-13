@@ -2,7 +2,7 @@ use super::{Shared, record};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
     thread,
     time::{Duration, Instant},
@@ -34,63 +34,6 @@ pub fn listen(endpoint: &Value, shared: Shared) -> Option<String> {
     Some(address.to_string())
 }
 
-fn request(socket: &mut TcpStream) -> Option<Value> {
-    const HEADER: usize = 16 * 1024;
-    const BODY: usize = 4 * 1024 * 1024;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut bytes = Vec::new();
-    let mut chunk = [0; 8192];
-    let mut target = None;
-    loop {
-        socket
-            .set_read_timeout(Some(deadline.checked_duration_since(Instant::now())?))
-            .ok()?;
-        let count = socket.read(&mut chunk).ok()?;
-        if count == 0 {
-            return None;
-        }
-        let start = bytes.len().saturating_sub(3);
-        bytes.extend_from_slice(&chunk[..count]);
-        if target.is_none() {
-            let Some(pos) = bytes[start..].windows(4).position(|w| w == b"\r\n\r\n") else {
-                if bytes.len() >= HEADER {
-                    return None;
-                }
-                continue;
-            };
-            let end = start + pos;
-            if end + 4 > HEADER {
-                return None;
-            }
-            let mut lines = std::str::from_utf8(&bytes[..end]).ok()?.split("\r\n");
-            if lines.next()? != "POST /v1/chat/completions HTTP/1.1" {
-                return None;
-            }
-            let mut length = None;
-            for line in lines {
-                let (name, value) = line.split_once(':')?;
-                if name.trim() != name || name.eq_ignore_ascii_case("transfer-encoding") {
-                    return None;
-                }
-                if name.eq_ignore_ascii_case("content-length") {
-                    let value = value.trim();
-                    if length.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
-                        return None;
-                    }
-                    length = Some(value.parse::<usize>().ok().filter(|n| *n <= BODY)?);
-                }
-            }
-            target = Some((end + 4, length?));
-        }
-        let (offset, length) = target?;
-        if bytes.len() >= offset + length {
-            return (bytes.len() == offset + length)
-                .then(|| serde_json::from_slice(&bytes[offset..]).ok())
-                .flatten();
-        }
-    }
-}
-
 fn fault() -> io::Result<String> {
     match fs::read_to_string("fault.txt") {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
@@ -101,7 +44,7 @@ fn fault() -> io::Result<String> {
 fn serve(socket: &mut TcpStream, resident: &Value, shared: &Shared) -> io::Result<()> {
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     socket.set_nodelay(true)?;
-    let Some(body) = request(socket) else {
+    let Some(body) = crate::http_request::request(socket) else {
         return respond(socket, shared, "400 Bad Request", b"invalid", false);
     };
     if resident.is_null() || body["model"] != resident["instance"] {

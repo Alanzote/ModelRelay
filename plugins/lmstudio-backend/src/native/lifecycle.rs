@@ -1,5 +1,8 @@
-//! Isolated protocol qualification. No address parameter, host IPC or live authority.
-use super::{Client, Identity, connect, peer::Peer, random_hex};
+//! Isolated protocol qualification. The controller accepts only the embedded peer.
+use super::{
+    peer::Peer,
+    wire::{Client, Identity, connect},
+};
 use crate::Profile;
 use serde_json::{Value, json};
 use std::{
@@ -9,7 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
 mod acceptance;
+#[cfg(not(test))]
+pub(crate) mod bridge;
 
 #[derive(Debug, PartialEq)]
 enum Change {
@@ -92,7 +98,12 @@ impl<'p> Controller<'p> {
         })
     }
 
+    #[cfg(test)]
     fn select(&mut self, target: &'p Profile) -> Result<Change, ()> {
+        self.select_as(target, format!("fixture-{}", super::wire::random_hex()))
+    }
+
+    fn select_as(&mut self, target: &'p Profile, identifier: String) -> Result<Change, ()> {
         // Any early return consumes the old authority, including uncertain I/O.
         let previous = std::mem::replace(&mut self.state, State::Blocked);
         let change = match previous {
@@ -115,7 +126,7 @@ impl<'p> Controller<'p> {
             return Err(());
         }
         self.journal.record("load")?;
-        let identity = self.client.load(target)?;
+        let identity = self.client.load(target, identifier)?;
         let receipt = Receipt {
             identity,
             profile: target,
@@ -181,9 +192,9 @@ impl Client {
         Ok(())
     }
 
-    fn load(&mut self, profile: &Profile) -> Result<Identity, ()> {
+    fn load(&mut self, profile: &Profile, identifier: String) -> Result<Identity, ()> {
         let channel = self.sequence()?;
-        let identifier = format!("fixture-{}", random_hex());
+
         let fields: Vec<_> = profile
             .load
             .iter()
