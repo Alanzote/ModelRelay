@@ -33,6 +33,12 @@ For P01 send requests through the same running proxy, starting with verified Arc
 
 Resolve provider precedence and supported skill installation read-only first. Prepare an isolated, reversible registration with ownership checks, backup, consent and rollback before any temporary change. Verify both route IDs, streaming, actual local tools, role delivery and native asynchronous delegation. Use a disposable authorized repository with independent acceptance tests. Record correctness, interventions and switch costs. A pilot does not qualify the general installer.
 
+### Before the tray · Make the CLI usable by an operator
+
+The operator reported having to force-close a qualification proxy after help failed to explain shutdown. Address this before starting the tray interface. Provide successful top-level and per-command help, clear usage errors, examples, discoverable start, status and graceful stop commands, and a visible shutdown hint at startup. Distinguish the public listener from its upstream and show the active run, resident, queue and any blocked state.
+
+Verify from another terminal that an operator can discover and stop only the intended owned instance. Test Ctrl+C, drain deadlines, stale ownership, an occupied port, interruption and repeated stop. Preserve external LM Studio, unrelated proxies and uncertain residency. Never equate stopping a listener with clearing a cancellation block.
+
 ### M5. Add the Windows companion and reversible setup · D01–D03, I01–I03
 
 Share the CLI supervisor with the tray. Test actual Windows startup, single-instance behavior, responsiveness, drain and preservation of external services. Qualify installation, update, rollback and uninstall against unrelated entries, user edits, partial failures and pending native approvals. Repeat catalog and skill verification through the installed path.
