@@ -140,6 +140,11 @@ credentials and consent tokens. Keep local journals and review artifacts private
 
 ## Controlled live qualification
 
+The [M3 single observation review](docs/m3-observation-plan.md) covers only the
+regular read-only plugin. It has a separate, expiring local plan and requires
+explicit single-use approval. It is outside the offline regression and does
+not authorize any part of the M1 lifecycle batch.
+
 **One [v2 live run](docs/m1-live-evidence.md) completed on 2026-12-12.**
 Any new run needs a version review and explicit approval of a fresh manifest
 with separate consent.

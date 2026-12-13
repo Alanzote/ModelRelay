@@ -10,7 +10,7 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 **Last known backend state.** The final Architect instance was left resident by design. The last snapshot did not establish idle. No automatic release or cleanup occurred. The single-run approval is spent. Recovery requires fresh authorization and exact-instance checks.
 
-**M3 is in progress.** The [loopback simulation](docs/m3-simulation.md), [read-only native observation](docs/m3-native-inspection.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md) and [process interruption tests](docs/m3-process-recovery.md) passed offline. The [integrated routing suite](docs/m3-integrated-routing.md) now exercises the scheduler and native protocol controller together. Next, review what live read-only inspection can establish and prepare a bounded plan before seeking authorization. Native switching remains blocked.
+**M3 is in progress.** The [loopback simulation](docs/m3-simulation.md), [read-only native observation](docs/m3-native-inspection.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md) and [process interruption tests](docs/m3-process-recovery.md) passed offline. The [integrated routing suite](docs/m3-integrated-routing.md) exercises the scheduler and native protocol controller together. The [single observation plan](docs/m3-observation-plan.md) is prepared. The staged release binaries passed six offline inspection tests and three historical configuration replays. Live observation is NOT RUN and requires separate approval. Native switching remains blocked.
 
 ## Evidence by gate
 
