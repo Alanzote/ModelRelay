@@ -23,6 +23,9 @@ The product uses ignored `target/`. See [the example](docs/m2-contract.md)
 for a manual CLI check. The [simulation suite](tests/simulation.py) then runs
 the actual CLI and mock executable on temporary loopback ports, compares
 method traces and metrics, and checks the [M3 fault cases](docs/m3-simulation.md).
+Its [process interruption cases](docs/m3-process-recovery.md) terminate only
+test-owned CLI processes or trigger exits inside the synthetic child. They
+reuse the temporary directory across restarts to check both persisted files.
 
 The same entry point builds the [native plugin](plugins/lmstudio-backend/Cargo.toml)
 separately into `local/lmstudio-plugin`. The [inspection tests](tests/native_inspection.py)

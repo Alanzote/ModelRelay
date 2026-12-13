@@ -1,8 +1,8 @@
 # ModelRelay status
 
-Reviewed 2026-12-12 at M3 lifecycle test checkpoint `75f57a1`. The Windows CLI supports offline discovery, validation and request-driven routing against a stateful fixture. The native plugin remains read-only. Its lifecycle controller runs only in isolated Rust tests. Native routing and the tray remain unimplemented.
+Reviewed 2026-12-12 at M3 process recovery checkpoint `0182d86`. The Windows CLI supports offline discovery, validation and request-driven routing against a persistent synthetic fixture. The native plugin remains read-only. Its lifecycle controller runs only in isolated Rust tests. Native routing and the tray remain unimplemented.
 
-The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one scheduler unit test, nine simulation tests, eight native lifecycle tests and six native executable tests. The lifecycle spike ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check and Clippy passed. The separate source-only Node checks and independent journal verifier were last run at M1.
+The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one scheduler unit test, 15 simulation tests, eight native lifecycle tests and six native executable tests. The lifecycle spike ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check and Clippy passed. The separate source-only Node checks and independent journal verifier were last run at M1.
 
 ## Current goal
 
@@ -10,7 +10,7 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 **Last known backend state.** The final Architect instance was left resident by design. The last snapshot did not establish idle. No automatic release or cleanup occurred. The single-run approval is spent. Recovery requires fresh authorization and exact-instance checks.
 
-**M3 is in progress.** The [loopback simulation](docs/m3-simulation.md), [read-only native observation](docs/m3-native-inspection.md) and [isolated lifecycle checks](docs/m3-native-lifecycle.md) passed offline. Next, verify a persistent host-side block across actual process interruption using synthetic state. No live authorization is implied.
+**M3 is in progress.** The [loopback simulation](docs/m3-simulation.md), [read-only native observation](docs/m3-native-inspection.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md) and [process interruption tests](docs/m3-process-recovery.md) passed offline. Next, exercise the scheduler and native protocol controller together against an isolated peer. No live authorization is implied.
 
 ## Evidence by gate
 
@@ -28,7 +28,7 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | P01 | PASS in [simulation](docs/m3-simulation.md). One verified large-profile warm-up, then four requests through one proxy. Two transitions, two reuses and no reload. Native routing NOT RUN. |
 | P02, P03 | PASS for [tested mock cases](tests/simulation.py). FIFO across routes, eight-waiter bound, slow-reader digest, synthetic SSE and nonstream responses, HTTP error bytes. Real routed streams remain open. |
 | P04 | Mock queued cancellation and terminal active block passed. [Live harness](docs/m1-live-evidence.md) also blocked on disconnect. No native completion proof. |
-| P05, P06 | PARTIAL. Synthetic drift, changed epoch, port conflict and counter checks passed. [Native protocol tests](docs/m3-native-lifecycle.md) blocked lost acknowledgements, stale receipts and torn journals across controller recreation. Host process recovery and real metrics remain open. |
+| P05, P06 | PARTIAL. Synthetic drift, changed epoch, port conflict and counter checks passed. [Process interruption](docs/m3-process-recovery.md) preserved the host block across actual CLI and mock child loss. [Native protocol tests](docs/m3-native-lifecycle.md) separately covered controller recreation. Native process recovery and real metrics remain open. |
 | P07 | NOT RUN. [Historical 128 budget](docs/lmstudio-rust.md) was user-reported. Saved configuration parity cannot verify per-route reasoning or effective sampler/thread settings. |
 | D01, D02, D03 | NOT RUN. [Service ownership, tray and startup](docs/desktop-installation.md) remain design work. |
 | I01, I02, I03 | NOT RUN. Install, update and rollback need ownership and drift tests. |
