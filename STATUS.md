@@ -6,7 +6,7 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 ## Current goal
 
-**M4 is in progress.** The [nested live regression](docs/m4-nested.md) completed all three workers in order. All four receipts verified, but the Coordinator omitted the Developer section from every downstream handoff. The batch was rejected. Verify actual instruction delivery and worker identity before a writable pilot.
+**M4 is in progress.** The [nested live regression](docs/m4-nested.md) completed all three workers in order. All four receipts verified, but the Coordinator omitted the Developer section from every downstream handoff. The batch was rejected. The [offline handoff check](TESTING.md#m4-handoff-and-result-checks) now rejects missing sections and conflicting worker references. Eight receipt and handoff test groups passed. A fresh read-only nested run with these checks is **NOT RUN**. The writable pilot remains blocked.
 
 **M3 supervised routing passed the live P01 sequence.** The [live report](docs/m3-live-routing.md) separates live results, isolated fault coverage and remaining limits. The supervised CLI is experimental. Live byte-for-byte transport parity and destructive fault behavior on this listener are unmeasured. Engine cancellation remains unverified.
 

@@ -69,3 +69,9 @@ The Windows mutex coordinates participating supervisors on one port. Other clien
 The [v1 bundle](docs/m4-role-delivery.md) separates generic role and batch requirements from the platform binding and model routes. The renderer stages self-contained documents with downstream sections for explicit handoff. The active role determines authority. Coordinator and Developer share one route without sharing duties. The renderer installs nothing and schedules no tasks.
 
 OpenCode tool delivery establishes that the requested text reached a model request. Native children must still acknowledge the assigned version, hashes, route and scope. A successful worker report is insufficient for batch acceptance. The Architect checks the terminal tree, protected evidence and integrated changes independently.
+
+## 13. Verify delivery and identity separately from receipt contents
+
+The [nested regression](docs/m4-nested.md) produced valid receipts despite missing role instructions. For the next T3 qualification, assign the unique client request ID as the worker reference before dispatch. The worker can echo that value without guessing its native ID. The operator associates it with the native ID returned at dispatch and checks the same ID at completion.
+
+Freeze the assignment digest separately from the role bundle. Compare the actual child message with both in memory. Keep native message text out of logs and files. This is an operator acceptance check after completion. It grants no permissions and cannot prevent a worker from acting before verification.

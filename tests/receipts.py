@@ -90,6 +90,75 @@ class Receipts(unittest.TestCase):
         (self.bundle / "modelrelay-architect/SKILL.md").write_text("changed")
         self.check()
 
+    def evidence(self, role="Developer"):
+        record = self.fields(role)
+        self.expected.write_text(json.dumps(record))
+        self.actual.write_text(json.dumps(record))
+        skill = self.bundle / ("modelrelay-" + role.lower()) / "SKILL.md"
+        body = skill.read_text(encoding="utf-8").split("\n---\n", 1)[1].strip()
+        suffix = "Frozen assignment\nRead only. Fixture Ω."
+        binding = {k: record[k] for k in ("batchId", "taskId", "attemptId", "route")}
+        binding["workerRef"] = "batch-01-t1-try-1"
+        dispatch = dict(binding, nativeId="node:delegated-task:fixture%3A1")
+        return dict(delivered=body + "\n\n" + suffix,
+                    assignmentSha256=hashlib.sha256(suffix.encode()).hexdigest(),
+                    dispatch=dispatch, completion=dict(dispatch, status="completed"),
+                    result=dict(binding, status="succeeded"))
+
+    def handoff(self, evidence, ok=False):
+        data = evidence if isinstance(evidence, bytes) else json.dumps(evidence).encode()
+        r = subprocess.run([sys.executable, "-B", "tools/verify_handoff.py", self.bundle,
+                            PIN, self.expected, self.actual], input=data,
+                           capture_output=True, timeout=8)
+        if ok:
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(r.stderr)
+            self.assertEqual(json.loads(r.stdout), {"verified": True})
+        else:
+            self.assertNotEqual(r.returncode, 0)
+            self.assertFalse(r.stdout)
+            self.assertEqual(r.stderr.strip(), b"Handoff verification blocked.")
+
+    def test_delivered_roles_and_frozen_assignment(self):
+        for role in ("Architect", "Coordinator", "Developer"):
+            e = self.evidence(role)
+            self.handoff(e, ok=True)
+            msg = e["delivered"]
+            self.handoff(dict(e, delivered=msg.replace("\n", "\r\n")), ok=True)
+            # Reproduce the nested failure while preserving a valid receipt and suffix.
+            missing = msg[:msg.index("# Developer\n")].rstrip() + msg[msg.index("\n\nFrozen assignment"):]
+            self.check(ok=True)
+            self.handoff(dict(e, delivered=missing))
+        for changed in (" " + msg, msg + " ", msg.replace("## Route table", "# Route table"),
+                        msg.replace("Read only", "Write"), msg.replace("\n", "\r")):
+            self.handoff(dict(e, delivered=changed))
+        self.handoff(dict(e, assignmentSha256="0" * 64))
+        self.actual.write_text(json.dumps(dict(self.record, attemptId="other")))
+        self.handoff(e)
+
+    def test_native_and_reported_identity(self):
+        e = self.evidence()
+        for section, key, bad in [
+                ("result", "workerRef", "batch-01-coord-1"),
+                ("completion", "nativeId", "node:foreign"),
+                ("dispatch", "nativeId", ""), ("completion", "status", "failed"),
+                ("result", "status", "blocked"), ("dispatch", "workerRef", None),
+                ("result", "route", "other"), ("result", "extra", "private_value")]:
+            self.handoff({**e, section: {**e[section], key: bad}})
+        for key in ("batchId", "taskId", "attemptId", "route", "workerRef"):
+            other = {**e}
+            for section in ("dispatch", "completion", "result"):
+                other[section] = {**e[section], key: "bad ref" if key == "workerRef" else "stale"}
+            self.handoff(other)
+
+    def test_private_malformed_handoff(self):
+        e = self.evidence()
+        raw = json.dumps(e).encode()
+        for data in (raw.replace(b'"dispatch": {', b'"dispatch": {"taskId":"t1",'),
+                     b'{"delivered":"private_value",' + raw[1:], raw + b'\xff',
+                     raw + b' ' * (2 * 1024 * 1024), b'[]', b'{}'):
+            self.handoff(data)
+
 
 if __name__ == "__main__":
     unittest.main()

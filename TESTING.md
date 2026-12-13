@@ -144,6 +144,30 @@ python -B tools/verify_receipt.py BUNDLE MANIFEST_SHA256 EXPECTED_JSON RECEIPT_J
 
 Each record is a flat JSON object with exactly seven string fields. Use `contractVersion` equal to `v1`, `contractSha256` for the assigned rendered skill, `role` in title case, the full model `route`, and the frozen `batchId`, `taskId` and `attemptId`. IDs start with an ASCII letter or digit and contain at most 96 letters, digits, dots, underscores or hyphens. Supply the trusted manifest digest separately. A changed or conflicting receipt blocks verification. Equivalent repetitions count as duplicates. The verifier checks content only. Verify native identity, timing, full handoff and scope independently before accepting work. Never give a worker permission to edit expectations.
 
+### M4 handoff and result checks
+
+Run `python -B tests/receipts.py` for disposable positive and negative cases. For one completed assignment, [verify_handoff.py](tools/verify_handoff.py) also checks the receipt. Supply one UTF-8 JSON object on standard input, at most 2 MiB. Keep message text in memory, out of command arguments, logs and temporary files.
+
+```text
+python -B tools/verify_handoff.py BUNDLE MANIFEST_SHA256 EXPECTED_JSON RECEIPT_JSON
+```
+
+Before dispatch, assign a unique `clientRequestId` as `workerRef`, include it in the assignment and freeze the assignment's SHA-256 independently. Send the rendered role body without YAML front matter, trimmed at both ends, followed by two LF characters and the exact nonempty assignment. Normalize CRLF to LF before hashing the UTF-8 assignment alone. Preserve all other whitespace.
+
+Supply exactly these five fields from independent sources. Reject missing, ambiguous or truncated records before constructing the input.
+
+| Field | Source and required content |
+| --- | --- |
+| `delivered` | Complete initial child message from native activity, including the role body and assignment. |
+| `assignmentSha256` | Lowercase hex digest frozen before dispatch. Never derive it from the delivered text. |
+| `dispatch` | Trusted dispatch record with string fields `batchId`, `taskId`, `attemptId`, `route`, `workerRef` and `nativeId`. Use the native task ID returned for that request. |
+| `completion` | Same fields from the corresponding native terminal event and dispatch mapping, plus `status` equal to `completed`. |
+| `result` | Worker-reported batch, task, attempt, route and worker reference using the same keys, plus `status` equal to `succeeded`. Omit `nativeId`. Never repair a worker claim using trusted values. |
+
+Only exit zero with `{"verified":true}` passes this comparison. The operator still verifies evidence provenance, receipt timing, actual permissions, terminal ordering, protected hashes and results. Run read-only first. This tool cannot authorize writes or authenticate a fabricated evidence set.
+
+### OpenCode peer and live window
+
 Run `python -B tests/opencode_compat.py -v` from the Windows repository root after creating the ignored local directory through the offline regression. This separate [M4 check](docs/m4-opencode.md) requires the reviewed OpenCode 2.5.1 executable and Git. It creates disposable configuration and session directories. A synthetic loopback peer requests a native read and a native skill invocation in separate tests. Do not point the peer tests at real services. A changed binary requires review before changing the digest.
 
 The offline entry point also checks the [role bundle](tests/role_contracts.py) without OpenCode. After the offline build, run `python -B tests/opencode_roles.py -v` for [complete skill delivery](docs/m4-role-delivery.md) through the Rust proxy. This second opt-in suite uses the same pinned OpenCode binary, temporary Git project and private configuration. It requires no running LM Studio or T3 service.
