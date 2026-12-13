@@ -70,3 +70,26 @@ The relay completed 32 admissions with zero inference failures, one startup, one
 The parent stopped the idle launcher without resetting the gate. The closing Architect inference was **NOT RUN**. Both relay ports were released. One Developer remained with 40 matching load fields, nine matching prediction fields and idle status with zero queued.
 
 Before another live attempt, examine supported native tool restrictions offline. Clarify how the Coordinator can validate completion using native results alone while the parent retains independent file and hash checks. Keep the request limit and the one-attempt rule. A larger request budget would leave the scope violation unresolved.
+
+## Fourth read-only run
+
+**Rejected on 2026-12-13.** Batch `m4-nest-04` at `23c913b` used the revised [evidence-only Coordinator](../roles/v1/coordinator.md). The prior Developer matched its recorded fingerprint and both maps. Two idle checks preceded targeted unload and two empty observations.
+
+| Assignment | Native interval UTC | Receipt verified UTC | Exact handoff |
+| --- | --- | --- | --- |
+| Coordinator including wake-ups | 19:34:05–19:40:27 | 19:36:22 | Passed |
+| Red | 19:37:07–19:37:58 | 19:37:45 | Blocked |
+| Blue | 19:38:25–19:39:15 | 19:38:58 | Blocked |
+| Green | 19:39:42–19:40:06 | 19:40:00 | Blocked |
+
+The native tree showed three serial workers, each dispatched once. All four acknowledgement commands succeeded. The parent verified all four receipts, challenges and identity records, all 19 pinned inputs, the OpenCode configuration hash and the clean Git base. Capability discovery included tool catalog searches. The separate workspace and history inspections from the third run did not recur. The Coordinator left independent checks pending.
+
+The actual messages failed the exact verifier for every Developer. The Coordinator prepended a Markdown heading marker (`#` followed by one space) to the first line. A separate diagnostic confirmed that the entire remaining role body and assignment matched. The original messages remain rejected. No worker was retried.
+
+The relay completed 19 requests with zero transport failures, one startup, two transitions, 16 reuses and zero reloads. The supervisor and native journals matched all serving intervals, three verified loads and two unloads. The closing direct request returned to Architect but its trimmed answer failed the exact `4` check. Only the comparison result was retained, so the cause is unknown. The launcher exited idle and released both ports, leaving Architect resident. O02 remains open.
+
+## Disposable coding pilot preparation
+
+The parent staged a local Git repository without a remote under ignored `local/w01-status-01/repo`. The two dependent Rust tasks classify a single-slot relay snapshot and format the resulting operator status. Each has one writable source file. The supplied smoke test and the parent's separate 24-case matrix both compiled and failed on the unimplemented baseline as expected. Independent checks include blocked and invalid states, queue counts and integer limits. No product code was changed.
+
+Freeze the actual role and assignment text before dispatch. Validate each worker's delivery and identity before granting edits. Review the diff, protected inputs and tests independently. Record W01 separately from the unresolved O02 exact-text result.
