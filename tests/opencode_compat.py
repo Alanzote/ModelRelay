@@ -1,0 +1,121 @@
+"""Opt-in Windows OpenCode 2.5.1 acceptance using only disposable local fixtures."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from fixtures.opencode_peer import peer
+
+EXE = Path(os.environ["APPDATA"]) / "npm/node_modules/@opencode/cli/bin/opencode.exe"
+REFERENCE = Path("reference/opencode/provider-fragment.json")
+ROUTES = {"qwen-architect": 524288, "qwen-developer": 65536}
+NATIVE = "@opencode/ai/providers/openai-compatible"
+
+
+def environment(root):
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "PATH")
+           if k in os.environ}
+    for key, name in {
+        "HOME": "home", "USERPROFILE": "home", "OPENCODE_TEST_HOME": "home",
+        "TEMP": "tmp", "TMP": "tmp", "APPDATA": "roam", "LOCALAPPDATA": "app",
+        "XDG_CONFIG_HOME": "config", "XDG_CACHE_HOME": "cache",
+        "XDG_STATE_HOME": "state", "XDG_DATA_HOME": "data",
+    }.items():
+        directory = root / name
+        directory.mkdir(exist_ok=True)
+        env[key] = str(directory)
+    closed = "http://127.0.0.1:1"
+    env.update(OPENCODE_DISABLE_AUTOUPDATE="1", OPENCODE_DISABLE_MODELS_FETCH="1",
+               OPENCODE_DISABLE_FREE_MODELS="1", OPENCODE_DISABLE_CLAUDE_CODE="1",
+               OPENCODE_DISABLE_FILEWATCHER="1", DO_NOT_TRACK="1", NO_COLOR="1",
+               NPM_CONFIG_OFFLINE="true", HTTP_PROXY=closed, HTTPS_PROXY=closed,
+               NO_PROXY="localhost,127.0.0.1", OPENCODE_MODELS_URL=closed)
+    return env
+
+
+class OpenCode(unittest.TestCase):
+    def setUp(self):
+        self.assertEqual(hashlib.sha256(EXE.read_bytes()).hexdigest(),
+                         "d0861603553b7c5d247c7ade3b012cfada9214fd3d12b48dc43c64299e33b049")
+        tmp = tempfile.TemporaryDirectory(dir="local")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.env = environment(root)
+        self.repo = root / "repo"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "--quiet"], cwd=self.repo, env=self.env,
+                       capture_output=True, timeout=10, check=True)
+        self.config = root / "config/opencode/opencode.json"
+        self.config.parent.mkdir()
+        self.provider = json.loads(REFERENCE.read_bytes())["providers"]["modelrelay"]
+        self.assertEqual(self.provider["package"], "aisdk:@ai-sdk/openai-compatible")
+        self.assertEqual(set(self.provider["models"]), set(ROUTES))
+        for name, context in ROUTES.items():
+            self.assertEqual(self.provider["models"][name]["limit"],
+                             dict(context=context, output=32768))
+
+    def cli(self, *args):
+        result = subprocess.run([EXE, *args, "--standalone"], env=self.env, cwd=self.repo,
+                                timeout=25, capture_output=True)
+        # Never echo diagnostic output, tool data, prompts or session identifiers.
+        self.assertEqual(result.returncode, 0, "standalone CLI failed")
+        return result.stdout.decode("utf-8")
+
+    def configure(self, url, package=NATIVE):
+        self.assertTrue(url.startswith("http://127.0.0.1:"))
+        self.provider.update(package=package, settings={"baseURL": url})
+        self.config.write_text(json.dumps({"providers": {"modelrelay": self.provider}}),
+                               encoding="utf-8")
+
+    def run_tool(self, responder, route, tool):
+        output = self.cli("run", "--model", "modelrelay/" + route, "--title", "Fixture",
+                          "--format", "json", "Use the disposable " + tool + " fixture.")
+        records = [json.loads(line) for line in output.splitlines() if line.strip()]
+        calls = [r["part"] for r in records if r["type"] == "tool_use"]
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0]["tool"] == tool and calls[0]["state"]["status"] == "completed")
+        self.assertTrue(calls[0]["id"] == "call_modelrelay_read")
+        self.assertTrue(any(r["type"] == "text" and
+                            r["part"]["text"].strip() == "MODELRELAY_OK" for r in records))
+        self.assertEqual(len(responder.events), 2)
+        first, second = responder.events
+        self.assertEqual([first["response_kind"], second["response_kind"]], ["tool_call", "answer"])
+        self.assertTrue(second["matching_tool_result"])
+        for event in responder.events:
+            self.assertEqual(event["route"], route)
+            self.assertTrue(event["stream"] and event["high_effort"] and event["offered_" + tool])
+            self.assertEqual(event["output_cap"], 32768)
+
+    def test_catalog_and_native_read(self):
+        path = self.repo / "fixture.txt"
+        path.write_text("RELAY_FIXTURE_73", encoding="ascii")
+        with peer(tool=True, file_path=path) as responder:
+            self.configure(responder.base_url)
+            sources = json.loads(self.cli("debug", "config"))
+            matches = [s for s in sources if "modelrelay" in
+                       s.get("info", {}).get("providers", {})]
+            self.assertTrue(len(matches) == 1 and Path(matches[0]["path"]) == self.config)
+            models = {v for v in self.cli("models").splitlines() if v.startswith("modelrelay/")}
+            self.assertEqual(models, {"modelrelay/" + k for k in ROUTES})
+            self.run_tool(responder, "qwen-developer", "read")
+
+    def test_project_override_and_skill(self):
+        directory = self.repo / ".opencode/skills/modelrelay-test"
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(
+            "---\nname: modelrelay-test\ndescription: Local fixture.\n---\nRELAY_FIXTURE_73\n",
+            encoding="utf-8")
+        with peer() as lower, peer(skill="modelrelay-test") as upper:
+            self.configure(lower.base_url)
+            project = json.loads(REFERENCE.read_bytes())
+            project["providers"]["modelrelay"]["settings"]["baseURL"] = upper.base_url
+            (self.repo / "opencode.json").write_text(json.dumps(project), encoding="utf-8")
+            self.run_tool(upper, "qwen-architect", "skill")
+            self.assertEqual(lower.events, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

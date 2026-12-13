@@ -134,6 +134,10 @@ The [independent acceptance suite](tests/supervised.py) builds a fresh configura
 
 The [supervised runbook](docs/m3-supervised-qualification.md) covers separate live approval, limits and P07 restoration. Never substitute live endpoints into the offline entry point.
 
+## Optional OpenCode compatibility
+
+Run `python -B tests/opencode_compat.py -v` from the Windows repository root after creating the ignored local directory through the offline regression. This separate [M4 check](docs/m4-opencode.md) requires the reviewed OpenCode 2.5.1 executable and Git. It creates disposable configuration and session directories. A synthetic loopback peer requests a native read and a native skill invocation in separate tests. Do not point the peer tests at real services. A changed binary requires review before changing the digest.
+
 ## Which tests to batch
 
 | Window | Scope and boundary |
