@@ -1,4 +1,4 @@
-//! The simulation protocol cannot authorize native lifecycle operations.
+//! Simulation and operator qualification share FIFO, never mutation methods.
 use crate::recovery::{Journal, Stage};
 use crate::{Applied, Error, Result, Supervisor, ipc::Session};
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,14 @@ use std::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+pub(crate) struct Approval {
+    pub digest: String,
+    pub max_requests: u64,
+    pub seconds: u64,
+    pub expires: Instant,
+    pub _endpoint_guard: std::os::windows::io::OwnedHandle,
+}
+
 #[derive(Default, Serialize)]
 pub(crate) struct Metrics {
     pub startup_stage: Option<Stage>,
@@ -18,6 +26,7 @@ pub(crate) struct Metrics {
     pub active: usize,
     pub queued: usize,
     pub blocked: bool,
+    pub admitted: u64,
     pub startup: u64,
     pub transitions: u64,
     pub reloads: u64,
@@ -31,6 +40,8 @@ pub(crate) struct Metrics {
     pub failed: u64,
     pub queue_us: u128,
     pub prepare_us: u128,
+    pub verified_load_us: u128,
+    pub verified_unload_us: u128,
     pub response_us: u128,
 }
 
@@ -64,6 +75,7 @@ struct Backend {
     epoch: u64,
     owned: Value,
     next: u64,
+    run: Option<String>,
 }
 
 impl Backend {
@@ -94,29 +106,54 @@ impl Backend {
                     return Err(Error::Blocked);
                 }
                 self.journal.record(Stage::Unloading)?;
+                if stats.lock().unwrap().blocked {
+                    return Err(Error::Blocked);
+                }
+                let started = Instant::now();
                 self.change(
-                    "sim_unload",
+                    if self.run.is_some() {
+                        "qualify_unload"
+                    } else {
+                        "sim_unload"
+                    },
                     json!({"epoch":self.epoch,"instance":self.owned["instance"]}),
                 )?;
                 self.verify(&Value::Null)?;
                 self.journal.record(Stage::Empty)?;
                 self.owned = Value::Null;
+                stats.lock().unwrap().verified_unload_us += started.elapsed().as_micros();
             }
             self.next = self.next.checked_add(1).ok_or(Error::Blocked)?;
             let intended = json!({
                 "profile": target.profile, "model": target.model,
                 "context": target.context, "settings": target.settings,
-                "instance": format!("simulation-{}", self.next)
+                "instance": format!("{}-{}", self.run.as_deref().unwrap_or("simulation"), self.next)
             });
             if stats.lock().unwrap().blocked {
                 return Err(Error::Blocked);
             }
             self.journal.record(Stage::Loading)?;
-            self.change("sim_load", json!({"epoch":self.epoch,"resident":intended}))?;
+            if stats.lock().unwrap().blocked {
+                return Err(Error::Blocked);
+            }
+            let started = Instant::now();
+            self.change(
+                if self.run.is_some() {
+                    "qualify_load"
+                } else {
+                    "sim_load"
+                },
+                json!({"epoch":self.epoch,"resident":intended}),
+            )?;
             self.verify(&intended)?;
             self.journal.record(Stage::Resident)?;
             self.owned = intended;
-            stats.lock().unwrap().verified_load(&target.profile);
+            let mut metrics = stats.lock().unwrap();
+            metrics.verified_load_us += started.elapsed().as_micros();
+            metrics.verified_load(&target.profile);
+        }
+        if stats.lock().unwrap().blocked {
+            return Err(Error::Blocked);
         }
         self.journal.record(Stage::Serving)?;
         self.owned["instance"]
@@ -137,19 +174,20 @@ pub(crate) struct Target {
 pub(crate) struct Scheduler {
     pub routes: BTreeMap<String, Target>,
     pub endpoint: SocketAddr,
+    pub approval: Option<Approval>,
     pub stats: Mutex<Metrics>,
     backend: Arc<Mutex<Backend>>,
     gate: Arc<Semaphore>,
 }
 impl Scheduler {
-    pub fn start(mut host: Supervisor) -> Result<Arc<Self>> {
-        if !host
-            .plugin
-            .manifest
-            .capabilities
-            .iter()
-            .any(|s| s == "simulation")
-        {
+    pub fn start(mut host: Supervisor, approval: Option<Approval>) -> Result<Arc<Self>> {
+        if !host.plugin.manifest.capabilities.iter().any(|s| {
+            s == if approval.is_some() {
+                "qualification"
+            } else {
+                "simulation"
+            }
+        }) {
             return Err(Error::Unsupported);
         }
         let endpoint = host.config.backends[0].endpoint;
@@ -183,15 +221,51 @@ impl Scheduler {
                 },
             );
         }
-        let journal = Journal::open(&host.root, &host.config.backends[0])?;
-        host.connect()?;
+        let receipt = approval.as_ref().map(|a| {
+            format!(
+                "{} {} {} exclusive identifier-race experimental-idle",
+                a.digest, a.max_requests, a.seconds
+            )
+        });
+        let journal = Journal::open(&host.root, &host.config.backends[0], receipt.as_deref())?;
+        host.connect_until(approval.as_ref().map(|a| a.expires))?;
         let mut session = host.session.take().ok_or(Error::Disconnected)?;
-        let bound: Endpoint = session.call("sim_listen", json!({"endpoint":endpoint}))?;
+        let (bound, run) = if let Some(a) = &approval {
+            let remaining = a
+                .expires
+                .saturating_duration_since(Instant::now())
+                .as_millis();
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Started {
+                endpoint: SocketAddr,
+                run: String,
+            }
+            let started: Started = session.call(
+                "qualify_begin",
+                json!({"endpoint":endpoint,"max_requests":a.max_requests,"remaining_ms":remaining,
+                "exclusive_use":true,"identifier_unload_race":true,"experimental_idle":true}),
+            )?;
+            if started.run.len() != 48 || !started.run.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(Error::Protocol);
+            }
+            (
+                Endpoint {
+                    endpoint: started.endpoint,
+                },
+                Some(format!("mr-{}", started.run)),
+            )
+        } else {
+            (
+                session.call("sim_listen", json!({"endpoint":endpoint}))?,
+                None,
+            )
+        };
         if bound.endpoint != endpoint {
             return Err(Error::Endpoint);
         }
         let first: Snapshot = session.call("snapshot", json!({}))?;
-        if !first.idle || first.epoch == 0 {
+        if !first.idle || first.epoch == 0 || (approval.is_some() && !first.resident.is_null()) {
             return Err(Error::Unverified);
         }
         let stats = Metrics {
@@ -206,9 +280,11 @@ impl Scheduler {
             epoch: first.epoch,
             owned: Value::Null,
             next: 0,
+            run,
         };
         Ok(Arc::new(Self {
             routes,
+            approval,
             endpoint,
             stats: Mutex::new(stats),
             backend: Arc::new(Mutex::new(backend)),
@@ -233,11 +309,20 @@ impl Scheduler {
         let mut m = self.stats.lock().unwrap();
         m.queued -= 1;
         waiter.0 = None;
+        if self
+            .approval
+            .as_ref()
+            .is_some_and(|a| Instant::now() >= a.expires || m.admitted >= a.max_requests)
+        {
+            m.blocked = true;
+            self.gate.close();
+        }
         if m.blocked || permit.is_err() {
             m.blocked_waiters += 1;
             return Err(Error::Blocked);
         }
         m.active = 1;
+        m.admitted += 1;
         m.queue_us += start.elapsed().as_micros();
         Ok(Lease {
             scheduler: self.clone(),
@@ -304,7 +389,16 @@ impl Drop for Lease {
             m.response_us += t.elapsed().as_micros()
         }
         if self.finished {
-            m.completed += 1
+            m.completed += 1;
+            if self
+                .scheduler
+                .approval
+                .as_ref()
+                .is_some_and(|a| m.completed >= a.max_requests)
+            {
+                m.blocked = true;
+                self.scheduler.gate.close();
+            }
         } else {
             m.failed += 1;
             m.blocked = true;

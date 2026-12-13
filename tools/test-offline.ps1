@@ -47,6 +47,11 @@ try {
                         '--example', 'native-fixture')
     & python -B tests/native_routing.py
     if ($LASTEXITCODE -ne 0) { throw 'Native routing simulation failed' }
+    Invoke-RelayCargo @('build', '--offline', '--locked', '--manifest-path',
+                        'plugins/lmstudio-backend/Cargo.toml', '--target-dir', 'local/lmstudio-plugin',
+                        '--example', 'native-live')
+    & python -B tests/supervised.py
+    if ($LASTEXITCODE -ne 0) { throw 'Supervised routing against isolated peer failed' }
 } finally {
     Pop-Location
 }

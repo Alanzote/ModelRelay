@@ -1,38 +1,13 @@
 //! Map the same simulation calls used by the HTTP scheduler to the isolated controller.
-use super::{Change, Controller, Peer, Profile, State};
+use super::super::adapter::Adapter;
+use super::{Change, Controller, Profile, State};
 use crate::framing;
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{self, Read, Write},
-    net::SocketAddr,
+    io::{self, Write},
     path::Path,
-    time::Instant,
 };
-
-fn mode() -> io::Result<String> {
-    let mut s = String::new();
-    match File::open("fault.txt") {
-        Ok(file) => {
-            file.take(64).read_to_string(&mut s)?;
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-        Err(e) => return Err(e),
-    }
-    Ok(s.trim().to_owned())
-}
-
-fn setup(peer: &Peer, profiles: &[Profile], params: &Value) -> Result<(), ()> {
-    let endpoint: SocketAddr = params["endpoint"]
-        .as_str()
-        .ok_or(())?
-        .parse()
-        .map_err(|_| ())?;
-    if params != &json!({"endpoint":endpoint}) || profiles.is_empty() {
-        return Err(());
-    }
-    peer.listen(endpoint)
-}
 
 fn dispatch<'p>(
     controller: &mut Controller<'p>,
@@ -41,7 +16,6 @@ fn dispatch<'p>(
     method: &str,
     params: Value,
 ) -> Result<Value, ()> {
-    *controller.client.deadline() = Instant::now() + super::super::wire::TIMEOUT;
     match method {
         "snapshot" if params == json!({}) => {
             match &controller.state {
@@ -53,7 +27,7 @@ fn dispatch<'p>(
             }
             Ok(json!({"epoch":1,"resident":current,"idle":true}))
         }
-        "sim_load" if current.is_null() && matches!(controller.state, State::Empty) => {
+        "load" if current.is_null() && matches!(controller.state, State::Empty) => {
             let resident = &params["resident"];
             let id = resident["instance"]
                 .as_str()
@@ -77,7 +51,7 @@ fn dispatch<'p>(
             *current = resident.clone();
             Ok(json!({"applied":true}))
         }
-        "sim_unload"
+        "unload"
             if !current.is_null()
                 && params == json!({"epoch":1,"instance":current["instance"]}) =>
         {
@@ -94,24 +68,27 @@ pub(crate) fn serve() -> io::Result<()> {
     let mut output = io::stdout().lock();
     let mut previous = 0;
     let mut profiles = Vec::new();
-    let peer = Peer::new();
-    loop {
+    let mut adapter = Adapter::new();
+    let address = loop {
         let req = framing::read(&mut input, previous)?;
         let params: Value = serde_json::from_str(req.params.get())?;
         let result = match req.method.as_str() {
-            "hello" if previous == 0 && params == json!({"min":1,"max":1}) => Some(
-                json!({"plugin":"native-fixture","version":1,"capabilities":["validate","inspect","simulation"]}),
-            ),
+            "hello" if previous == 0 && params == json!({"min":1,"max":1}) => {
+                Some(Adapter::hello())
+            }
             "validate" if previous > 0 && profiles.len() < 128 => Profile::parse(req.params.get())
                 .map(|p| {
                     profiles.push(p);
                     json!({"valid":true})
                 }),
             "inspect" if !profiles.is_empty() => None,
-            "sim_listen" if setup(&peer, &profiles, &params).is_ok() => {
-                framing::reply(&mut output, req.id, Some(params))?;
+            method
+                if previous > 0
+                    && let Ok((address, response)) = adapter.setup(method, &profiles, &params) =>
+            {
+                framing::reply(&mut output, req.id, Some(response))?;
                 previous = req.id;
-                break;
+                break address;
             }
             _ => None,
         };
@@ -121,13 +98,14 @@ pub(crate) fn serve() -> io::Result<()> {
             return Ok(());
         }
         previous = req.id;
-    }
+    };
     let path = Path::new("native.history");
     let mut file = File::create_new(path)?;
     file.write_all(b"start\n")?;
     file.sync_all()?;
     drop(file);
-    let mut controller = Controller::open(&peer, path).map_err(|_| io::ErrorKind::InvalidData)?;
+    let mut controller =
+        Controller::connect_to(address, path).map_err(|_| io::ErrorKind::InvalidData)?;
     if controller.observed.is_some() {
         return Ok(());
     }
@@ -135,19 +113,13 @@ pub(crate) fn serve() -> io::Result<()> {
     loop {
         let req = framing::read(&mut input, previous)?;
         previous = req.id;
-        let fault = mode()?;
-        if fault == "reset" {
-            peer.reset_backend()
-        } else {
-            peer.fault(&fault)
-        }
-        let result = dispatch(
-            &mut controller,
-            &profiles,
-            &mut current,
-            &req.method,
-            serde_json::from_str(req.params.get())?,
-        );
+        let params = serde_json::from_str(req.params.get())?;
+        let result = adapter
+            .operation(&req.method, &params)
+            .and_then(|(method, deadline)| {
+                *controller.client.deadline() = deadline;
+                dispatch(&mut controller, &profiles, &mut current, method, params)
+            });
         let terminal = result.is_err();
         framing::reply(&mut output, req.id, result.ok())?;
         if terminal {

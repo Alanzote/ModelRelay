@@ -128,6 +128,12 @@ transitions and same-profile reloads against events. Keep diagnostics to counts,
 IDs and safe predicates. Exclude prompts, response content, tool arguments,
 credentials and consent tokens. Keep local journals and review artifacts private.
 
+## Supervised routing
+
+The [independent acceptance suite](tests/supervised.py) builds a fresh configuration against an [owned single-port HTTP and WebSocket peer](tests/supervised_peer.py). The offline entry point builds the dedicated native-live example. No test selects an installed backend. Coverage includes refusal before contact, cross-directory collision, one-time admission, expiry, startup residency, ordered routing, stream fidelity, cancellation, mismatched maps, lost replies, invalid completion, redaction and a blocked gate.
+
+The [supervised runbook](docs/m3-supervised-qualification.md) covers separate live approval, limits and P07 restoration. Never substitute live endpoints into the offline entry point.
+
 ## Which tests to batch
 
 | Window | Scope and boundary |

@@ -11,6 +11,11 @@ name = "native-fixture"
 path = "src/qualification.rs"
 test = false
 
+[[example]]
+name = "native-live"
+path = "src/live.rs"
+test = false
+
 [dependencies]
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["raw_value", "arbitrary_precision"] }

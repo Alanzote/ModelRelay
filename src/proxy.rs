@@ -1,7 +1,7 @@
-//! Loopback-only HTTP/1 simulation. Each connection serves exactly one request.
+//! Loopback-only HTTP/1 routing. Each connection serves exactly one request.
 use crate::{
     Error, Result, Supervisor,
-    scheduler::{Lease, Scheduler},
+    scheduler::{Approval, Lease, Scheduler},
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
@@ -30,7 +30,102 @@ use tokio::{
 type Body = UnsyncBoxBody<Bytes, hyper::Error>;
 // Keep both the upstream driver and the exclusive lease alive until the
 // downstream connection has flushed, including when the body has reached EOF.
-type Tracking = Arc<Mutex<Option<(Lease, Driver)>>>;
+type Tracking = Arc<Mutex<Option<(Lease, Driver, Option<Arc<Mutex<Completion>>>)>>>;
+
+// Pass frames through untouched. Only a complete normal exchange may use
+// the operator-approved idle snapshot. Never log or persist body contents.
+enum Completion {
+    Invalid,
+    Json(Vec<u8>),
+    Events {
+        line: Vec<u8>,
+        finished: bool,
+        done: bool,
+        terminated: bool,
+    },
+}
+fn terminal_choice(choice: &serde_json::Value) -> bool {
+    matches!(
+        choice["finish_reason"].as_str(),
+        Some("stop" | "length" | "tool_calls" | "function_call" | "content_filter")
+    )
+}
+// Qualification admits the single-choice OpenAI-compatible stream shape.
+// Usage can be attached to the final choice or sent in a separate event.
+fn event(line: &[u8], finished: &mut bool, done: &mut bool) -> bool {
+    let Some(data) = line.strip_prefix(b"data:") else {
+        return false;
+    };
+    if data.trim_ascii() == b"[DONE]" {
+        *done = *finished;
+        return *done;
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(data) else {
+        return false;
+    };
+    if value.get("error").is_some() {
+        return false;
+    }
+    match value["choices"].as_array().map(Vec::as_slice) {
+        Some([]) => value["usage"].is_object(),
+        Some([choice]) if !*finished && choice.is_object() => {
+            *finished = terminal_choice(choice);
+            *finished || (choice["finish_reason"].is_null() && choice["delta"].is_object())
+        }
+        _ => false,
+    }
+}
+impl Completion {
+    fn observe(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Invalid => (),
+            Self::Json(body) if body.len() + bytes.len() <= 8 * 1024 * 1024 => {
+                body.extend_from_slice(bytes)
+            }
+            Self::Json(_) => *self = Self::Invalid,
+            Self::Events {
+                line,
+                finished,
+                done,
+                terminated,
+            } => {
+                for &b in bytes {
+                    if b == b'\n' {
+                        let data = line.trim_ascii();
+                        if data.is_empty() {
+                            *terminated = *done;
+                        } else if !data.starts_with(b":") && (*done || !event(data, finished, done))
+                        {
+                            *self = Self::Invalid;
+                            return;
+                        }
+                        line.clear();
+                    } else if line.len() < 1024 * 1024 {
+                        line.push(b)
+                    } else {
+                        *self = Self::Invalid;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    fn complete(&self) -> bool {
+        match self {
+            Self::Invalid => false,
+            Self::Json(body) => serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| {
+                v.is_object()
+                    && v.get("error").is_none()
+                    && v["choices"].as_array().is_some_and(|c| {
+                        c.len() == 1 && terminal_choice(&c[0]) && c[0]["message"].is_object()
+                    })
+            }),
+            Self::Events {
+                line, terminated, ..
+            } => *terminated && line.trim_ascii().is_empty(),
+        }
+    }
+}
 
 fn reply(code: u16, body: serde_json::Value) -> Response<Body> {
     Response::builder()
@@ -44,6 +139,84 @@ fn reply(code: u16, body: serde_json::Value) -> Response<Body> {
         .unwrap()
 }
 
+// Existence of a named kernel object prevents another supervising process
+// in a different run directory from qualifying this same loopback port.
+// This cannot exclude direct clients or confer ownership of a resident.
+fn reserve_endpoint(port: u16) -> Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+        System::Threading::CreateMutexW,
+    };
+    let name: Vec<u16> = format!("Global\\ModelRelay-qualification-127.0.0.1-{port}\0")
+        .encode_utf16()
+        .collect();
+    // SAFETY: NUL-terminated name lives through the call. The returned
+    // non-null handle is owned exactly once, including on collision.
+    unsafe {
+        let raw = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        let error = GetLastError();
+        if raw.is_null() {
+            return Err(Error::Blocked);
+        }
+        let guard = OwnedHandle::from_raw_handle(raw);
+        if error == ERROR_ALREADY_EXISTS {
+            return Err(Error::Busy);
+        }
+        Ok(guard)
+    }
+}
+
+/// Consume a single reviewed relay file. Keep the same read share through
+/// parsing, so a later path replacement cannot change the approved profiles.
+pub async fn qualify(
+    root: &std::path::Path,
+    digest: &str,
+    requests: u64,
+    seconds: u64,
+    acknowledgments: [&std::ffi::OsStr; 3],
+) -> Result<()> {
+    let [exclusive, race, idle] = acknowledgments;
+    if exclusive != "--exclusive-use"
+        || race != "--accept-identifier-unload-race"
+        || idle != "--accept-experimental-idle"
+    {
+        return Err(Error::Config);
+    }
+    if !(1..=32).contains(&requests) || !(1..=1800).contains(&seconds) {
+        return Err(Error::Config);
+    }
+    let root = root.canonicalize().map_err(|_| Error::Path)?;
+    let path = crate::config::child(&root, "relay.json")?;
+    let _pin = crate::config::pin_image(&path, digest)?;
+    let host = Supervisor::open(&root, Duration::from_secs(15))?;
+    let expires = std::time::Instant::now() + Duration::from_secs(seconds);
+    let approval = Approval {
+        digest: digest.to_owned(),
+        max_requests: requests,
+        seconds,
+        _endpoint_guard: reserve_endpoint(host.config.backends[0].endpoint.port())?,
+        expires,
+    };
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .map_err(|_| Error::Endpoint)?;
+    let scheduler = tokio::task::spawn_blocking(move || Scheduler::start(host, Some(approval)))
+        .await
+        .map_err(|_| Error::Launch)??;
+    if std::time::Instant::now() >= expires {
+        return Err(Error::Timeout);
+    }
+    let proxy = Simulation {
+        listener,
+        scheduler,
+    };
+    println!("qualification http://{}", proxy.address()?);
+    tokio::time::timeout_at(expires.into(), proxy.serve())
+        .await
+        .map_err(|_| Error::Timeout)?
+}
+
 pub struct Simulation {
     listener: TcpListener,
     scheduler: Arc<Scheduler>,
@@ -54,7 +227,7 @@ impl Simulation {
             return Err(Error::Endpoint);
         }
         let listener = TcpListener::bind(addr).await.map_err(|_| Error::Endpoint)?;
-        let scheduler = tokio::task::spawn_blocking(move || Scheduler::start(host))
+        let scheduler = tokio::task::spawn_blocking(move || Scheduler::start(host, None))
             .await
             .map_err(|_| Error::Launch)??;
         Ok(Self {
@@ -81,7 +254,15 @@ impl Simulation {
             let scheduler = self.scheduler.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                let _ = timeout(Duration::from_secs(60), serve_one(socket, scheduler)).await;
+                let duration = scheduler
+                    .approval
+                    .as_ref()
+                    .map_or(Duration::from_secs(60), |a| {
+                        a.expires
+                            .saturating_duration_since(std::time::Instant::now())
+                            .min(Duration::from_secs(360))
+                    });
+                let _ = timeout(duration, serve_one(socket, scheduler)).await;
             });
         }
     }
@@ -117,7 +298,8 @@ async fn serve_one(socket: TcpStream, scheduler: Arc<Scheduler>) {
         .await;
     let exchange = tracking.lock().unwrap().take();
     if result.is_ok()
-        && let Some((lease, _driver)) = exchange
+        && let Some((lease, _driver, completion)) = exchange
+        && completion.is_none_or(|c| c.lock().unwrap().complete())
     {
         let _ = lease.finish().await;
     }
@@ -131,7 +313,10 @@ async fn handle(
     let path = request.uri().path();
     if request.method() == "GET" {
         return Ok(match path {
-            "/health" => reply(200, json!({"mode":"simulation"})),
+            "/health" => reply(
+                200,
+                json!({"mode":if s.approval.is_some() {"qualification"} else {"simulation"}}),
+            ),
             "/status" | "/metrics" => {
                 let m = s.stats.lock().unwrap();
                 reply(200, json!(&*m))
@@ -181,6 +366,14 @@ async fn handle(
     if !found {
         fields.insert("max_tokens".to_owned(), raw(target.cap)?);
     }
+    if s.approval.is_some() && fields.get("n").is_some_and(|n| n.get() != "1") {
+        return Err(Error::Config);
+    }
+    let streaming = fields
+        .get("stream")
+        .map(|v| serde_json::from_str::<bool>(v.get()).map_err(|_| Error::Config))
+        .transpose()?
+        .unwrap_or(false);
     let mut lease = s.acquire().await?;
     let instance = lease.prepare(target).await?;
     fields.insert("model".to_owned(), raw(instance)?);
@@ -201,6 +394,12 @@ async fn handle(
         .header("connection", "close")
         .body(Full::new(Bytes::from(body)))
         .map_err(|_| Error::Protocol)?;
+    if s.approval
+        .as_ref()
+        .is_some_and(|a| std::time::Instant::now() >= a.expires)
+    {
+        return Err(Error::Timeout);
+    }
     lease.attempt();
     let response = sender
         .send_request(upstream)
@@ -211,7 +410,38 @@ async fn handle(
         return Err(Error::Protocol);
     }
     strip(&mut parts.headers);
-    *tracking.lock().unwrap() = Some((lease, driver));
+    let completion = s.approval.as_ref().map(|_| {
+        let media = parts
+            .headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .unwrap_or("")
+            .trim();
+        Arc::new(Mutex::new(
+            if parts.status.as_u16() != 200 || parts.headers.contains_key("content-encoding") {
+                Completion::Invalid
+            } else if streaming && media.eq_ignore_ascii_case("text/event-stream") {
+                Completion::Events {
+                    line: Vec::new(),
+                    finished: false,
+                    done: false,
+                    terminated: false,
+                }
+            } else if !streaming && media.eq_ignore_ascii_case("application/json") {
+                Completion::Json(Vec::new())
+            } else {
+                Completion::Invalid
+            },
+        ))
+    });
+    *tracking.lock().unwrap() = Some((lease, driver, completion.clone()));
+    let body = body.map_frame(move |frame| {
+        if let (Some(c), Some(bytes)) = (&completion, frame.data_ref()) {
+            c.lock().unwrap().observe(bytes)
+        }
+        frame
+    });
     Ok(Response::from_parts(parts, body.boxed_unsync()))
 }
 

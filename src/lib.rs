@@ -146,10 +146,17 @@ impl Supervisor {
     }
     /// Explicit single start attempt. Revalidate every profile before inspection.
     pub fn connect(&mut self) -> Result<()> {
+        self.connect_until(None)
+    }
+    fn connect_until(&mut self, expires: Option<std::time::Instant>) -> Result<()> {
         self.session = None;
         self.verified = false;
-        let mut session =
-            Session::start(&self.plugin, &self.config.backends[0].sha256, self.timeout)?;
+        let mut session = Session::start(
+            &self.plugin,
+            &self.config.backends[0].sha256,
+            self.timeout,
+            expires,
+        )?;
         for profile in &self.config.profiles {
             let model = self
                 .config

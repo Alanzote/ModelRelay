@@ -57,3 +57,9 @@ The [simulation host](docs/m3-process-recovery.md) persists its intent separatel
 ## 10. Exercise native routing in a distinct qualification executable
 
 The [integrated fixture](docs/m3-integrated-routing.md) uses the existing simulation capability and the same controller as the isolated lifecycle tests. HTTP checks the actual identifier and configuration held by the WebSocket peer. The controller can only connect to its embedded peer. The regular executable exposes observation alone and has no switch to enable lifecycle control. This keeps the integration test independent of any installed service.
+
+## 11. Separate supervised qualification from unattended lifecycle authority
+
+The [operator window](docs/m3-supervised-qualification.md) uses a separate executable, explicit qualification capability and one-use directory. The regular plugin stays read-only and the synthetic plugin retains its embedded peer. Only the operator may assert exclusive use, acknowledge the identifier-only unload race and accept experimental idle observations after a complete exchange. These assumptions do not resolve an interrupted response, a lost session or a stale receipt.
+
+The Windows mutex coordinates participating supervisors on one port. Other clients can bypass it. An unverified exchange permanently blocks admissions. A fresh directory cannot be used to recover an earlier uncertain operation. Saved settings are outside the proxy contract. Their temporary change and restoration require a separate reviewed procedure.

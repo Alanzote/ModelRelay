@@ -1,0 +1,67 @@
+use super::peer::Peer;
+use crate::Profile;
+use serde_json::{Value, json};
+use std::{
+    fs::File,
+    io::{self, Read},
+    net::SocketAddr,
+    time::Instant,
+};
+fn mode() -> io::Result<String> {
+    let mut s = String::new();
+    match File::open("fault.txt") {
+        Ok(file) => {
+            file.take(64).read_to_string(&mut s)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    Ok(s.trim().to_owned())
+}
+
+pub(super) struct Adapter(Peer);
+impl Adapter {
+    pub(super) fn new() -> Self {
+        Self(Peer::new())
+    }
+    pub(super) fn hello() -> Value {
+        json!({"plugin":"native-fixture","version":1,"capabilities":["validate","inspect","simulation"]})
+    }
+    pub(super) fn setup(
+        &mut self,
+        method: &str,
+        profiles: &[Profile],
+        params: &Value,
+    ) -> Result<(SocketAddr, Value), ()> {
+        let endpoint: SocketAddr = params["endpoint"]
+            .as_str()
+            .ok_or(())?
+            .parse()
+            .map_err(|_| ())?;
+        if method != "sim_listen" || params != &json!({"endpoint":endpoint}) || profiles.is_empty()
+        {
+            return Err(());
+        }
+        self.0.listen(endpoint)?;
+        Ok((self.0.address(), params.clone()))
+    }
+    pub(super) fn operation(
+        &mut self,
+        method: &str,
+        _params: &Value,
+    ) -> Result<(&'static str, Instant), ()> {
+        let fault = mode().map_err(|_| ())?;
+        if fault == "reset" {
+            self.0.reset_backend()
+        } else {
+            self.0.fault(&fault)
+        }
+        let op = match method {
+            "sim_load" => "load",
+            "sim_unload" => "unload",
+            "snapshot" => "snapshot",
+            _ => return Err(()),
+        };
+        Ok((op, Instant::now() + super::wire::TIMEOUT))
+    }
+}

@@ -65,6 +65,7 @@ pub(crate) struct Session {
     replies: Receiver<Result<Vec<u8>>>,
     id: u64,
     timeout: Duration,
+    expires: Option<std::time::Instant>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -75,7 +76,12 @@ impl Drop for Session {
 }
 
 impl Session {
-    pub fn start(plugin: &Plugin, pin: &str, timeout: Duration) -> Result<Self> {
+    pub fn start(
+        plugin: &Plugin,
+        pin: &str,
+        timeout: Duration,
+        expires: Option<std::time::Instant>,
+    ) -> Result<Self> {
         let image = pin_image(&plugin.path, pin)?;
         let mut command = Command::new(&plugin.path);
         command
@@ -101,6 +107,7 @@ impl Session {
             replies,
             id: 0,
             timeout,
+            expires,
         };
         // Only one outstanding transaction. Put writes as well as reads behind
         // the deadline so a plugin that stops consuming stdin cannot stall the host.
@@ -146,14 +153,24 @@ impl Session {
         if body.len() > LIMIT {
             return Err(Error::Protocol);
         }
+        let limit = match method {
+            "qualify_load" => Duration::from_secs(130),
+            "qualify_unload" => Duration::from_secs(40),
+            _ => self.timeout,
+        };
+        let limit = if let Some(end) = self.expires {
+            limit.min(
+                end.checked_duration_since(std::time::Instant::now())
+                    .ok_or(Error::Timeout)?,
+            )
+        } else {
+            limit
+        };
         self.requests.send(body).map_err(|_| Error::Disconnected)?;
-        let bytes = self
-            .replies
-            .recv_timeout(self.timeout)
-            .map_err(|e| match e {
-                mpsc::RecvTimeoutError::Timeout => Error::Timeout,
-                _ => Error::Disconnected,
-            })??;
+        let bytes = self.replies.recv_timeout(limit).map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => Error::Timeout,
+            _ => Error::Disconnected,
+        })??;
         if let Ok(reply) = serde_json::from_slice::<Success>(&bytes) {
             if reply.id == self.id {
                 return serde_json::from_str(reply.result.get()).map_err(|_| Error::Protocol);

@@ -1,4 +1,4 @@
-//! Simulation-only history. A successful write is a precondition for dispatch.
+//! Session history. A successful write is a precondition for dispatch.
 //! No journal record can establish ownership in a new process.
 use crate::{
     Error, Result,
@@ -59,11 +59,21 @@ fn directory(parent: &Path, name: &str) -> Result<bool> {
 }
 
 impl Journal {
-    pub fn open(root: &Path, backend: &Backend) -> Result<Self> {
-        directory(root, ".modelrelay")?;
+    pub fn open(root: &Path, backend: &Backend, approval: Option<&str>) -> Result<Self> {
+        if !directory(root, ".modelrelay")? && approval.is_some() {
+            return Err(Error::Blocked);
+        }
+        let name = if approval.is_some() {
+            "qualification-v1"
+        } else {
+            "simulation-v1"
+        };
         let state = root.join(".modelrelay");
-        let fresh = directory(&state, "simulation-v1")?;
-        let dir = state.join("simulation-v1");
+        let fresh = directory(&state, name)?;
+        if approval.is_some() && !fresh {
+            return Err(Error::Blocked);
+        }
+        let dir = state.join(name);
         let path = dir.join("history");
         if !fresh && child(&dir, "history")? != path {
             return Err(Error::Path);
@@ -77,8 +87,12 @@ impl Journal {
             .open(path)
             .map_err(|_| Error::File)?;
         let header = format!(
-            "simulation-v1 {} {} {} {}\n",
-            backend.id, backend.plugin, backend.endpoint, backend.sha256
+            "{name} {} {} {} {}{}\n",
+            backend.id,
+            backend.plugin,
+            backend.endpoint,
+            backend.sha256,
+            approval.map(|a| format!(" {a}")).unwrap_or_default()
         );
         if fresh {
             file.write_all(header.as_bytes())

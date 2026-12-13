@@ -11,7 +11,7 @@ publish = false
 [dependencies]
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["raw_value"] }
-windows-sys = { version = "=0.61.2", features = ["Win32_Security_Cryptography"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Security_Cryptography", "Win32_System_Threading"] }
 bytes = "=1.12.2"
 hyper = { version = "=1.13.1", default-features = false, features = ["client", "server", "http1"] }
 hyper-util = { version = "=0.1.22", default-features = false, features = ["tokio"] }

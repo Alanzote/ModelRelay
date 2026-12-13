@@ -1,8 +1,7 @@
-//! Isolated protocol qualification. The controller accepts only the embedded peer.
-use super::{
-    peer::Peer,
-    wire::{Client, Identity, connect},
-};
+//! One continuous connection, scoped to the adapter selected at build time.
+#[cfg(test)]
+use super::peer::Peer;
+use super::wire::{Client, Identity, connect};
 use crate::Profile;
 use serde_json::{Value, json};
 use std::{
@@ -73,9 +72,13 @@ struct Controller<'p> {
 }
 
 impl<'p> Controller<'p> {
+    #[cfg(test)]
     fn open(peer: &'p Peer, path: &Path) -> Result<Self, ()> {
+        Self::connect_to(peer.address(), path)
+    }
+    fn connect_to(address: std::net::SocketAddr, path: &Path) -> Result<Self, ()> {
         let (journal, clean) = Journal::open(path)?;
-        let mut client = connect(peer.address())?;
+        let mut client = connect(address)?;
         let observed = client.resident()?;
         if let Some(id) = &observed {
             // Read-only reconciliation cannot restore the previous connection's receipt.
@@ -150,7 +153,7 @@ impl<'p> Controller<'p> {
         let start = Instant::now();
         self.client.verify_idle(&receipt)?;
         self.journal.record("unload")?;
-        // Test peer alone provides exclusive use. A snapshot cannot close the
+        // Exclusive use is an external assumption. A snapshot cannot close the
         // identifier-only race against a real backend.
         if start.elapsed() > Duration::from_secs(1) {
             return Err(());
@@ -230,10 +233,9 @@ impl Client {
                     resolved = true
                 }
                 Some("progress")
-                    if resolved
-                        && message["progress"]
-                            .as_f64()
-                            .is_some_and(|n| (0.0..=1.0).contains(&n)) => {}
+                    if message["progress"]
+                        .as_f64()
+                        .is_some_and(|n| (0.0..=1.0).contains(&n)) => {}
                 Some("success") if resolved => {
                     let info = Identity::parse(&message["info"])?;
                     if info.model_key != profile.model

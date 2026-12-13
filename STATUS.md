@@ -1,8 +1,8 @@
 # ModelRelay status
 
-Reviewed 2026-12-13 after live Architect inspection. The Windows CLI supports offline discovery, validation and request-driven routing against a persistent synthetic fixture. The native plugin remains read-only. Its lifecycle controller runs in isolated tests and a separate qualification executable. Live routing and the tray remain unimplemented.
+Reviewed 2026-12-13 after live Architect inspection. The Windows CLI supports offline discovery, validation and request-driven routing against a persistent synthetic fixture. The regular plugin remains read-only. A separate [supervised executable](docs/m3-supervised-qualification.md) supports bounded request-driven routing with experimental operator assumptions. Unattended switching and the tray remain open.
 
-The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one scheduler unit test, 15 simulation tests, eight native lifecycle tests, six native executable tests and six integrated routing tests. The lifecycle spike ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check and Clippy passed. The separate source-only Node checks and independent journal verifier were last run at M1.
+The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one scheduler unit test, 15 simulation tests, eight native lifecycle tests, six native executable tests six integrated routing tests and nine supervised CLI tests against an independent loopback peer. The lifecycle spike ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check and Clippy passed. The separate source-only Node checks and independent journal verifier were last run at M1.
 
 ## Current goal
 
@@ -12,7 +12,9 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 **Last observed backend state.** On 2026-12-13 at 08:38:01 São Paulo time the plugin observed Architect after the terminal disconnect. Leave the gate blocked. No automatic cleanup or continuing approval.
 
-**M3 is in progress.** The [loopback simulation](docs/m3-simulation.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md), [process interruption tests](docs/m3-process-recovery.md) and [integrated routing suite](docs/m3-integrated-routing.md) passed offline. The [read-only plugin](docs/m3-native-inspection.md) passed six offline inspection tests, three historical configuration replays, [live empty discovery](docs/m3-observation-plan.md#live-result) and live Architect parity. Developer parity through the regular plugin remains open. Native switching remains blocked.
+**M3 is in progress.** The release qualification CLI passed five requests each with 8192 and 128 prediction maps on an isolated peer. Neither replay changed saved settings. Live supervised qualification is pending.
+
+**Earlier evidence.** The [loopback simulation](docs/m3-simulation.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md), [process interruption tests](docs/m3-process-recovery.md) and [integrated routing suite](docs/m3-integrated-routing.md) passed offline. The [read-only plugin](docs/m3-native-inspection.md) passed six offline inspection tests, three historical configuration replays, [live empty discovery](docs/m3-observation-plan.md#live-result) and live Architect parity. Developer parity through the regular plugin remains open. Native switching remains blocked.
 
 ## Evidence by gate
 
