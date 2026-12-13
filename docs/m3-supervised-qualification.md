@@ -24,6 +24,12 @@ The operator reported the previous interruption resolved, an empty backend and i
 
 No qualification proxy started. There were zero loads, unloads or inference attempts. The saved file still matched its original SHA-256. No prior consent carries forward. Future preflights must record redacted exit, counts and state separately.
 
+### Second preflight on 2026-12-13
+
+The separately approved review `d82d9b2b-9c4c-4f88-bae9-63ec9cf2efea` (plan SHA-256 `e376f4958bf46206fce04b73e3340f98cd91a1d55a62c0bf605cddad574b376c`) was consumed once. At 11:53:57 UTC the read-only probe exited 0 with empty stderr. It observed one resident matching only Architect across 40 load and nine base prediction fields. This does not identify the earlier instance, establish idle state or explain the first preflight.
+
+Occupancy blocked the approved window. The proxy never started. No model was loaded or unloaded, no inference ran and no settings were written. The saved file still matched the original 8192 digest below. The resident was left untouched. No retry or recovery was authorized.
+
 ## A. Routing and transport window
 
 Review the precise binary, plugin manifest, settings, model, endpoint, request definitions, identifiers, budgets and deadlines before live use. Compare the desktop image to [R04](r04-feasibility.md). Obtain separate window consent including exclusive use, experimental idle checks and the identifier-only unload race. Keep the old proxy untouched and all clients idle. Do not use the previous v2 receipt. Do not stop an external service.

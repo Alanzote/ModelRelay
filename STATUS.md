@@ -10,7 +10,7 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 **M1 assessment complete with a PARTIAL verdict.** The [approved live run](docs/m1-live-evidence.md) on the 0.4.31+1 desktop baseline passed all seven completed HTTP exchanges, queued cancellation and active HTTP blocking. The independent checker reconciled all 84 records and all three SDK observations. The fixed schedule produced one startup, two transitions and zero same-profile reloads.
 
-**Last confirmed backend state before the inconclusive preflight.** On 2026-12-13 at 08:38:01 São Paulo time the plugin observed Architect after the terminal disconnect. Leave the gate blocked. No automatic cleanup or continuing approval.
+**Last confirmed backend state.** At 08:53:57 São Paulo time on 2026-12-13 the [fresh preflight](docs/m3-supervised-qualification.md#second-preflight-on-2026-12-13) found one resident matching Architect. The approved attempt stopped before starting the proxy. No automatic cleanup or continuing approval.
 
 **M3 is in progress.** The release qualification CLI passed five requests each with 8192 and 128 prediction maps on an isolated peer. Neither replay changed saved settings. The [first supervised preflight](docs/m3-supervised-qualification.md#first-preflight-on-2026-12-13) did not establish empty residency. The proxy never started and saved settings were unchanged.
 
