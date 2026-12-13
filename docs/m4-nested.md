@@ -49,3 +49,24 @@ The [handoff verifier](../tools/verify_handoff.py) received the original message
 The relay completed 17 requests with zero failures, one startup, one transition and 15 reuses. The last metrics showed no active or queued requests. The supervisor history confirmed 17 serving intervals ending resident. The launcher exited normally at its absolute expiry of 17:50:52 UTC, only 18 seconds after Coordinator completion. The operator had allowed ten minutes from plan creation despite an 18:06 UTC task deadline. The closing metrics connection was refused before any closing inference could be sent. The return to Architect was **NOT RUN**. A read-only observation found one Developer with 40 matching load fields, nine matching prediction fields and idle status with zero queued. No retry or further mutation occurred.
 
 For a fresh run, freeze a literal blank-line separator matching the intended layout and reserve time for the closing check before both launcher limits. Keep exact digest comparison and the writable pilot gate unchanged.
+
+## Third read-only run
+
+**Rejected on 2026-12-13.** Batch `m4-nest-03` used revision `1234d8c`. The parent froze a blank line before each worker task and reserved over nine minutes after the 18:15 UTC deadline. The previous Developer matched its recorded fingerprint and both configuration maps. Two idle observations preceded targeted unload and two empty observations.
+
+| Assignment | Native interval UTC | Receipt verified UTC | Result |
+| --- | --- | --- | --- |
+| Coordinator including wake-ups | 17:55:36–18:14:56 | 17:58:36 | Exact input, failed terminal run |
+| Red | 18:08:15–18:10:18 | 18:10:04 | Full handoff passed |
+| Blue | 18:12:20–18:13:19 | 18:13:03 | Full handoff passed |
+| Green | NOT RUN | NOT RUN | No dispatch |
+
+The parent checked the native activity, all three available receipts and challenges, all 19 protected inputs, the OpenCode configuration hash and the clean Git base. Red and Blue each ran only their acknowledgement command. Both original messages and terminal records passed the [verifier](../tools/verify_handoff.py). The Coordinator had no successful result to verify. Its stated intention to dispatch Green had no corresponding native dispatch, child or receipt. Neither worker was retried.
+
+The Coordinator used additional file reads, file searches and thread queries outside its permitted acknowledgement, capability and dispatch operations. These included challenge and verification files. The challenge values therefore cannot independently prove that the Coordinator relied on worker reports. A clean Git diff does not establish read-scope compliance.
+
+The relay completed 32 admissions with zero inference failures, one startup, one transition and 30 reuses. The supervisor journal showed 32 complete serving intervals. The native journal showed two verified loads and one verified unload. The [scheduler](../src/scheduler.rs) blocks further admission at the completion limit. Final metrics showed blocked with zero active or queued requests. The Coordinator received a blocked provider error before the deadline. Per-tool inference costs were not measured.
+
+The parent stopped the idle launcher without resetting the gate. The closing Architect inference was **NOT RUN**. Both relay ports were released. One Developer remained with 40 matching load fields, nine matching prediction fields and idle status with zero queued.
+
+Before another live attempt, examine supported native tool restrictions offline. Clarify how the Coordinator can validate completion using native results alone while the parent retains independent file and hash checks. Keep the request limit and the one-attempt rule. A larger request budget would leave the scope violation unresolved.
