@@ -1,6 +1,6 @@
 # M3 read-only LM Studio plugin
 
-**Offline evidence only.** The [independent executable](../plugins/lmstudio-backend/Cargo.toml) speaks the native WebSocket protocol to a test peer. A real LM Studio run of this executable is **NOT RUN**. The [R01 comparison](r01-readonly-evidence.md) and [M1 qualification](m1-live-evidence.md) used different binaries. No current desktop, engine or resident state is inferred from them.
+**Live empty discovery passed on 2026-12-13.** The [single approved observation](m3-observation-plan.md#live-result) found no resident on LM Studio 0.4.31+1. The [independent executable](../plugins/lmstudio-backend/Cargo.toml) has exercised occupied configuration comparison only offline. The [R01 comparison](r01-readonly-evidence.md) and [M1 qualification](m1-live-evidence.md) used different binaries.
 
 ## Operator boundary
 

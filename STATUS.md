@@ -8,9 +8,9 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 **M1 assessment complete with a PARTIAL verdict.** The [approved live run](docs/m1-live-evidence.md) on the 0.4.31+1 desktop baseline passed all seven completed HTTP exchanges, queued cancellation and active HTTP blocking. The independent checker reconciled all 84 records and all three SDK observations. The fixed schedule produced one startup, two transitions and zero same-profile reloads.
 
-**Last known backend state.** The final Architect instance was left resident by design. The last snapshot did not establish idle. No automatic release or cleanup occurred. The single-run approval is spent. Recovery requires fresh authorization and exact-instance checks.
+**Last observed backend state.** On 2026-12-13 at 08:31:42 São Paulo time the [approved M3 observation](docs/m3-observation-plan.md#live-result) returned two empty resident lists. M1 had left Architect loaded. The later empty observation does not explain the change or resolve M1 cancellation. Both approvals are spent.
 
-**M3 is in progress.** The [loopback simulation](docs/m3-simulation.md), [read-only native observation](docs/m3-native-inspection.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md) and [process interruption tests](docs/m3-process-recovery.md) passed offline. The [integrated routing suite](docs/m3-integrated-routing.md) exercises the scheduler and native protocol controller together. The [single observation plan](docs/m3-observation-plan.md) is prepared. The staged release binaries passed six offline inspection tests and three historical configuration replays. Live observation is NOT RUN and requires separate approval. Native switching remains blocked.
+**M3 is in progress.** The [loopback simulation](docs/m3-simulation.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md), [process interruption tests](docs/m3-process-recovery.md) and [integrated routing suite](docs/m3-integrated-routing.md) passed offline. The [read-only plugin](docs/m3-native-inspection.md) passed six offline inspection tests, three historical configuration replays and live empty discovery. A separately approved observation with one resident is needed to test live profile parity. Native switching remains blocked.
 
 ## Evidence by gate
 

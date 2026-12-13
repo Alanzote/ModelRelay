@@ -1,6 +1,14 @@
 # M3 single live observation review
 
-**Prepared 2026-12-12 in São Paulo. Live execution NOT RUN.** This is a separate diagnostic window. It cannot reuse the M1 approval. The [read-only plugin](m3-native-inspection.md) has no lifecycle control interface. No installed backend request was made during preparation.
+**Executed once on 2026-12-13. Approval spent.** The [read-only plugin](m3-native-inspection.md) passed live empty-list discovery. Resident configuration parity was **NOT EXERCISED**. The review below is historical and grants no further access.
+
+## Live result
+
+The separate user approval covered the exact plan digest below. Preflight confirmed the clean source and lockfiles, unexpired plan, exact package inventory and four artifact hashes. Windows showed one listener on 127.0.0.1 port 1234, owned by the expected LM Studio desktop image. Its version and digest matched the review. No established client connection was visible on that port at preflight.
+
+The operator recorded consumption exclusively at 11:31:42.061 UTC (08:31:42 in São Paulo). The CLI returned successfully at 11:31:42.167 UTC. Monotonic process time was 94 ms, excluding the preceding consumption write. The response reported empty residency, zero load fields, zero prediction fields and no matching profile IDs. The reviewed reader requires two empty list results for this outcome and skips both configuration RPCs. No raw frames were retained.
+
+The [M1 window](m1-live-evidence.md) left Architect loaded. This later observation does not establish when or why residency changed, whether the earlier prediction completed, or whether any instance is safe to manage. No retry, load, unload, inference, service action or application configuration change occurred. Keep the existing block. Another observation requires a new review and approval.
 
 ## Reviewed package
 
