@@ -1,20 +1,20 @@
 # ModelRelay status
 
-Reviewed 2026-12-13 after live Architect inspection. The Windows CLI supports offline discovery, validation and request-driven routing against a persistent synthetic fixture. The regular plugin remains read-only. A separate [supervised executable](docs/m3-supervised-qualification.md) supports bounded request-driven routing with experimental operator assumptions. Unattended switching and the tray remain open.
+Reviewed 2026-12-13 after [live supervised routing](docs/m3-live-routing.md). The regular plugin remains read-only. A separate [supervised executable](docs/m3-supervised-qualification.md) supports bounded request-driven routing under experimental operator assumptions. Unattended switching and the tray remain open.
 
-The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one scheduler unit test, 15 simulation tests, eight native lifecycle tests, six native executable tests six integrated routing tests and nine supervised CLI tests against an independent loopback peer. The lifecycle spike ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check and Clippy passed. The separate source-only Node checks and independent journal verifier were last run at M1.
+The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one scheduler unit test, 15 simulation tests, eight native lifecycle tests, six native executable tests, six integrated routing tests and 11 supervised CLI tests. The lifecycle spike ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check and Clippy passed.
 
 ## Current goal
 
-**Live Architect inspection passed.** The [repeat batch and M3 observation](docs/m3-resident-review.md#live-result) verified both profiles through the SDK and Architect through the regular plugin. The fixed schedule passed again. Engine cancellation remains unverified.
+**M3 supervised routing passed the live P01 sequence.** The [live report](docs/m3-live-routing.md) separates live results, isolated fault coverage and remaining limits. The supervised CLI is experimental. Live byte-for-byte transport parity and destructive fault behavior on this listener are unmeasured. Engine cancellation remains unverified.
 
 **M1 assessment complete with a PARTIAL verdict.** The [approved live run](docs/m1-live-evidence.md) on the 0.4.31+1 desktop baseline passed all seven completed HTTP exchanges, queued cancellation and active HTTP blocking. The independent checker reconciled all 84 records and all three SDK observations. The fixed schedule produced one startup, two transitions and zero same-profile reloads.
 
-**Last confirmed backend state.** At 08:53:57 São Paulo time on 2026-12-13 the [fresh preflight](docs/m3-supervised-qualification.md#second-preflight-on-2026-12-13) found one resident matching Architect. The approved attempt stopped before starting the proxy. No automatic cleanup or continuing approval.
+**Last confirmed backend state.** The final interrupted request left Architect loaded with the temporary budget. The proxy blocked and exited. The saved settings were restored to 8192 and verified against the backup. Treat the resident as uncertain.
 
-**M3 is in progress.** The release qualification CLI passed five requests each with 8192 and 128 prediction maps on an isolated peer. Neither replay changed saved settings. The [first supervised preflight](docs/m3-supervised-qualification.md#first-preflight-on-2026-12-13) did not establish empty residency. The proxy never started and saved settings were unchanged.
+**Prior checkpoints.** Isolated release replays passed for both prediction maps. Two [preflights](docs/m3-supervised-qualification.md) stopped before the separately authorized targeted recovery and successful supervised window.
 
-**Earlier evidence.** The [loopback simulation](docs/m3-simulation.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md), [process interruption tests](docs/m3-process-recovery.md) and [integrated routing suite](docs/m3-integrated-routing.md) passed offline. The [read-only plugin](docs/m3-native-inspection.md) passed six offline inspection tests, three historical configuration replays, [live empty discovery](docs/m3-observation-plan.md#live-result) and live Architect parity. Developer parity through the regular plugin remains open. Native switching remains blocked.
+**Earlier evidence.** The [loopback simulation](docs/m3-simulation.md), [isolated lifecycle checks](docs/m3-native-lifecycle.md), [process interruption tests](docs/m3-process-recovery.md) and [integrated routing suite](docs/m3-integrated-routing.md) passed offline. The [read-only plugin](docs/m3-native-inspection.md) passed six offline inspection tests, three historical configuration replays, [live empty discovery](docs/m3-observation-plan.md#live-result) and live Architect parity. Developer parity through the regular plugin remains open. Unattended native switching remains blocked.
 
 ## Evidence by gate
 
@@ -29,11 +29,11 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | C01 | PASS offline. [CLI and configuration tests](tests/acceptance.rs) cover two synthetic models, shared roles, invalid references, caps, paths and settings. |
 | C02 | PASS offline. [Separate executable](fixtures/mock-backend/Cargo.toml), inert discovery, disabled and duplicate plugins, image pin and incompatible handshakes checked. |
 | C03 | PASS for the [synthetic probe](docs/m2-contract.md). Seven fault modes blocked further calls across child restart, failed inspection and supervisor recreation. No automatic replay. |
-| P01 | PASS in [simulation](docs/m3-simulation.md). One verified large-profile warm-up, then four requests through one proxy. Two transitions, two reuses and no reload. The [integrated native protocol simulation](docs/m3-integrated-routing.md) independently confirmed that sequence. Live routing NOT RUN. |
-| P02, P03 | PASS for [tested mock cases](tests/simulation.py). FIFO across routes, eight-waiter bound, slow-reader digest, synthetic SSE and nonstream responses, HTTP error bytes. Real routed streams remain open. |
-| P04 | Queued cancellation and terminal active blocking passed through both synthetic backends. [Live harness](docs/m1-live-evidence.md) also blocked on disconnect. No native completion proof. |
-| P05, P06 | PARTIAL. Synthetic drift, changed epoch, port conflict and counter checks passed. [Process interruption](docs/m3-process-recovery.md) preserved the host block across actual CLI and mock child loss. [Native protocol tests](docs/m3-native-lifecycle.md) separately covered controller recreation. Native process recovery and real metrics remain open. |
-| P07 | NOT RUN. [Historical 128 budget](docs/lmstudio-rust.md) was user-reported. Saved configuration parity cannot verify per-route reasoning or effective sampler/thread settings. |
+| P01 | PASS [live](docs/m3-live-routing.md). One warm-up, two switches and two reuses for A,D,D,A. Zero same-profile reloads. |
+| P02, P03 | Live FIFO, streaming, JSON and tool follow-up passed. Fragmented tool deltas, exact entity comparisons, HTTP errors, queue bounds and slow-reader pressure passed [offline](tests/supervised.py). No live upstream byte comparator on the new listener. |
+| P04 | PASS for live queued cancellation and active blocking. No proof of native completion. |
+| P05, P06 | Isolated fault tests passed, including [process interruption](docs/m3-process-recovery.md) and session loss. No live restart. Live metrics reconciled with both histories. |
+| P07 | Temporary 128 verified on both routes, reasoning counts observed and saved 8192 restored. [Prediction audit](docs/m3-live-routing.md#prediction-audit) records configuration and unknown effects. |
 | D01, D02, D03 | NOT RUN. [Service ownership, tray and startup](docs/desktop-installation.md) remain design work. |
 | I01, I02, I03 | NOT RUN. Install, update and rollback need ownership and drift tests. |
 | I04, I05 | NOT RUN. [OpenCode catalog and T3 skill binding](docs/platforms.md) need actual verification. |

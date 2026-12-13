@@ -4,7 +4,7 @@
 
 ## Delivery milestones
 
-**M1 and M2 are assessed.** See the [live limitations](m1-live-evidence.md) and [offline foundation](m2-contract.md). Keep the workspace independent of the experiments so changes to product code do not invalidate a reviewed experiment. The first usable proxy is M3.
+**M1 and M2 are assessed. The [M3 supervised run](m3-live-routing.md) passed live routing with bounded operator assumptions.** See the [live limitations](m1-live-evidence.md) and [offline foundation](m2-contract.md). Keep the workspace independent of the experiments so changes to product code do not invalidate a reviewed experiment. The first usable proxy is M3.
 
 ### M1. Finish the Rust feasibility assessment · R01–R04
 

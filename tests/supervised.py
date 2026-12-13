@@ -221,6 +221,37 @@ class Supervised(unittest.TestCase):
                 c.read(c.send("fast"), 503)
                 self.assertNotIn("unloadModel", s.calls)
 
+    def test_tool_fragments_and_usage_remain_byte_exact(self):
+        with setup() as (s, argv), running(argv) as c:
+            chunks = [
+                {"reasoning_content": "step"},
+                {"tool_calls": [{"index": 0, "id": "call_91", "type": "function",
+                                 "function": {"name": "probe", "arguments": "{"}}]},
+                {"tool_calls": [{"index": 0, "function": {"arguments": "}"}}]},
+            ]
+            parts = [dict(choices=[dict(index=0, delta=d, finish_reason=None)]) for d in chunks]
+            parts += [dict(choices=[dict(index=0, delta={}, finish_reason="tool_calls")]),
+                      dict(choices=[], usage=dict(prompt_tokens=10, completion_tokens=8,
+                                                  total_tokens=18))]
+            s.stream_body = b"".join(b"data: " + json.dumps(v).encode() + b"\r\n\r\n"
+                                     for v in parts) + b"data: [DONE]\r\n\r\n"
+            self.assertEqual(c.read(c.send("fast", stream=True)), s.stream_body)
+            c.until(active=0, completed=1, blocked=False)
+
+    def test_session_loss_before_switch_never_reconnects(self):
+        with setup() as (s, argv), running(argv) as c:
+            c.read(c.send("fast"))
+            c.until(active=0, completed=1)
+            s.disconnect.set()
+            c.read(c.send("deep"), 502)
+            c.until(active=0, blocked=True, failed=1)
+            s.disconnect.clear()
+            c.read(c.send("deep"), 503)
+            self.assertEqual(s.sessions, 1)
+            self.assertEqual(s.calls.count("loadModel"), 1)
+            self.assertEqual(s.calls.count("inference"), 1)
+            self.assertNotIn("unloadModel", s.calls)
+
 
 if __name__ == "__main__":
     unittest.main()

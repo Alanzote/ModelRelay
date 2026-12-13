@@ -2,9 +2,9 @@
 
 ## Scope
 
-The earlier [live window](m3-resident-review.md) exercised a fixed schedule. The next gate requires one running proxy that selects a profile only in response to an incoming request. A supervision window is experimental. It cannot establish an exclusive backend lease or authorize unattended deployment.
+The earlier [live window](m3-resident-review.md) exercised a fixed schedule. P01 requires one running proxy that selects a profile only in response to an incoming request. A supervision window is experimental. It cannot establish an exclusive backend lease or authorize unattended deployment.
 
-**Live P01–P07 on the new proxy are NOT RUN.** Do not clear an earlier block from a journal, elapsed time, a later idle snapshot, or a new process. Leave unrelated and pre-existing models alone. Stop before starting a new window unless the operator has independently resolved the earlier session and an approved fresh inspection confirms an empty backend.
+**[Live supervised window completed](m3-live-routing.md) on 2026-12-13.** The following procedures do not confer authority to repeat the run. Do not use a journal, elapsed time, an idle snapshot or a new process to clear an earlier block.
 
 ## Command and evidence
 
@@ -16,7 +16,7 @@ modelrelay qualify DIRECTORY RELAY_SHA256 MAX_REQUESTS SECONDS --exclusive-use -
 
 The digest pins relay.json, which pins the plugin image. The operator separately verifies the CLI, manifest and exact package inventory. The CLI binds an ephemeral loopback port. A named Windows mutex excludes other participating supervisors for the configured backend port. A fresh directory is mandatory. The request budget counts admissions after FIFO acquisition, up to 32. The outer deadline is at most 1,800 seconds. Expiry ends the window without unloading. The listener has no client authentication, so use only an isolated, trusted machine. Review expiry, exact request selection and approval consumption remain operator responsibilities.
 
-On 2026-12-13 the [independent tests](../tests/supervised.py) passed all nine cases. A bare DONE and a JSON response with an empty choice initially passed the completion check. Both now retain the block. The release CLI and plugin separately replayed both the 8192 and 128 settings on a private peer, with only the endpoint changed. Each five-request replay recorded one startup, two transitions, two reuses and zero reloads.
+On 2026-12-13 the [independent tests](../tests/supervised.py) passed nine initial cases, then all 11 with additional session-loss and fragmented-tool tests. A bare DONE and a JSON response with an empty choice initially passed the completion check. Both now retain the block. The release CLI and plugin separately replayed both the 8192 and 128 settings on a private peer, with only the endpoint changed. Each five-request replay recorded one startup, two transitions, two reuses and zero reloads.
 
 ### First preflight on 2026-12-13
 
@@ -45,7 +45,7 @@ Use independent isolated fault injection for collisions, existing residents, wro
 
 ## B. P07 saved prediction budget
 
-**Draft for separate permission. No saved file has been written.** If both windows start empty, schedule this one before any terminal disconnect. Do not change settings while requests or lifecycle operations are in progress. If LM Studio rewrites the file, requires a restart or cannot reliably reflect an external change, stop and review the discrepancy. No restart is authorized here.
+**Executed once under separate permission.** See the [restoration evidence](m3-live-routing.md#prediction-audit). Do not change settings during requests or lifecycle operations. Stop on file drift or if a restart is needed. No restart is authorized here.
 
 The read-only check on 2026-12-13 found one matching file under the user profile at
 `.lmstudio/.internal/user-concrete-model-default-config/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf.json`.

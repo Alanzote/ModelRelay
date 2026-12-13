@@ -2,7 +2,7 @@
 
 ModelRelay is a Windows companion for running local coding agents. The goal is to open T3 Code, select Architect or Developer and start working. ModelRelay will attach to an existing backend or start an authorized one, load the requested hardware profile on demand and keep concurrent requests in order. OpenCode and T3 Code retain control of conversations, tools and delegation.
 
-**Development status** — The Windows CLI can [discover and validate a plugin](docs/m2-contract.md) and [route loopback HTTP requests through a stateful simulation](docs/m3-simulation.md). The [read-only LM Studio plugin](docs/m3-native-inspection.md) and [integrated routing simulation](docs/m3-integrated-routing.md) passed offline tests. Native model loading and streaming have separate [experimental evidence](docs/r04-feasibility.md). A separate [supervised qualification command](docs/m3-supervised-qualification.md) exercises request-driven routing. Unattended routing and installation remain open. See [current evidence and blockers](STATUS.md).
+**Development status** — The Windows CLI supports [plugin discovery](docs/m2-contract.md) and [loopback simulation](docs/m3-simulation.md). The regular LM Studio plugin is [read-only](docs/m3-native-inspection.md). A [separate supervised command](docs/m3-supervised-qualification.md) passed [live request-driven routing](docs/m3-live-routing.md) on LM Studio 0.4.31+1. Unattended switching and installation remain open. See [current evidence and blockers](STATUS.md).
 
 ## Start here
 

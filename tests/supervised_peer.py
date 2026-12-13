@@ -34,6 +34,8 @@ class Peer(socketserver.ThreadingTCPServer):
         self.sessions = 0
         self.fault = ""
         self.release = threading.Event()
+        self.disconnect = threading.Event()
+        self.stream_body = EVENTS
 
     def handle_error(self, request, client_address):
         import sys
@@ -63,6 +65,8 @@ class Handler(socketserver.StreamRequestHandler):
             req = read_frame(self.rfile)
             op = req["endpoint"]
             s.calls.append(op)
+            if s.disconnect.is_set():
+                return
             idx = seq
             seq += 1
             if op == "loadModel":
@@ -126,7 +130,7 @@ class Handler(socketserver.StreamRequestHandler):
         context = json.loads(fields(s.load))["llm.load.contextLength"]
         stream = req.get("stream", False)
         choice = dict(index=0, finish_reason="stop", message=dict(role="assistant", content="ok"))
-        body = EVENTS if stream else json.dumps(dict(context=context, choices=[choice])).encode()
+        body = s.stream_body if stream else json.dumps(dict(context=context, choices=[choice])).encode()
         if s.fault == "empty-finish":
             body = b'data: [DONE]\n\n'
         if s.fault == "no-result":
