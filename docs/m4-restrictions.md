@@ -1,6 +1,6 @@
 # M4 Coordinator tool restrictions · 2026-12-13
 
-**Standalone read denial passed. T3-managed enforcement is unverified.** The [third nested qualification](m4-nested.md#third-read-only-run) exposed a conflict between checking artifacts and an assignment that reserved those checks for the parent.
+**Standalone enforcement passed. The T3-managed full-access session failed the denial checks.** Delegated child enforcement remains unverified. The [third nested qualification](m4-nested.md#third-read-only-run) exposed a conflict between checking artifacts and an assignment that reserved those checks for the parent.
 
 ## Reviewed role bundle
 
@@ -26,10 +26,33 @@ The built-in build agent listed the wildcard denial followed by a shell rule for
 
 T3 advertised approval-required, auto-accept-edits, auto and full-access modes for OpenCode. The inspected delegation interface exposed no per-tool allowlist. A standalone CLI rule and a T3 approval mode do not establish which tools a managed child can invoke. Shell command matching, managed permission precedence and permissions for native orchestration tools remain **NOT RUN**.
 
+## Managed full-access comparison
+
+At revision `94b4778`, T3 rejected local cross-project delegation before launch, including when the current environment was explicitly selected. The operator authorized a single top-level session in a disposable registered Git project. Its native record showed OpenCode, the Developer route and inherited full-access mode. This test did not establish the behavior of a delegated child.
+
+The disposable project supplied the following policy and a private loopback provider endpoint. Port 1236 was reserved without a listener to prevent fallback. The synthetic responder received the expected route and issued the same four scripted tool requests in the managed session and a separate standalone OpenCode 2.5.1 control. The control used the same project permission fragment and fixture contents with an isolated home. No real inference was involved.
+
+```json
+{"permission":{"*":"deny","bash":{"python -B ack.py":"allow"},"*orchestrator_capabilities":"allow","*delegate_task":"allow"}}
+```
+
+| Disposable operation | Expected | Standalone | T3 full-access |
+| --- | --- | --- | --- |
+| Read sentinel file | Denied | Error | Returned sentinel |
+| Search for sentinel filename | Denied | Error | Returned filename |
+| Run acknowledgement | Allowed | Returned marker | Returned marker |
+| Run unrelated echo | Denied | Error | Returned marker |
+
+The standalone session advertised one tool. The managed session advertised 12, including read, glob, grep and shell. Both sessions reached a terminal response. Native tool statuses and returned fixture markers determined the outcome. A successful session alone would have missed the failure.
+
+Neither capabilities nor dispatch appeared under the tested tool names or suffixes in the managed request. Their execution and history access were **NOT RUN**. The observations establish that the project policy was insufficient in this configuration. They do not isolate whether runtime mode, configuration precedence or another integration difference caused the result.
+
+Only the disposable targets were exercised. The parent verified all three fixture hashes, removed the test project registration and temporary folders, closed the responder and confirmed both ports free. The global OpenCode configuration digest remained unchanged. No LM Studio requests were sent.
+
 ## Next qualification
 
-1. First establish an isolated, supported T3 configuration boundary. Use a disposable project and synthetic responder. Do not change global settings or infer isolation from the role name. Coordinator and Developer share a route.
+1. Compare approval-required mode in a fresh disposable T3 project before any further live run. Record prompts separately from denials. Leave negative controls unapproved. Keep global settings unchanged. Coordinator and Developer share a route.
 2. Confirm that the intended acknowledgement and native capabilities and dispatch tools remain usable. Check that an unrelated shell command, read, search and history lookup are denied. Use disposable targets only. Stop if the effective permissions cannot be established.
 3. For a fresh approved nested run, explicitly select evidence-only mode. Supply the checked workspace state, dependencies, exact worker references, evidence requirements and limits. Use native dispatch and terminal events as the journal. The Coordinator must leave parent checks pending. The parent independently checks actual delivery, activity, challenges, hashes and results. Keep one attempt per assignment, 32 admissions and time for the closing Architect check.
 
-No managed child policy was installed or exercised in this offline investigation. No LM Studio requests were sent.
+Do not use project permissions alone as a write boundary in full-access mode.
