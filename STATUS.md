@@ -6,6 +6,8 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 ## Current goal
 
+**Pending M3 review, NOT RUN.** The [single-resident plan](docs/m3-resident-review.md) requires confirmation of one already-loaded profile, idle clients and fresh approval. Preparation made no backend requests.
+
 **M1 assessment complete with a PARTIAL verdict.** The [approved live run](docs/m1-live-evidence.md) on the 0.4.31+1 desktop baseline passed all seven completed HTTP exchanges, queued cancellation and active HTTP blocking. The independent checker reconciled all 84 records and all three SDK observations. The fixed schedule produced one startup, two transitions and zero same-profile reloads.
 
 **Last observed backend state.** On 2026-12-13 at 08:31:42 São Paulo time the [approved M3 observation](docs/m3-observation-plan.md#live-result) returned two empty resident lists. M1 had left Architect loaded. The later empty observation does not explain the change or resolve M1 cancellation. Both approvals are spent.
