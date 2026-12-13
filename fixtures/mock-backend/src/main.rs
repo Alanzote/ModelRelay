@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 mod http;
+mod storage;
 
 #[derive(Default)]
 struct State {
@@ -66,7 +67,7 @@ fn main() -> io::Result<()> {
     let mut output = io::stdout().lock();
     let mut last = 0;
     let shared = Shared::default();
-    let mut listening = false;
+    let mut store = None;
     loop {
         let mut prefix = [0; 4];
         if input.read_exact(&mut prefix).is_err() {
@@ -124,17 +125,22 @@ fn main() -> io::Result<()> {
             "validate" if params.as_object().unwrap().len() == 3 && valid_profile(params) => {
                 json!({"valid":true})
             }
-            "sim_listen" if !listening && params.as_object().unwrap().len() == 1 => {
+            "sim_listen" if store.is_none() && params.as_object().unwrap().len() == 1 => {
                 if let Some(endpoint) = http::listen(&params["endpoint"], shared.clone()) {
-                    listening = true;
+                    let (file, saved) = storage::open()?;
+                    *resident = saved;
+                    store = Some(file);
                     json!({"endpoint":endpoint})
                 } else {
                     Value::Null
                 }
             }
-            "snapshot" if params == &json!({}) => snapshot(resident, busy, fault),
+            "snapshot" if store.is_some() && params == &json!({}) => {
+                snapshot(resident, busy, fault)
+            }
             "sim_load"
-                if params.as_object().unwrap().len() == 2
+                if store.is_some()
+                    && params.as_object().unwrap().len() == 2
                     && params["epoch"] == 1
                     && !busy
                     && resident.is_null()
@@ -145,13 +151,18 @@ fn main() -> io::Result<()> {
                 if fault == "wrong-loaded" {
                     resident["context"] = json!(resident["context"].as_u64().unwrap() + 1);
                 }
+                storage::save(store.as_mut().unwrap(), resident)?;
+                if fault == "pause-load" {
+                    storage::pause(method)?;
+                }
                 if fault == "lost-load" {
                     std::process::exit(17);
                 }
                 json!({"applied":true})
             }
             "sim_unload"
-                if params.as_object().unwrap().len() == 2
+                if store.is_some()
+                    && params.as_object().unwrap().len() == 2
                     && params["epoch"] == 1
                     && !busy
                     && !resident.is_null()
@@ -161,13 +172,23 @@ fn main() -> io::Result<()> {
                 if fault != "stuck" {
                     *resident = Value::Null;
                 }
+                storage::save(store.as_mut().unwrap(), resident)?;
+                if fault == "pause-unload" {
+                    storage::pause(method)?;
+                }
                 if fault == "lost-unload" {
                     std::process::exit(18);
                 }
                 json!({"applied":true})
             }
             "inspect" if params == &json!({}) => {
-                json!({"state":match fault {"unknown"|"busy"=>fault,_=>"empty"},"endpoint":if fault=="remote" {"192.0.2.1:12345"}else{"127.0.0.1:12345"}})
+                let observed = match fault {
+                    "unknown" | "busy" => fault,
+                    _ if store.is_some() && resident.is_null() => "empty",
+                    _ if store.is_none() && storage::verified_empty() => "empty",
+                    _ => "unknown",
+                };
+                json!({"state":observed,"endpoint":if fault=="remote" {"192.0.2.1:12345"}else{"127.0.0.1:12345"}})
             }
             "probe" if params == &json!({}) => {
                 match fault {

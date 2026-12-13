@@ -115,10 +115,26 @@ fn serve(socket: &mut TcpStream, resident: &Value, shared: &Shared) -> io::Resul
         _ => {}
     }
     if body["stream"] == true {
+        let first = b"data: {\"reasoning\":\"r\"}\n\n";
+        if mode.trim() == "crash-stream" {
+            // Promise more bytes than the first event, then wait until the
+            // independent reader has actually received it before crashing.
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                first.len() + 1
+            )?;
+            socket.write_all(first)?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while fault()?.trim() == "crash-stream" && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            std::process::exit(20);
+        }
         socket.write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
         )?;
-        socket.write_all(b"data: {\"reasoning\":\"r\"}\n\n")?;
+        socket.write_all(first)?;
         if mode.trim() == "large" {
             let block = [b'x'; 16384];
             for _ in 0..512 {

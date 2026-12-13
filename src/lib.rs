@@ -2,6 +2,7 @@
 mod config;
 mod ipc;
 pub mod proxy;
+mod recovery;
 mod scheduler;
 use config::{Config, Plugin, registry};
 pub use config::{Role, Route, executable_hash};
@@ -103,6 +104,7 @@ pub struct Status<'a> {
 }
 
 pub struct Supervisor {
+    root: std::path::PathBuf,
     config: Config,
     plugin: Plugin,
     session: Option<Session>,
@@ -120,6 +122,7 @@ impl Supervisor {
             .remove(&config.backends[0].plugin)
             .ok_or(Error::Disabled)?;
         Ok(Self {
+            root: root.canonicalize().map_err(|_| Error::File)?,
             config,
             plugin,
             session: None,

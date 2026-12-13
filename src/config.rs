@@ -87,7 +87,7 @@ fn valid(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn child(root: &Path, name: &str) -> Result<PathBuf> {
+pub(crate) fn child(root: &Path, name: &str) -> Result<PathBuf> {
     let path = root.join(name);
     if fs::symlink_metadata(&path)
         .map_err(|_| Error::File)?

@@ -1,4 +1,5 @@
 //! The simulation protocol cannot authorize native lifecycle operations.
+use crate::recovery::{Journal, Stage};
 use crate::{Applied, Error, Result, Supervisor, ipc::Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,6 +13,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 #[derive(Default, Serialize)]
 pub(crate) struct Metrics {
+    pub startup_stage: Option<Stage>,
+    pub startup_resident: bool,
     pub active: usize,
     pub queued: usize,
     pub blocked: bool,
@@ -56,6 +59,7 @@ struct Endpoint {
 }
 
 struct Backend {
+    journal: Journal,
     session: Session,
     epoch: u64,
     owned: Value,
@@ -89,11 +93,13 @@ impl Backend {
                 if stats.lock().unwrap().blocked {
                     return Err(Error::Blocked);
                 }
+                self.journal.record(Stage::Unloading)?;
                 self.change(
                     "sim_unload",
                     json!({"epoch":self.epoch,"instance":self.owned["instance"]}),
                 )?;
                 self.verify(&Value::Null)?;
+                self.journal.record(Stage::Empty)?;
                 self.owned = Value::Null;
             }
             self.next = self.next.checked_add(1).ok_or(Error::Blocked)?;
@@ -105,11 +111,14 @@ impl Backend {
             if stats.lock().unwrap().blocked {
                 return Err(Error::Blocked);
             }
+            self.journal.record(Stage::Loading)?;
             self.change("sim_load", json!({"epoch":self.epoch,"resident":intended}))?;
             self.verify(&intended)?;
+            self.journal.record(Stage::Resident)?;
             self.owned = intended;
             stats.lock().unwrap().verified_load(&target.profile);
         }
+        self.journal.record(Stage::Serving)?;
         self.owned["instance"]
             .as_str()
             .map(str::to_owned)
@@ -174,6 +183,7 @@ impl Scheduler {
                 },
             );
         }
+        let journal = Journal::open(&host.root, &host.config.backends[0])?;
         host.connect()?;
         let mut session = host.session.take().ok_or(Error::Disconnected)?;
         let bound: Endpoint = session.call("sim_listen", json!({"endpoint":endpoint}))?;
@@ -181,10 +191,17 @@ impl Scheduler {
             return Err(Error::Endpoint);
         }
         let first: Snapshot = session.call("snapshot", json!({}))?;
-        if !first.idle || !first.resident.is_null() || first.epoch == 0 {
+        if !first.idle || first.epoch == 0 {
             return Err(Error::Unverified);
         }
+        let stats = Metrics {
+            startup_stage: Some(journal.stage()),
+            startup_resident: !first.resident.is_null(),
+            blocked: journal.stage() != Stage::Empty || !first.resident.is_null(),
+            ..Metrics::default()
+        };
         let backend = Backend {
+            journal,
             session,
             epoch: first.epoch,
             owned: Value::Null,
@@ -193,7 +210,7 @@ impl Scheduler {
         Ok(Arc::new(Self {
             routes,
             endpoint,
-            stats: Mutex::default(),
+            stats: Mutex::new(stats),
             backend: Arc::new(Mutex::new(backend)),
             gate: Arc::new(Semaphore::new(1)),
         }))
@@ -268,9 +285,13 @@ impl Lease {
     }
     pub async fn finish(mut self) -> Result<()> {
         let backend = self.scheduler.backend.clone();
-        tokio::task::spawn_blocking(move || backend.lock().unwrap().inspect())
-            .await
-            .map_err(|_| Error::Disconnected)??;
+        tokio::task::spawn_blocking(move || {
+            let mut backend = backend.lock().unwrap();
+            backend.inspect()?;
+            backend.journal.record(Stage::Resident)
+        })
+        .await
+        .map_err(|_| Error::Disconnected)??;
         self.finished = true;
         Ok(())
     }

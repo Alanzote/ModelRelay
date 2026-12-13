@@ -72,7 +72,7 @@ class Client:
 
 
 @contextmanager
-def running(conflict=False):
+def installation(conflict=False):
     with tempfile.TemporaryDirectory(dir="local") as temp:
         root = Path(temp)
         directory = root / "plugins" / "fixture"
@@ -90,41 +90,56 @@ def running(conflict=False):
             (root / "relay.json").write_text(json.dumps(config))
             if not conflict:
                 port.close()
-            with subprocess.Popen([CLI, "simulate", root], stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, text=True) as proc:
-                client = None
-                try:
-                    if conflict:
-                        out, err = proc.communicate(timeout=5)
-                        if proc.returncode == 0 or out or "Rejected" not in err:
-                            raise AssertionError("failed to reject port conflict")
-                        yield None
-                    else:
-                        with concurrent.futures.ThreadPoolExecutor(1) as reader:
-                            try:
-                                line = reader.submit(proc.stdout.readline).result(timeout=8).strip()
-                            except concurrent.futures.TimeoutError:
-                                proc.terminate()
-                                raise
-                        if not line.startswith("simulation http://127.0.0.1:"):
-                            raise AssertionError("no simulation listener")
-                        client = Client(line.split("//")[1], directory)
-                        yield client
-                finally:
-                    if client:
-                        for conn in client.connections:
-                            conn.close()
-                    if proc.poll() is None:
+            yield root
+
+
+@contextmanager
+def launch(root, conflict=False):
+    directory = root / "plugins" / "fixture"
+    with subprocess.Popen([CLI, "simulate", root], stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as proc:
+        client = None
+        try:
+            if conflict:
+                out, err = proc.communicate(timeout=5)
+                if proc.returncode == 0 or out or "Rejected" not in err:
+                    raise AssertionError("failed to reject port conflict")
+                yield None
+            else:
+                with concurrent.futures.ThreadPoolExecutor(1) as reader:
+                    try:
+                        line = reader.submit(proc.stdout.readline).result(timeout=8).strip()
+                    except concurrent.futures.TimeoutError:
                         proc.terminate()
-                    proc.wait(timeout=5)
-                    # The owned plugin exits on stdin EOF. Allow Windows to
-                    # release its image before temporary directory cleanup.
-                    for _ in range(100):
-                        try:
-                            exe.unlink()
-                            break
-                        except PermissionError:
-                            time.sleep(.02)
+                        raise
+                if not line.startswith("simulation http://127.0.0.1:"):
+                    raise AssertionError("no simulation listener")
+                client = Client(line.split("//")[1], directory)
+                client.process = proc
+                yield client
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5)
+            if client:
+                for conn in client.connections:
+                    conn.close()
+            # Wait for Windows to release the executable mapping. No write occurs.
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    with (directory / "mock-backend.exe").open("r+b"):
+                        break
+                except PermissionError:
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(.02)
+
+
+@contextmanager
+def running(conflict=False):
+    with installation(conflict) as root, launch(root, conflict) as client:
+        yield client
 
 
 class Simulation(unittest.TestCase):
@@ -249,6 +264,135 @@ class Simulation(unittest.TestCase):
     def test_port_conflict(self):
         with running(conflict=True):
             pass
+
+
+class Recovery(unittest.TestCase):
+    @staticmethod
+    def history(root):
+        return root / ".modelrelay" / "simulation-v1" / "history"
+
+    def assert_recovery(self, root, stage, occupied):
+        directory = root / "plugins" / "fixture"
+        history = self.history(root).read_bytes()
+        self.assertEqual(json.loads(history.splitlines()[-1]), stage)
+        self.assertNotIn(b"private-request", history)
+        saved = (directory / "resident.json").read_bytes()
+        self.assertEqual(json.loads(saved) is not None, occupied)
+        self.assertNotIn(b"private-request", saved)
+        before = (directory / "calls.txt").read_text().splitlines()
+        (directory / "fault.txt").write_text("")
+        with launch(root) as fresh:
+            m = fresh.get("/status")
+            self.assertTrue(m["blocked"])
+            self.assertEqual((m["startup_stage"], m["startup_resident"]), (stage, occupied))
+            fresh.read(fresh.send("fast"), 503)
+            fresh.read(fresh.send("deep"), 503)
+            self.assertEqual(fresh.get()["attempts"], 0)
+            self.assertEqual(fresh.trace()[len(before):],
+                             ["hello", "validate", "validate", "sim_listen", "snapshot"])
+        self.assertEqual(self.history(root).read_bytes(), history)
+        self.assertEqual((directory / "resident.json").read_bytes(), saved)
+
+    def test_host_killed_after_backend_commit_before_ack(self):
+        for operation in ("load", "unload"):
+            with self.subTest(operation=operation), installation() as root:
+                with launch(root) as c:
+                    if operation == "unload":
+                        c.read(c.send("deep"))
+                        c.until(active=0)
+                    c.fault("pause-" + operation)
+                    c.send("fast", messages=[{"content": "private-request"}])
+                    paused = c.directory / "paused.txt"
+                    deadline = time.monotonic() + 3
+                    while not paused.exists() or not paused.read_text():
+                        if time.monotonic() > deadline:
+                            self.fail("no synchronization after synthetic mutation")
+                        time.sleep(.01)
+                    self.assertEqual(paused.read_text(), "sim_" + operation)
+                    self.assertIsNone(c.process.poll())
+                    c.process.kill()
+                    c.process.wait(timeout=3)
+                    self.assertEqual(c.trace().count("sim_" + operation), 1)
+                self.assert_recovery(root, operation + "ing", operation == "load")
+
+    def test_plugin_exit_after_mutation(self):
+        for operation in ("load", "unload"):
+            with self.subTest(operation=operation), installation() as root:
+                with launch(root) as c:
+                    if operation == "unload":
+                        c.read(c.send("deep"))
+                        c.until(active=0)
+                    c.fault("lost-" + operation)
+                    c.read(c.send("fast"), 502)
+                    c.until(blocked=True, active=0)
+                    c.read(c.send("deep"), 503)
+                    self.assertEqual(c.trace().count("sim_" + operation), 1)
+                self.assert_recovery(root, operation + "ing", operation == "load")
+
+    def test_crash_during_active_stream(self):
+        for process in ("host", "plugin"):
+            with self.subTest(process=process), installation() as root:
+                with launch(root) as c:
+                    if process == "host":
+                        c.hold()
+                        c.send("fast")
+                        c.until(queued=1)
+                        c.process.kill()
+                        c.process.wait(timeout=3)
+                    else:
+                        c.fault("crash-stream")
+                        with c.send("deep", stream=True).getresponse() as stream:
+                            self.assertEqual(stream.read(len(FIRST)), FIRST)
+                            c.fault("")
+                            with self.assertRaises(http.client.IncompleteRead) as lost:
+                                stream.read()
+                            self.assertEqual(lost.exception.partial, b"")
+                        c.until(blocked=True, completed=0, active=0)
+                    self.assertEqual(c.trace().count("inference"), 1)
+                self.assert_recovery(root, "serving", True)
+
+    def test_normal_response_does_not_transfer_ownership(self):
+        with installation() as root:
+            with launch(root) as c:
+                c.read(c.send("deep", messages=[{"content": "private-request"}]))
+                c.until(active=0, completed=1)
+            self.assert_recovery(root, "resident", True)
+            check = subprocess.run([CLI, "check", root], capture_output=True, timeout=5)
+            self.assertNotEqual(check.returncode, 0)
+
+    def test_clean_empty_restart_and_exclusive_host(self):
+        with installation() as root:
+            with launch(root) as c:
+                trace = c.trace()
+                self.reject_start(root)
+                self.assertEqual(c.trace(), trace)
+            with launch(root) as c:
+                self.assertFalse(c.get()["blocked"])
+                c.read(c.send("deep"))
+                c.until(completed=1)
+
+    def reject_start(self, root):
+        proc = subprocess.run([CLI, "simulate", root], capture_output=True, timeout=5)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(proc.stdout)
+        self.assertIn(b"blocked", proc.stderr)
+
+    def test_invalid_persisted_state_cannot_start(self):
+        with installation() as root:
+            with launch(root) as c:
+                before = c.trace()
+            history = self.history(root)
+            header = history.read_bytes()
+            for suffix in (b'"loading"', b'"resident"\n', b'unknown\n', b'x' * 1048577):
+                history.write_bytes(header + suffix)
+                self.reject_start(root)
+            history.unlink()
+            self.reject_start(root)
+            self.assertEqual(c.trace(), before)
+            history.write_bytes(header)
+            (c.directory / "resident.json").write_bytes(b'{"profile":')
+            self.reject_start(root)
+            self.assertNotIn("sim_load", c.trace())
 
 
 if __name__ == "__main__":
