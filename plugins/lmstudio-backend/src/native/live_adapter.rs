@@ -11,8 +11,7 @@ use std::{
 #[serde(deny_unknown_fields)]
 struct Begin {
     endpoint: SocketAddr,
-    max_requests: u64,
-    remaining_ms: u64,
+
     exclusive_use: bool,
     identifier_unload_race: bool,
     experimental_idle: bool,
@@ -55,16 +54,14 @@ fn reviewed(profile: &Profile) -> bool {
 
 pub(super) struct Adapter {
     run: String,
-    expires: Instant,
-    remaining: u64,
+    limits: Option<(Instant, u64)>,
     next: u64,
 }
 impl Adapter {
     pub(super) fn new() -> Self {
         Self {
             run: super::wire::random_hex(),
-            expires: Instant::now(),
-            remaining: 0,
+            limits: Some((Instant::now(), 0)),
             next: 1,
         }
     }
@@ -77,18 +74,32 @@ impl Adapter {
         profiles: &[Profile],
         params: &Value,
     ) -> Result<(SocketAddr, Value), ()> {
-        if method != "qualify_begin" {
-            return Err(());
-        }
-        let b: Begin = serde_json::from_value(params.clone()).map_err(|_| ())?;
+        let mut params = params.clone();
+        let limits = match method {
+            "operator_begin" => None,
+            "qualify_begin" => {
+                let fields = params.as_object_mut().ok_or(())?;
+                let count = fields
+                    .remove("max_requests")
+                    .and_then(|v| v.as_u64())
+                    .filter(|n| (1..=32).contains(n))
+                    .ok_or(())?;
+                let ms = fields
+                    .remove("remaining_ms")
+                    .and_then(|v| v.as_u64())
+                    .filter(|n| (1..=1_800_000).contains(n))
+                    .ok_or(())?;
+                Some((Instant::now() + Duration::from_millis(ms), count))
+            }
+            _ => return Err(()),
+        };
+        let b: Begin = serde_json::from_value(params).map_err(|_| ())?;
         let [a, d] = profiles else { return Err(()) };
         if !b.exclusive_use
             || !b.identifier_unload_race
             || !b.experimental_idle
             || b.endpoint.ip() != Ipv4Addr::LOCALHOST
             || b.endpoint.port() == 0
-            || !(1..=32).contains(&b.max_requests)
-            || !(1..=1_800_000).contains(&b.remaining_ms)
             || a.model != d.model
             || a.load == d.load
             || !reviewed(a)
@@ -96,8 +107,7 @@ impl Adapter {
         {
             return Err(());
         }
-        self.expires = Instant::now() + Duration::from_millis(b.remaining_ms);
-        self.remaining = b.max_requests;
+        self.limits = limits;
         Ok((b.endpoint, json!({"endpoint":b.endpoint,"run":self.run})))
     }
     pub(super) fn operation(
@@ -106,23 +116,29 @@ impl Adapter {
         params: &Value,
     ) -> Result<(&'static str, Instant), ()> {
         let now = Instant::now();
-        if now >= self.expires {
+        if self.limits.is_some_and(|(end, _)| now >= end) {
             return Err(());
         }
         let (op, seconds) = match method {
             "snapshot" => ("snapshot", 10),
             "qualify_load"
-                if self.remaining > 0
+                if self.limits.is_none_or(|(_, n)| n > 0)
                     && params["resident"]["instance"]
                         == format!("mr-{}-{}", self.run, self.next) =>
             {
-                self.remaining -= 1;
-                self.next += 1;
+                if let Some((_, remaining)) = &mut self.limits {
+                    *remaining -= 1;
+                }
+                self.next = self.next.checked_add(1).ok_or(())?;
                 ("load", 120)
             }
-            "qualify_unload" if self.remaining > 0 => ("unload", 30),
+            "qualify_unload" if self.limits.is_none_or(|(_, n)| n > 0) => ("unload", 30),
             _ => return Err(()),
         };
-        Ok((op, self.expires.min(now + Duration::from_secs(seconds))))
+        let deadline = now + Duration::from_secs(seconds);
+        Ok((
+            op,
+            self.limits.map_or(deadline, |(end, _)| end.min(deadline)),
+        ))
     }
 }

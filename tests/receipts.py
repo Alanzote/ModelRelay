@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-PIN = "7c1b5c7b89016d877abdab5298b026dfc1d1ec664acff17b08989eab1da95654"
+PIN = "bf4f9c47990e01670d3437ed7770fe3d68d995edbb0d44aec4c45f0977642194"
 
 
 class Receipts(unittest.TestCase):
@@ -28,7 +28,7 @@ class Receipts(unittest.TestCase):
     def fields(self, role):
         skill = self.bundle / ("modelrelay-" + role.lower()) / "SKILL.md"
         return dict(contractVersion="v1", contractSha256=hashlib.sha256(skill.read_bytes()).hexdigest(),
-                    role=role, route="modelrelay/qwen-" + ("architect" if role == "Architect"
+                    role=role, route="modelrelay/" + ("architect" if role == "Architect"
                                                           else "developer"),
                     batchId="batch-01", taskId="t1", attemptId="try-1")
 
@@ -64,7 +64,7 @@ class Receipts(unittest.TestCase):
 
     def test_identical_but_untrusted_mapping(self):
         for key, value in [("contractVersion", "v2"), ("contractSha256", "0"*64),
-                           ("route", "modelrelay/qwen-architect"), ("role", "Coordinator"),
+                           ("route", "modelrelay/architect"), ("role", "Coordinator"),
                            ("attemptId", "../x"), ("taskId", ""), ("batchId", "x"*97)]:
             for path in (self.expected, self.actual):
                 path.write_text(json.dumps(dict(self.record, **{key:value})))

@@ -43,6 +43,7 @@ pub(crate) struct Journal {
     file: File,
     stage: Stage,
     bytes: u64,
+    persistent: bool,
 }
 
 fn directory(parent: &Path, name: &str) -> Result<bool> {
@@ -59,7 +60,12 @@ fn directory(parent: &Path, name: &str) -> Result<bool> {
 }
 
 impl Journal {
-    pub fn open(root: &Path, backend: &Backend, approval: Option<&str>) -> Result<Self> {
+    pub fn open(
+        root: &Path,
+        backend: &Backend,
+        approval: Option<&str>,
+        persistent: bool,
+    ) -> Result<Self> {
         if !directory(root, ".modelrelay")? && approval.is_some() {
             return Err(Error::Blocked);
         }
@@ -121,22 +127,22 @@ impl Journal {
             }
             stage = next;
         }
-        Ok(Self { file, stage, bytes })
+        Ok(Self {
+            file,
+            stage,
+            bytes,
+            persistent,
+        })
     }
     pub fn completion_hash(&mut self) -> Result<String> {
         if !matches!(self.stage, Stage::Empty | Stage::Resident) {
             return Err(Error::Blocked);
         }
         self.file.rewind().map_err(|_| Error::File)?;
-        let mut data = Vec::new();
-        (&mut self.file)
-            .take(self.bytes + 1)
-            .read_to_end(&mut data)
-            .map_err(|_| Error::File)?;
-        if data.len() as u64 != self.bytes {
+        if self.file.metadata().map_err(|_| Error::File)?.len() != self.bytes {
             return Err(Error::Unverified);
         }
-        crate::config::sha256(&data)
+        history_hash(&mut self.file)
     }
     pub fn stage(&self) -> Stage {
         self.stage
@@ -147,7 +153,7 @@ impl Journal {
         }
         let mut line = serde_json::to_vec(&next).map_err(|_| Error::File)?;
         line.push(b'\n');
-        if self.bytes + line.len() as u64 > MAX_BYTES {
+        if !self.persistent && self.bytes + line.len() as u64 > MAX_BYTES {
             return Err(Error::File);
         }
         self.file
@@ -158,4 +164,52 @@ impl Journal {
         self.stage = next;
         Ok(())
     }
+}
+
+// Persistent histories may outgrow the bounded configuration/image reader.
+pub(crate) fn history_hash(mut input: impl Read) -> Result<String> {
+    use windows_sys::Win32::Security::Cryptography::*;
+    struct Hash(BCRYPT_HASH_HANDLE);
+    impl Drop for Hash {
+        fn drop(&mut self) {
+            // SAFETY: this wrapper uniquely owns a successfully created hash.
+            unsafe {
+                BCryptDestroyHash(self.0);
+            }
+        }
+    }
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: CNG allocates the hash object and writes the handle to our local.
+    if unsafe {
+        BCryptCreateHash(
+            BCRYPT_SHA256_ALG_HANDLE,
+            &mut handle,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            0,
+            0,
+        )
+    } != 0
+    {
+        return Err(Error::Integrity);
+    }
+    let hash = Hash(handle);
+    let mut buffer = [0u8; 16384];
+    loop {
+        let n = input.read(&mut buffer).map_err(|_| Error::File)?;
+        if n == 0 {
+            break;
+        }
+        // SAFETY: n is bounded by the initialized buffer, hash remains live.
+        if unsafe { BCryptHashData(hash.0, buffer.as_ptr(), n as u32, 0) } != 0 {
+            return Err(Error::Integrity);
+        }
+    }
+    let mut digest = [0u8; 32];
+    // SAFETY: writable SHA-256 output, exactly 32 bytes.
+    if unsafe { BCryptFinishHash(hash.0, digest.as_mut_ptr(), 32, 0) } != 0 {
+        return Err(Error::Integrity);
+    }
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }

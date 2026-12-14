@@ -16,7 +16,7 @@ ROOT = Path(__file__).absolute().parents[1]
 ROLES = ("Architect", "Coordinator", "Developer")
 SKILLS = {role: f"modelrelay-{role.lower()}/SKILL.md" for role in ROLES}
 ROUTES = "roles/v1/routes.json"
-ROUTES_PIN = "5d36f799df40ca59678cb9a276673fca69edf1019482f7acd7b90dc9049ccddf"
+ROUTES_PIN = "7137c8e86fb6f443bd4e19640ba22e7d7a0b4ab70c049748062bc677d8456582"
 INPUTS = (
     "tools/render_roles.py", ROUTES, "roles/v1/.gitattributes",
     "roles/v1/shared.md", "roles/v1/t3-opencode.md",

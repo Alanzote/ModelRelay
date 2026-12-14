@@ -1,5 +1,5 @@
 {
-  "architect": "modelrelay/qwen-architect",
-  "coordinator": "modelrelay/qwen-developer",
-  "developer": "modelrelay/qwen-developer"
+  "architect": "modelrelay/architect",
+  "coordinator": "modelrelay/developer",
+  "developer": "modelrelay/developer"
 }

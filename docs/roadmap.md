@@ -45,6 +45,12 @@ The operator reported having to force-close a qualification proxy after help fai
 
 Verify from another terminal that an operator can discover and stop only the intended owned instance. Test Ctrl+C, drain deadlines, stale ownership, an occupied port, interruption and repeated stop. Preserve external LM Studio, unrelated proxies and uncertain residency. Never equate stopping a listener with clearing a cancellation block.
 
+### Before the tray · Install and exercise project skills
+
+Use the [role delivery evidence](m4-role-delivery.md) to stage the three versioned roles in a disposable project. Implement preview, explicit consent, owned file hashes and reversible updates for project-local `.opencode/skills`. Detect existing skills, user edits, stale route mappings and conflicts before writing. Never replace the entire skills directory. Verify the effective T3 catalog and actual role contents independently.
+
+Have the operator initiate a single Architect task manually in T3. Exercise native asynchronous Coordinator and serial Developer delegation, one bounded edit, independent tests and an Architect decision. Require explicit child receipts, protected-file checks and a terminal result for each attempt. Record interventions and profile transitions. Verify rollback without affecting unrelated skills and verify operator stop. Keep global skill installation and tray work separate.
+
 ### M5. Add the Windows companion and reversible setup · D01–D03, I01–I03
 
 Share the CLI supervisor with the tray. Test actual Windows startup, single-instance behavior, responsiveness, drain and preservation of external services. Qualify installation, update, rollback and uninstall against unrelated entries, user edits, partial failures and pending native approvals. Repeat catalog and skill verification through the installed path.

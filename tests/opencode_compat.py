@@ -10,8 +10,8 @@ import unittest
 from fixtures.opencode_peer import peer
 
 EXE = Path(os.environ["APPDATA"]) / "npm/node_modules/@opencode/cli/bin/opencode.exe"
-REFERENCE = Path("reference/opencode/provider-fragment.json")
-ROUTES = {"qwen-architect": 524288, "qwen-developer": 65536}
+PROVIDER = Path("integrations/opencode/provider-fragment.json")
+ROUTES = {"architect": 524288, "developer": 65536}
 NATIVE = "@opencode/ai/providers/openai-compatible"
 
 
@@ -50,10 +50,11 @@ class OpenCodeFixture(unittest.TestCase):
                        capture_output=True, timeout=10, check=True)
         self.config = root / "config/opencode/opencode.json"
         self.config.parent.mkdir()
-        self.provider = json.loads(REFERENCE.read_bytes())["providers"]["modelrelay"]
-        self.assertEqual(self.provider["package"], "aisdk:@ai-sdk/openai-compatible")
+        self.provider = json.loads(PROVIDER.read_bytes())["providers"]["modelrelay"]
+        self.assertEqual(self.provider["package"], NATIVE)
         self.assertEqual(set(self.provider["models"]), set(ROUTES))
         for name, context in ROUTES.items():
+            self.assertEqual(self.provider["models"][name]["name"], "ModelRelay " + name.title())
             self.assertEqual(self.provider["models"][name]["limit"],
                              dict(context=context, output=32768))
 
@@ -104,7 +105,7 @@ class OpenCode(OpenCodeFixture):
             deny = dict(action="*", resource="*", effect="deny")
             allow = dict(action="shell", resource="python -B fixture.py", effect="allow")
             self.assertTrue(deny in rules and allow in rules and rules.index(deny) < rules.index(allow))
-            output = self.cli("run", "--model", "modelrelay/qwen-developer", "--title", "Fixture",
+            output = self.cli("run", "--model", "modelrelay/developer", "--title", "Fixture",
                               "--format", "json", "Use the disposable read fixture.")
             records = [json.loads(line) for line in output.splitlines() if line.strip()]
             calls = [r["part"] for r in records if r["type"] == "tool_use"]
@@ -127,7 +128,7 @@ class OpenCode(OpenCodeFixture):
             self.assertTrue(len(matches) == 1 and Path(matches[0]["path"]) == self.config)
             models = {v for v in self.cli("models").splitlines() if v.startswith("modelrelay/")}
             self.assertEqual(models, {"modelrelay/" + k for k in ROUTES})
-            self.run_tool(responder, "qwen-developer", "read")
+            self.run_tool(responder, "developer", "read")
 
     def test_project_override_and_skill(self):
         directory = self.repo / ".opencode/skills/modelrelay-test"
@@ -137,10 +138,14 @@ class OpenCode(OpenCodeFixture):
             encoding="utf-8")
         with peer() as lower, peer(skill="modelrelay-test") as upper:
             self.configure(lower.base_url)
-            project = json.loads(REFERENCE.read_bytes())
+            project = json.loads(PROVIDER.read_bytes())
+            historical = json.loads(Path("reference/opencode/provider-fragment.json").read_bytes())
+            alias = historical["providers"]["modelrelay"]["package"]
+            self.assertEqual(alias, "aisdk:@ai-sdk/openai-compatible")
+            project["providers"]["modelrelay"]["package"] = alias
             project["providers"]["modelrelay"]["settings"]["baseURL"] = upper.base_url
             (self.repo / "opencode.json").write_text(json.dumps(project), encoding="utf-8")
-            self.run_tool(upper, "qwen-architect", "skill")
+            self.run_tool(upper, "architect", "skill")
             self.assertEqual(lower.events, [])
 
 

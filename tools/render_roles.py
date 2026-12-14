@@ -14,7 +14,7 @@ PINS = {
     "architect.md": "8b2abb070cf0b0309cbad8e54c7dea5dff72cffbbe8489e08006c5716f25614c",
     "coordinator.md": "af2cba07d0ebdac1e1c0a8429aa1b2d82109c09e5378ddced60aa18bb13e1871",
     "developer.md": "c52262651f0d982643c55a3e6bda3a85767666592578fcbe5690a1cee024cc33",
-    "routes.json": "5d36f799df40ca59678cb9a276673fca69edf1019482f7acd7b90dc9049ccddf",
+    "routes.json": "7137c8e86fb6f443bd4e19640ba22e7d7a0b4ab70c049748062bc677d8456582",
     "shared.md": "1fe7d6b221895bb40496beba47e4a84df0ef1691ac75d15df4c9ee50f705a3d5",
     "t3-opencode.md": "8724479b08983944d44f0c52198d56bab4283963cef152b5ad68e2c669d0b817",
 }

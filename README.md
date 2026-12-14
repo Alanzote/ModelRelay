@@ -6,7 +6,7 @@ ModelRelay is a Windows companion for running local coding agents. The goal is t
 
 ## Start here
 
-With a [prepared operator package](docs/operator-cli.md), run `modelrelay doctor` for offline checks, then `modelrelay start` for supervised use. Run `modelrelay status` or `modelrelay stop` from a second terminal using the same executable. Supplying a directory to `start` selects simulation.
+With a [prepared operator package](docs/operator-cli.md), run `modelrelay doctor` for offline checks, then `modelrelay start` to launch the background relay. Use `modelrelay status` for a snapshot or `modelrelay watch` to follow changes. Ctrl+C exits the monitor. Run `modelrelay stop` to drain and unload the verified owned model. Supplying a directory to `start` selects simulation.
 
 | If you want to… | Read |
 |---|---|

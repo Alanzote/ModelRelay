@@ -10,7 +10,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "start",
         "[--port PORT]",
-        "Preview supervised live use (default 1236, 0 ephemeral). Type START only with exclusive access to an idle, empty backend. May load and unload models.",
+        "Preview persistent background use (default 1236, 0 ephemeral). Type START only with exclusive access to an idle, empty backend. May load and unload models.",
     ),
     (
         "start",
@@ -28,9 +28,14 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "Show listener, backend, last verified profile and admission state. Residency may have changed.",
     ),
     (
+        "watch",
+        "[--run ID]",
+        "Show status changes once per second. Ctrl+C closes this monitor. A background relay keeps running.",
+    ),
+    (
         "stop",
         "[--run ID]",
-        "Close admission and drain for up to 10 seconds. Leave external services, residents and recovery records intact.",
+        "Close admission and drain for up to 10 seconds. Operator runs verify and unload only their owned resident. Qualification leaves residents intact. External services stay running.",
     ),
     (
         "discover",
@@ -83,7 +88,10 @@ fn help(filter: Option<&str>) -> Result<(), Error> {
             r"modelrelay start
   modelrelay start .\simulation --port 8080"
         }
-        _ => "modelrelay doctor\n  modelrelay start\n  modelrelay status\n  modelrelay stop",
+        Some("watch") => "modelrelay watch",
+        _ => {
+            "modelrelay doctor\n  modelrelay start\n  modelrelay status\n  modelrelay watch\n  modelrelay stop"
+        }
     };
     println!("\nExample\n  {example}");
     if matches!(
@@ -91,7 +99,7 @@ fn help(filter: Option<&str>) -> Result<(), Error> {
         None | Some("start" | "simulate" | "qualify" | "status" | "stop")
     ) {
         println!(
-            "\nPress Ctrl+C in the serving terminal, or use the same executable in another terminal.\nRun modelrelay status to find the run ID. With several runs, use modelrelay stop --run ID."
+            "\nBackground start returns when ready. Use the same executable for status and stop. Ctrl+C applies to foreground simulation and qualification.\nRun modelrelay status to find the run ID. With several runs, use modelrelay stop --run ID."
         );
     }
     if filter.is_none() {
@@ -143,15 +151,53 @@ fn operator(action: &str, mut args: &[OsString]) -> Result<(), Error> {
         None => ids,
     };
     let rt = runtime()?;
+    if action == "watch" {
+        let mut last = std::collections::BTreeMap::new();
+        eprintln!(
+            "Watching for changes. Ctrl+C exits the monitor and leaves the background relay running."
+        );
+        loop {
+            for id in &targets {
+                let s = rt.block_on(control::request(id, false))?;
+                let line = format!(
+                    "{} | {} | last profile {} | active {} | queued {} | blocked {} | draining {}",
+                    s.run_id,
+                    s.listener,
+                    s.last_verified_profile.as_deref().unwrap_or("none"),
+                    s.active,
+                    s.queued,
+                    s.blocked,
+                    s.draining
+                );
+                if last.get(id) != Some(&line) {
+                    println!("{line}");
+                    last.insert(id, line);
+                }
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            let available = control::runs()?;
+            if !targets.iter().all(|id| available.contains(id)) {
+                println!("Run no longer available. Check the stop result for cleanup status.");
+                return Ok(());
+            }
+        }
+    }
     let rows = targets
         .iter()
         .map(|id| rt.block_on(control::request(id, stop)))
         .collect::<Result<Vec<_>, _>>()?;
     if stop {
-        println!(
-            "Stopped run {}. Backend residency remains unverified.",
-            rows[0].run_id
-        )
+        if rows[0].mode == "operator" {
+            println!(
+                "Stopped run {}. Verified empty at shutdown. External backend left running.",
+                rows[0].run_id
+            );
+        } else {
+            println!(
+                "Stopped run {}. Backend residency remains unverified.",
+                rows[0].run_id
+            )
+        }
     } else if json {
         let result = match rows.as_slice() {
             [one] => serde_json::to_string(one),
@@ -186,6 +232,11 @@ fn run() -> Result<(), Error> {
     if matches!(rest, [flag] if flag == "--help" || flag == "-h") {
         return help(Some(action));
     }
+    if let ("__operator", [parent]) = (action, rest) {
+        return runtime()?.block_on(modelrelay::live::background(
+            parent.to_str().ok_or(Error::Config)?,
+        ));
+    }
     if action == "doctor" || (action == "start" && (rest.is_empty() || rest[0] == "--port")) {
         let port = match rest {
             [] => 1236,
@@ -199,14 +250,14 @@ fn run() -> Result<(), Error> {
         return runtime()?.block_on(modelrelay::live::run(port, action == "doctor"));
     }
     if matches!(rest, [root, ..] if root.to_string_lossy().starts_with('-'))
-        && !matches!(action, "status" | "stop")
+        && !matches!(action, "status" | "stop" | "watch")
     {
         return Err(Error::Config);
     }
     match (action, rest) {
         ("help" | "--help" | "-h", []) => help(None),
         ("help", [name]) => help(Some(name.to_str().ok_or(Error::Config)?)),
-        ("status" | "stop", _) => operator(action, rest),
+        ("status" | "stop" | "watch", _) => operator(action, rest),
         ("qualify", [root, digest, requests, seconds, exclusive, race, idle]) => {
             let parse = |arg: &OsString| {
                 arg.to_str()

@@ -50,9 +50,9 @@ class Contracts(unittest.TestCase):
                                               for p in [SCRIPT, *SOURCE.iterdir()]})
         self.assertEqual(manifest["outputs"], {key: sha(first / key) for key in paths})
         self.assertEqual(manifest["routes"], {
-            "architect": "modelrelay/qwen-architect",
-            "coordinator": "modelrelay/qwen-developer",
-            "developer": "modelrelay/qwen-developer"})
+            "architect": "modelrelay/architect",
+            "coordinator": "modelrelay/developer",
+            "developer": "modelrelay/developer"})
         for index, role in enumerate(NAMES):
             name = "modelrelay-" + role
             doc = (first / name / "SKILL.md").read_text(encoding="utf8")
@@ -82,7 +82,7 @@ class Contracts(unittest.TestCase):
         src = self.root / SOURCE
         path = src / "routes.json"
         original = path.read_bytes()
-        for bad in [original.replace(b"qwen-architect", b"qwen-developer"),
+        for bad in [original.replace(b"modelrelay/architect", b"modelrelay/developer"),
                     b'{"architect":"a","architect":"b"}', original + b" "]:
             path.write_bytes(bad)
             self.assertFalse(self.render(success=False).exists())

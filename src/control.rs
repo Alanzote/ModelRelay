@@ -73,7 +73,7 @@ fn user(process: HANDLE, storage: &mut [usize; 128]) -> Result<()> {
     }
     Ok(())
 }
-fn generation(process: HANDLE, pid: u32) -> Result<String> {
+pub(crate) fn generation(process: HANDLE, pid: u32) -> Result<String> {
     let [mut start, mut end, mut kernel, mut cpu] = [FILETIME::default(); 4];
     // SAFETY: all four outputs are distinct writable FILETIMEs.
     if unsafe { GetProcessTimes(process, &mut start, &mut end, &mut kernel, &mut cpu) } == 0 {
@@ -84,7 +84,7 @@ fn generation(process: HANDLE, pid: u32) -> Result<String> {
         start.dwHighDateTime, start.dwLowDateTime
     ))
 }
-fn peer(pipe: HANDLE, server: bool) -> Result<(OwnedHandle, String)> {
+pub(crate) fn peer(pipe: HANDLE, server: bool) -> Result<(OwnedHandle, String)> {
     let mut pid = 0;
     let mut path = vec![0u16; 32768];
     let mut len = path.len() as u32;
@@ -162,7 +162,7 @@ impl Control {
     pub fn start(s: Arc<Scheduler>, listener: SocketAddr) -> Result<Self> {
         INTERRUPTED.store(false, Ordering::Release);
         // SAFETY: static console callback uses only an atomic store.
-        if unsafe { SetConsoleCtrlHandler(Some(interrupt), 1) } == 0 {
+        if s.mode() != "operator" && unsafe { SetConsoleCtrlHandler(Some(interrupt), 1) } == 0 {
             return Err(Error::Launch);
         }
         let handler = Handler;
@@ -228,12 +228,7 @@ async fn exchange(
         Status {
             run_id: id.into(),
             pid: std::process::id(),
-            mode: if s.approval.is_some() {
-                "qualification"
-            } else {
-                "simulation"
-            }
-            .into(),
+            mode: s.mode().into(),
             listener,
             backend: s.endpoint,
             last_verified_profile: m.last_loaded_profile.clone(),
@@ -305,13 +300,16 @@ pub async fn request(id: &str, stop: bool) -> Result<Status> {
     .map_err(|_| Error::Timeout)??;
     drop(pipe);
     if stop {
+        let wait_ms = if status.mode == "operator" {
+            90_000
+        } else {
+            (DRAIN.as_millis() + 3000) as u32
+        };
         tokio::task::spawn_blocking(move || {
             let mut code = 0;
             // SAFETY: wait only on the pinned server handle, never reopen by PID.
             unsafe {
-                if WaitForSingleObject(process.as_raw_handle(), (DRAIN.as_millis() + 3000) as u32)
-                    != WAIT_OBJECT_0
-                {
+                if WaitForSingleObject(process.as_raw_handle(), wait_ms) != WAIT_OBJECT_0 {
                     return Err(Error::Timeout);
                 }
                 if GetExitCodeProcess(process.as_raw_handle(), &mut code) == 0 || code != 0 {

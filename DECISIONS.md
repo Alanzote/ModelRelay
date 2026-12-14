@@ -90,8 +90,18 @@ The operator prioritized a complete nested workflow and a disposable repository 
 
 The [Windows CLI](docs/operator-cli.md) uses a local named pipe per process generation. The PID and creation time identify a run. Pipe discovery alone conveys no authority. Both peers verify the Windows user and executable path using the connected process handles. The controller checks the generation and waits on the original process handle. This assumes a trusted local installation. No stop endpoint is exposed on the inference listener.
 
-Ctrl+C and a verified stop share the scheduler drain path. Queued requests are rejected, the active stream gets a bounded drain interval, and uncertainty remains in the recovery journal. Status reports the last verified profile as history. The CLI never unloads models on exit or stops an external backend.
+For foreground simulation and qualification, Ctrl+C and a verified stop share the scheduler drain path. Queued requests are rejected, the active stream gets a bounded drain interval, and uncertainty remains in the recovery journal. Status reports the last verified profile as history. These foreground modes leave external residents and services intact.
 
 ## 17. Make supervised startup an operator command before tray work
 
 An operator launch failed because the manual plan pointed at a Cargo hard link. Keep the standalone-file requirement in the historical launcher. For normal supervised use, bind the existing qualification server directly on loopback and use an executable-relative reviewed package. This avoids resolving executable plugins from the project a user happens to be working in. Preserve separate per-run evidence, explicit consent, the qualification limits and the existing simulation syntax. Offline diagnostics must leave the backend untouched.
+
+## 18. Separate operator process lifetime from terminal lifetime
+
+The user reported successful switching with the foreground CLI and requested persistent operation. Plain `start` now selects a distinct operator session with no duration or admission cap. Retain operation deadlines and the legacy `qualify` limits. Confirm consent before launching a hidden same-image process without inherited handles. Verify both process generations, user, image, preset digest and actual listener before returning success. The monitor has no shutdown authority on Ctrl+C.
+
+Explicit operator stop drains then verifies the exact owned instance against the continuing plugin session, requests targeted unload and checks for empty residency before sealing history. On this hardware at most one resident can be owned at once. Identity drift, busy state or uncertain completion prevents a cleanup success claim. An external service remains running. Unload by identifier and observed idle remain experimental and require exclusive use.
+
+## 19. Keep public routes independent of physical models
+
+Use `modelrelay/architect` and `modelrelay/developer` in the current provider and versioned role mapping. Coordinator uses the Developer route. Display names omit context lengths. Preserve numeric provider limits, physical model identity and hardware profiles. Historical snapshots and old receipts retain their original meaning. Regenerate role bundles for the new route mapping.

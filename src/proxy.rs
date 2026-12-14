@@ -192,53 +192,57 @@ pub async fn qualify(
     let host = Supervisor::open(&root, Duration::from_secs(15))?;
     let guard = reserve_endpoint(host.config.backends[0].endpoint.port())?;
     let listener = exclusive_listener(([127, 0, 0, 1], 0).into())?;
-    serve_qualification(host, digest, requests, seconds, guard, listener, None)
-        .await
-        .map(|_| ())
+    let limits = crate::scheduler::Limits {
+        max_requests: requests,
+        seconds,
+        expires: std::time::Instant::now() + Duration::from_secs(seconds),
+    };
+    serve_qualification(host, digest, Some(limits), guard, listener, None).await
 }
 
 pub(crate) async fn serve_qualification(
     host: Supervisor,
     digest: &str,
-    requests: u64,
-    seconds: u64,
+    limits: Option<crate::scheduler::Limits>,
     guard: std::os::windows::io::OwnedHandle,
     listener: TcpListener,
-    operator_root: Option<&std::path::Path>,
-) -> Result<Option<String>> {
-    let expires = std::time::Instant::now() + Duration::from_secs(seconds);
+    operator: Option<(&std::path::Path, crate::live::Launch)>,
+) -> Result<()> {
+    if limits.is_none() != operator.is_some() {
+        return Err(Error::Config);
+    }
+    let expires = limits.as_ref().map(|l| l.expires);
     let approval = Approval {
         digest: digest.to_owned(),
-        max_requests: requests,
-        seconds,
+        limits,
         _endpoint_guard: guard,
-        expires,
     };
     let scheduler = tokio::task::spawn_blocking(move || Scheduler::start(host, Some(approval)))
         .await
         .map_err(|_| Error::Launch)?
         .inspect_err(|_| {
             // No HTTP requests can be admitted until Scheduler::start succeeds.
-            if let Some(root) = operator_root {
+            if let Some((root,_)) = &operator {
                 eprintln!("Could not verify an idle, empty backend. Check the server address, loaded models and other clients. No requests were served.");
                 if crate::live::record_failed_preflight(root).is_err() {
                     eprintln!("Could not seal preflight history. Preserve this run for review.");
                 }
             }
         })?;
-    if std::time::Instant::now() >= expires {
-        return Err(Error::Timeout);
-    }
-    let history = operator_root.map(|_| scheduler.clone());
     let proxy = Simulation {
         listener,
         scheduler,
     };
-
-    tokio::time::timeout_at(expires.into(), proxy.serve())
-        .await
-        .map_err(|_| Error::Timeout)??;
-    history.map(|s| s.completion_hash()).transpose()
+    if let Some(expires) = expires {
+        if std::time::Instant::now() >= expires {
+            return Err(Error::Timeout);
+        }
+        tokio::time::timeout_at(expires.into(), proxy.serve())
+            .await
+            .map_err(|_| Error::Timeout)?
+    } else {
+        proxy.serve_inner(operator).await
+    }
 }
 
 fn exclusive_listener(addr: SocketAddr) -> Result<TcpListener> {
@@ -296,19 +300,26 @@ impl Simulation {
         self.listener.local_addr().map_err(|_| Error::Endpoint)
     }
     pub async fn serve(self) -> Result<()> {
+        self.serve_inner(None).await
+    }
+    async fn serve_inner(
+        self,
+        operator: Option<(&std::path::Path, crate::live::Launch)>,
+    ) -> Result<()> {
         use crate::control::{Control, DRAIN, interrupted};
         let address = self.address()?;
         let control = Control::start(self.scheduler.clone(), address)?;
-        let mode = if self.scheduler.approval.is_some() {
-            "qualification"
+        let root = if let Some((root, launch)) = operator {
+            launch.ready().await?;
+            Some(root)
         } else {
-            "simulation"
+            println!("{} http://{address}", self.scheduler.mode());
+            eprintln!(
+                "Run {} | listener {address} | backend {} | Ctrl+C or modelrelay stop --run {}",
+                control.id, self.scheduler.endpoint, control.id
+            );
+            None
         };
-        println!("{mode} http://{address}");
-        eprintln!(
-            "Run {} | listener {address} | backend {} | Ctrl+C or modelrelay stop --run {}",
-            control.id, self.scheduler.endpoint, control.id
-        );
         let connections = Arc::new(Semaphore::new(32));
         loop {
             if interrupted() || control.failed() || self.scheduler.stats.lock().unwrap().draining {
@@ -332,6 +343,19 @@ impl Simulation {
                 if control.failed() || self.scheduler.stats.lock().unwrap().drain_failed {
                     return Err(Error::Blocked);
                 }
+                if let Some(root) = root {
+                    if interrupted() {
+                        return Err(Error::Blocked);
+                    }
+                    let scheduler = self.scheduler.clone();
+                    let digest = tokio::task::spawn_blocking(move || scheduler.cleanup_operator())
+                        .await
+                        .map_err(|_| Error::Launch)??;
+                    if control.failed() {
+                        return Err(Error::Blocked);
+                    }
+                    crate::live::complete(root, &digest)?;
+                }
                 return Ok(());
             }
             let accept = async {
@@ -354,14 +378,18 @@ impl Simulation {
             let scheduler = self.scheduler.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                let duration = scheduler
-                    .approval
-                    .as_ref()
-                    .map_or(Duration::from_secs(60), |a| {
+                let duration = scheduler.limits().map_or(
+                    if scheduler.approval.is_some() {
+                        Duration::from_secs(360)
+                    } else {
+                        Duration::from_secs(60)
+                    },
+                    |a| {
                         a.expires
                             .saturating_duration_since(std::time::Instant::now())
                             .min(Duration::from_secs(360))
-                    });
+                    },
+                );
                 let _ = timeout(duration, serve_one(socket, scheduler)).await;
             });
         }
@@ -413,10 +441,7 @@ async fn handle(
     let path = request.uri().path();
     if request.method() == "GET" {
         return Ok(match path {
-            "/health" => reply(
-                200,
-                json!({"mode":if s.approval.is_some() {"qualification"} else {"simulation"}}),
-            ),
+            "/health" => reply(200, json!({"mode":s.mode()})),
             "/status" | "/metrics" => {
                 let m = s.stats.lock().unwrap();
                 reply(200, json!(&*m))
@@ -494,8 +519,7 @@ async fn handle(
         .header("connection", "close")
         .body(Full::new(Bytes::from(body)))
         .map_err(|_| Error::Protocol)?;
-    if s.approval
-        .as_ref()
+    if s.limits()
         .is_some_and(|a| std::time::Instant::now() >= a.expires)
     {
         return Err(Error::Timeout);

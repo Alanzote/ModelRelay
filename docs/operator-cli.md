@@ -2,25 +2,29 @@
 
 ## Use a prepared package with T3 Code
 
-For this workstation, open PowerShell at the ModelRelay repository root. The staged package lives under `local\operator`. It is private to this machine and excluded from Git.
-
-1. Start the LM Studio server on loopback port 1234. Keep other clients idle. Confirm all previous work has finished and the server is empty. If a previous session left a known idle test model, unload it in LM Studio after confirming it is safe. Stop the old Node proxy if you still have it running on port 1236.
-2. Run the two commands below. The first checks the local package and port offline. The second shows the live session details. Review them and type `START` to consent. Wait for `qualification http://127.0.0.1:1236` and leave this terminal open.
+From PowerShell, open the prepared package and start the background relay.
 
 ```powershell
-.\local\operator\modelrelay.exe doctor
-.\local\operator\modelrelay.exe start
+cd <repo-root>\local\operator
+.\modelrelay.exe start
 ```
 
-3. In your existing T3 Code project, create a fresh conversation with the OpenCode provider and choose `modelrelay/qwen-developer`. Try “Read the README and summarize how to run the tests. Do not edit files or execute commands.” The first request loads the model. To exercise a profile change, finish that turn and choose `modelrelay/qwen-architect` in another conversation. The existing provider targets `http://127.0.0.1:1236/v1`. Selecting a route chooses a profile. It does not install role skills or configure delegation.
-4. Finish the turn and press **Ctrl+C** in the first terminal. Alternatively, run these commands in a second PowerShell at the same repository root.
+Start the LM Studio server on loopback port 1234 first. Confirm it is empty, any previous requests have finished and other clients will stay idle. Port 1236 must be free. Review the routes, plugin and risks, then type `START`. Wait for `operator http://127.0.0.1:1236` and the run ID. The command returns to PowerShell. Closing the terminal leaves the relay running.
 
-```powershell
-.\local\operator\modelrelay.exe status
-.\local\operator\modelrelay.exe stop
-```
+Open an existing project in T3 Code and select OpenCode. Choose **ModelRelay Developer** (`modelrelay/developer`) or **ModelRelay Architect** (`modelrelay/architect`). Start a new conversation or reselect the model if a saved conversation refers to a retired route. If the old names remain visible, let any active turns finish and reopen T3 Code to refresh the provider. A project override may take precedence over the global configuration. The [provider fragment](../integrations/opencode/provider-fragment.json) keeps numeric limits separate from display names.
 
-Allow up to ten seconds to drain. LM Studio stays running and retains the last resident. The live session allows up to 32 admissions over 30 minutes. One agent turn can make several requests. Only use this unauthenticated loopback listener on a trusted machine. The idle check is experimental and unloading by identifier can race other clients. Keep the server exclusive to this session.
+Try “Read the README and summarize how to run the tests. Do not edit files or execute commands.” Loading begins on demand. Wait for completion before switching profiles. Selecting a route does not install a role skill.
+
+| Command in the package directory | Result |
+| --- | --- |
+| `.\modelrelay.exe doctor` | Check the package, history and port offline before starting. |
+| `.\modelrelay.exe status` | Show a snapshot of the current run. |
+| `.\modelrelay.exe watch` | Show status changes. **Ctrl+C** closes only the monitor. |
+| `.\modelrelay.exe stop` | Drain, verify and unload the owned resident, verify empty, then exit. |
+
+Use the same executable from any terminal. With several runs, add `--run ID` to target one. Plain `start` has no session duration or request count cap. Operations still have deadlines, including a ten-second drain for an active response. Wait for a turn to finish before stopping. Verification and unloading take additional time. A successful stop confirms an empty snapshot and leaves LM Studio running.
+
+Keep the unauthenticated loopback listener exclusive to trusted clients. Idle checking is experimental. Identifier-only unload can race another client. Lost responses, changes to identity or settings, queued external work and ambiguous cancellation can prevent cleanup. On a failed stop, check status, preserve history and resolve outstanding work independently. Never unload a model solely because its name looks familiar.
 
 ### If startup fails
 
@@ -64,7 +68,7 @@ $example.Replace('REPLACE_WITH_REVIEWED_SHA256', $hash) |
 
 Leave this terminal open. The first URL is the proxy listener for this simulation. The backend uses a separate address in `relay.json`. To select a listener port, use `& $relay start $root --port 8080` instead of the last line. An occupied port is a startup error. Never stop an unknown process to free a port.
 
-## Inspect and stop
+## Inspect and stop the foreground simulation
 
 Open a second PowerShell terminal in the same repository. Use the same executable for control.
 
@@ -104,7 +108,11 @@ The [supervised qualification procedure](m3-supervised-qualification.md) still r
 
 The updated launcher requires a CLI that emits the run ID at startup. Use the executable path in the reviewed plan. Match the status listener to `upstream_port` and the PID to `pid` in the launcher's ready record. Pass its `run_id` to `stop --run`. The launcher releases its public `port` after the child exits. The separate stop file and absolute expiry remain hard limits that can interrupt a stream. Leave enough time to drain before expiry.
 
-Stopping a proxy does not unload a model or stop external LM Studio. A blocked or interrupted operation needs independent resolution. Preserve the journal and do not replay a request or start a fresh window to clear an uncertain operation.
+Stopping a legacy qualification run leaves its resident and external LM Studio running. A blocked or interrupted operation needs independent resolution. Preserve the journal and do not replay a request or start a fresh window to clear an uncertain operation.
+
+## Background operator acceptance
+
+On 2026-12-14 the previous foreground CLI passed a user-reported project trial with successful profile switches. A separate approved live check of the new background release began with empty LM Studio, returned the launcher to PowerShell in 0.12 seconds and listed both neutral routes. One short Developer request completed with one startup load and no failed admissions. Independent inspection found one resident before stop. Targeted stop took 4.05 seconds. Native history ended in verified load, unload and empty. Two subsequent checks found zero residents. The original LM Studio process and listener remained and port 1236 was released. This measured local HTTP inference and cleanup. T3 catalog refresh, long-duration use and installed skill automation remain unmeasured.
 
 ## Live streaming shutdown
 

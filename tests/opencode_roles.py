@@ -10,8 +10,8 @@ import opencode_compat
 from fixtures.opencode_peer import _completion, _matching_result
 from supervised import setup, running
 
-ROLES = {"architect": "qwen-architect", "coordinator": "qwen-developer",
-         "developer": "qwen-developer"}
+ROLES = {"architect": "architect", "coordinator": "developer",
+         "developer": "developer"}
 
 
 def render(destination):

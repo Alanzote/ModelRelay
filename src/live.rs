@@ -13,8 +13,148 @@ use std::{
     time::Duration,
 };
 
-const REQUESTS: u64 = 32;
-const SECONDS: u64 = 1800;
+use crate::control::{generation, peer, request};
+use std::os::windows::{
+    ffi::OsStrExt,
+    io::{AsRawHandle, FromRawHandle, OwnedHandle},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::windows::named_pipe::{ClientOptions, NamedPipeClient, ServerOptions},
+    time::timeout,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CreateProcessW, GetCurrentProcess, PROCESS_INFORMATION, STARTUPINFOW,
+    WaitForSingleObject,
+};
+
+fn launch_name(id: &str) -> String {
+    format!(r"\\.\pipe\ModelRelay-launch-{id}")
+}
+
+pub(crate) struct Launch(NamedPipeClient);
+impl Launch {
+    pub(crate) async fn ready(mut self) -> Result<()> {
+        timeout(Duration::from_secs(8), async {
+            self.0.write_u8(1).await.map_err(|_| Error::Disconnected)?;
+            if self.0.read_u8().await.map_err(|_| Error::Disconnected)? != 1 {
+                return Err(Error::Protocol);
+            }
+            self.0.write_u8(2).await.map_err(|_| Error::Disconnected)
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
+    }
+}
+
+// Even with redirected stdio, inheriting the caller's other pipe handles
+// keeps PowerShell and captured CLI invocations waiting for the server to exit.
+fn spawn_operator(parent: &str) -> Result<(OwnedHandle, u32)> {
+    let image: Vec<u16> = std::env::current_exe()
+        .map_err(|_| Error::Path)?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut args: Vec<u16> = format!("modelrelay.exe __operator {parent}\0")
+        .encode_utf16()
+        .collect();
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut info = PROCESS_INFORMATION::default();
+    // SAFETY: both strings are terminated and the writable command line is
+    // live throughout the call. No shell, inherited handles or shared console.
+    unsafe {
+        if CreateProcessW(
+            image.as_ptr(),
+            args.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            CREATE_NO_WINDOW,
+            std::ptr::null(),
+            std::ptr::null(),
+            &startup,
+            &mut info,
+        ) == 0
+        {
+            return Err(Error::Launch);
+        }
+        drop(OwnedHandle::from_raw_handle(info.hThread));
+        Ok((
+            OwnedHandle::from_raw_handle(info.hProcess),
+            info.dwProcessId,
+        ))
+    }
+}
+
+async fn launch(address: std::net::SocketAddr, digest: &str) -> Result<()> {
+    // SAFETY: borrowed pseudo-handle for this process.
+    let parent = generation(unsafe { GetCurrentProcess() }, std::process::id())?;
+    let mut pipe = ServerOptions::new()
+        .reject_remote_clients(true)
+        .first_pipe_instance(true)
+        .create(launch_name(&parent))
+        .map_err(|_| Error::Launch)?;
+    let (child, pid) = spawn_operator(&parent)?;
+    let id = generation(child.as_raw_handle(), pid)?;
+    let result = timeout(Duration::from_secs(60), async {
+        pipe.connect().await.map_err(|_| Error::Launch)?;
+        let (_process, actual) = peer(pipe.as_raw_handle(), false)?;
+        if actual != id {
+            return Err(Error::Unverified);
+        }
+        pipe.write_u16(address.port())
+            .await
+            .map_err(|_| Error::Disconnected)?;
+        pipe.write_all(digest.as_bytes())
+            .await
+            .map_err(|_| Error::Disconnected)?;
+        if pipe.read_u8().await.map_err(|_| Error::Disconnected)? != 1 {
+            return Err(Error::Launch);
+        }
+        let status = request(&id, false).await?;
+        if status.listener != address
+            || status.mode != "operator"
+            || status.blocked
+            || status.draining
+        {
+            return Err(Error::Unverified);
+        }
+        pipe.write_u8(1).await.map_err(|_| Error::Disconnected)?;
+        if pipe.read_u8().await.map_err(|_| Error::Disconnected)? != 2 {
+            return Err(Error::Protocol);
+        }
+        // SAFETY: the child handle remains owned throughout this check.
+        if unsafe { WaitForSingleObject(child.as_raw_handle(), 0) }
+            != windows_sys::Win32::Foundation::WAIT_TIMEOUT
+        {
+            return Err(Error::Launch);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| Error::Timeout)?;
+    result.inspect_err(|_| {
+        eprintln!(
+            "Background startup failed. Check the idle, empty backend, port and runs/ history."
+        )
+    })?;
+    println!("operator http://{address}\nRun {id} | modelrelay stop --run {id}");
+    Ok(())
+}
+
+fn preset(base: &Path) -> Result<(File, String, Pins, Preset)> {
+    let root = checked(base, "live")?;
+    let path = checked(&root, "pins.json")?;
+    let digest = executable_hash(&path)?;
+    let guard = pin_image(&path, &digest)?;
+    let pins: Pins = serde_json::from_slice(&read(&path, 4096)?).map_err(|_| Error::Config)?;
+    let preset = Preset::verify(&root, &pins)?;
+    Ok((guard, digest, pins, preset))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,7 +262,9 @@ fn history(base: &Path) -> Result<()> {
         let root = checked(&runs, name.to_str().ok_or(Error::Path)?)?;
         let state = checked(&root, ".modelrelay")?;
         let journal = checked(&state, "qualification-v1")?;
-        let digest = executable_hash(&checked(&journal, "history")?)?;
+        let digest = crate::recovery::history_hash(
+            File::open(checked(&journal, "history")?).map_err(|_| Error::File)?,
+        )?;
         let receipt = if journal
             .join("preflight-failed.sha256")
             .try_exists()
@@ -141,7 +283,9 @@ fn history(base: &Path) -> Result<()> {
 
 pub(crate) fn record_failed_preflight(root: &Path) -> Result<()> {
     let journal = checked(&checked(root, ".modelrelay")?, "qualification-v1")?;
-    let digest = executable_hash(&checked(&journal, "history")?)?;
+    let digest = crate::recovery::history_hash(
+        File::open(checked(&journal, "history")?).map_err(|_| Error::File)?,
+    )?;
     write_receipt(&journal.join("preflight-failed.sha256"), &digest)
 }
 
@@ -158,14 +302,8 @@ pub async fn run(port: u16, doctor: bool) -> Result<()> {
         .and_then(fs::canonicalize)
         .map_err(|_| Error::Path)?;
     let base = exe.parent().ok_or(Error::Path)?;
-    let load = || {
-        let root = checked(base, "live")?;
-        let pins: Pins = serde_json::from_slice(&read(&checked(&root, "pins.json")?, 4096)?)
-            .map_err(|_| Error::Config)?;
-        let preset = Preset::verify(&root, &pins)?;
-        Ok::<_, Error>((pins, preset))
-    };
-    let (pins, preset) = load().inspect_err(|_| eprintln!("Missing or invalid live preset, unsafe path or hash mismatch. Restore the reviewed live/ folder beside modelrelay.exe with pins.json, relay.json and exactly one pinned qualification plugin."))?;
+    let _image = pin_image(&exe, &executable_hash(&exe)?)?;
+    let (_guard,digest,pins,preset) = preset(base).inspect_err(|_| eprintln!("Missing or invalid live preset, unsafe path or hash mismatch. Restore the reviewed live/ folder beside modelrelay.exe with pins.json, relay.json and exactly one pinned qualification plugin."))?;
     let backend = &preset.host.config.backends[0];
     if port == backend.endpoint.port() {
         eprintln!("Listener and backend must use different ports. Choose another --port.");
@@ -199,7 +337,7 @@ pub async fn run(port: u16, doctor: bool) -> Result<()> {
         eprintln!("Route {} -> profile {}", route.id, route.profile);
     }
     eprintln!(
-        "Limit {REQUESTS} requests / {SECONDS} seconds. Requires exclusive use of an idle, empty backend throughout startup and exclusive use for the entire run. Requests may load and unload models. Idle detection is experimental. Identifier-only unload can race with replacement. Exit leaves residents in place.\nType START to accept these risks and begin, or press Enter to cancel."
+        "Runs in the background until modelrelay stop. No session time or request limit. Requires exclusive use of an idle, empty backend throughout startup and exclusive use for the entire run. Requests may load and unload models. Idle detection is experimental. Identifier-only unload can race with replacement. Stop drains and unloads only a verified owned resident. Failures can leave residents in place.\nType START to accept these risks and begin, or press Enter to cancel."
     );
     let mut answer = Vec::new();
     if std::io::stdin()
@@ -212,12 +350,49 @@ pub async fn run(port: u16, doctor: bool) -> Result<()> {
         eprintln!("Cancelled. No backend access.");
         return Err(Error::Cancelled);
     }
+    check_runs()?;
+    drop(socket);
+    launch(address, &digest).await
+}
+
+// The private verb conveys no authority. Only a matching same-image launch
+// server can supply the reviewed inputs and acknowledge readiness.
+pub async fn background(parent: &str) -> Result<()> {
+    if parent.len() > 32 || !parent.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return Err(Error::Config);
+    }
+    let mut pipe = ClientOptions::new()
+        .open(launch_name(parent))
+        .map_err(|_| Error::Launch)?;
+    let (_process, actual) = peer(pipe.as_raw_handle(), true)?;
+    if actual != parent {
+        return Err(Error::Unverified);
+    }
+    let mut expected = [0; 64];
+    let port = timeout(Duration::from_secs(5), async {
+        let port = pipe.read_u16().await?;
+        pipe.read_exact(&mut expected).await?;
+        Ok::<_, std::io::Error>(port)
+    })
+    .await
+    .map_err(|_| Error::Timeout)?
+    .map_err(|_| Error::Disconnected)?;
+    let exe = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|_| Error::Path)?;
+    let base = exe.parent().ok_or(Error::Path)?;
+    let (_guard, digest, pins, preset) = preset(base)?;
+    if digest.as_bytes() != expected {
+        return Err(Error::Integrity);
+    }
+    let backend = &preset.host.config.backends[0];
+    let socket = proxy::exclusive_socket(([127, 0, 0, 1], port).into())?;
     let guard = proxy::reserve_endpoint(backend.endpoint.port()).inspect_err(|_| {
         eprintln!(
             "Backend already reserved or unavailable. Check modelrelay status before retrying."
         )
     })?;
-    check_runs()?;
+    history(base)?;
     let listener = socket.listen(128).map_err(|_| Error::Endpoint)?;
     let runs = base.join("runs");
     match fs::create_dir(&runs) {
@@ -232,15 +407,20 @@ pub async fn run(port: u16, doctor: bool) -> Result<()> {
     let root = checked(base, "runs")?.join(format!("run-{stamp}-{}", std::process::id()));
     let staged = preset.stage(&root, &pins).inspect_err(|_| eprintln!("Could not create a fresh verified run. Check runs/ permissions and preserve any partial history."))?;
     eprintln!("Run directory {}", root.display());
-    let digest = proxy::serve_qualification(staged.host, &pins.relay_sha256, REQUESTS, SECONDS, guard, listener, Some(&root))
-        .await.inspect_err(|_| {
-            if !root.join(".modelrelay/qualification-v1/preflight-failed.sha256").exists() {
-                eprintln!("Run incomplete. Preserve this run and verify outstanding work independently. No automatic cleanup.");
-            }
-        })?
-        .ok_or(Error::Blocked)?;
+    proxy::serve_qualification(
+        staged.host,
+        &pins.relay_sha256,
+        None,
+        guard,
+        listener,
+        Some((&root, Launch(pipe))),
+    )
+    .await
+}
+
+pub(crate) fn complete(root: &Path, digest: &str) -> Result<()> {
     write_receipt(
         &root.join(".modelrelay/qualification-v1/completed.sha256"),
-        &digest,
+        digest,
     )
 }

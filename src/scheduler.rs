@@ -13,10 +13,13 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub(crate) struct Approval {
     pub digest: String,
+    pub limits: Option<Limits>,
+    pub _endpoint_guard: std::os::windows::io::OwnedHandle,
+}
+pub(crate) struct Limits {
     pub max_requests: u64,
     pub seconds: u64,
     pub expires: Instant,
-    pub _endpoint_guard: std::os::windows::io::OwnedHandle,
 }
 
 #[derive(Default, Serialize)]
@@ -99,32 +102,36 @@ impl Backend {
         }
         Ok(())
     }
+    fn unload(&mut self, stats: &Mutex<Metrics>) -> Result<()> {
+        if stats.lock().unwrap().blocked {
+            return Err(Error::Blocked);
+        }
+        self.journal.record(Stage::Unloading)?;
+        if stats.lock().unwrap().blocked {
+            return Err(Error::Blocked);
+        }
+        let started = Instant::now();
+        self.change(
+            if self.run.is_some() {
+                "qualify_unload"
+            } else {
+                "sim_unload"
+            },
+            json!({"epoch":self.epoch,"instance":self.owned["instance"]}),
+        )?;
+        self.verify(&Value::Null)?;
+        self.journal.record(Stage::Empty)?;
+        self.owned = Value::Null;
+        stats.lock().unwrap().verified_unload_us += started.elapsed().as_micros();
+        Ok(())
+    }
     fn prepare(&mut self, target: &Target, stats: &Mutex<Metrics>) -> Result<String> {
         self.inspect()?;
         if self.owned["profile"] == target.profile {
             stats.lock().unwrap().reused += 1;
         } else {
             if !self.owned.is_null() {
-                if stats.lock().unwrap().blocked {
-                    return Err(Error::Blocked);
-                }
-                self.journal.record(Stage::Unloading)?;
-                if stats.lock().unwrap().blocked {
-                    return Err(Error::Blocked);
-                }
-                let started = Instant::now();
-                self.change(
-                    if self.run.is_some() {
-                        "qualify_unload"
-                    } else {
-                        "sim_unload"
-                    },
-                    json!({"epoch":self.epoch,"instance":self.owned["instance"]}),
-                )?;
-                self.verify(&Value::Null)?;
-                self.journal.record(Stage::Empty)?;
-                self.owned = Value::Null;
-                stats.lock().unwrap().verified_unload_us += started.elapsed().as_micros();
+                self.unload(stats)?;
             }
             self.next = self.next.checked_add(1).ok_or(Error::Blocked)?;
             let intended = json!({
@@ -226,30 +233,51 @@ impl Scheduler {
             );
         }
         let receipt = approval.as_ref().map(|a| {
+            let Some(limits) = &a.limits else {
+                return format!(
+                    "{} operator exclusive identifier-race experimental-idle cleanup",
+                    a.digest
+                );
+            };
             format!(
                 "{} {} {} exclusive identifier-race experimental-idle",
-                a.digest, a.max_requests, a.seconds
+                a.digest, limits.max_requests, limits.seconds
             )
         });
-        let journal = Journal::open(&host.root, &host.config.backends[0], receipt.as_deref())?;
-        host.connect_until(approval.as_ref().map(|a| a.expires))?;
+        let journal = Journal::open(
+            &host.root,
+            &host.config.backends[0],
+            receipt.as_deref(),
+            approval.as_ref().is_some_and(|a| a.limits.is_none()),
+        )?;
+        host.connect_until(
+            approval
+                .as_ref()
+                .and_then(|a| a.limits.as_ref())
+                .map(|l| l.expires),
+        )?;
         let mut session = host.session.take().ok_or(Error::Disconnected)?;
         let (bound, run) = if let Some(a) = &approval {
-            let remaining = a
-                .expires
-                .saturating_duration_since(Instant::now())
-                .as_millis();
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Started {
                 endpoint: SocketAddr,
                 run: String,
             }
-            let started: Started = session.call(
-                "qualify_begin",
-                json!({"endpoint":endpoint,"max_requests":a.max_requests,"remaining_ms":remaining,
-                "exclusive_use":true,"identifier_unload_race":true,"experimental_idle":true}),
-            )?;
+            let mut params = json!({"endpoint":endpoint,"exclusive_use":true,"identifier_unload_race":true,"experimental_idle":true});
+            let method = if let Some(limits) = &a.limits {
+                params["max_requests"] = json!(limits.max_requests);
+                params["remaining_ms"] = json!(
+                    limits
+                        .expires
+                        .saturating_duration_since(Instant::now())
+                        .as_millis()
+                );
+                "qualify_begin"
+            } else {
+                "operator_begin"
+            };
+            let started: Started = session.call(method, params)?;
             if started.run.len() != 48 || !started.run.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(Error::Protocol);
             }
@@ -296,10 +324,25 @@ impl Scheduler {
             gate: Arc::new(Semaphore::new(1)),
         }))
     }
-    pub fn completion_hash(&self) -> Result<String> {
+    pub fn mode(&self) -> &'static str {
+        match &self.approval {
+            None => "simulation",
+            Some(a) if a.limits.is_some() => "qualification",
+            Some(_) => "operator",
+        }
+    }
+    pub fn limits(&self) -> Option<&Limits> {
+        self.approval.as_ref()?.limits.as_ref()
+    }
+    pub fn cleanup_operator(&self) -> Result<String> {
+        if self.mode() != "operator" {
+            return Err(Error::Blocked);
+        }
         {
             let stats = self.stats.lock().unwrap();
             if !stats.draining
+                || stats.blocked
+                || stats.queued != 0
                 || stats.active != 0
                 || stats.failed != 0
                 || stats.admitted != stats.completed
@@ -307,7 +350,12 @@ impl Scheduler {
                 return Err(Error::Blocked);
             }
         }
-        self.backend.lock().unwrap().journal.completion_hash()
+        let mut backend = self.backend.lock().unwrap();
+        backend.inspect()?;
+        if !backend.owned.is_null() {
+            backend.unload(&self.stats)?;
+        }
+        backend.journal.completion_hash()
     }
     pub fn drain(&self) {
         self.stats.lock().unwrap().draining = true;
@@ -332,8 +380,7 @@ impl Scheduler {
         m.queued -= 1;
         waiter.0 = None;
         if self
-            .approval
-            .as_ref()
+            .limits()
             .is_some_and(|a| Instant::now() >= a.expires || m.admitted >= a.max_requests)
         {
             m.blocked = true;
@@ -414,8 +461,7 @@ impl Drop for Lease {
             m.completed += 1;
             if self
                 .scheduler
-                .approval
-                .as_ref()
+                .limits()
                 .is_some_and(|a| m.completed >= a.max_requests)
             {
                 m.blocked = true;

@@ -132,7 +132,7 @@ credentials and consent tokens. Keep local journals and review artifacts private
 
 After building the CLI, simulation fixture and native-live example with the offline suite, run `python -B tests/operator_cli.py -v` for the [operator checks](tests/operator_cli.py). These use disposable directories and loopback peers. The Ctrl+C check creates its own hidden Windows console and verifies that it is private before sending the event. No installed backend, external proxy or model is needed.
 
-Run `python -B tests/live_cli.py -v` for [direct startup acceptance](tests/live_cli.py). This copies the CLI into a disposable package beside a synthetic preset and uses the private supervised peer. Check offline diagnosis, cancelled consent, altered inputs, occupied listener, foreign residency, direct inference and shutdown. The [legacy launcher tests](tests/m4_window.py) also reproduce a matching digest with a hard-linked executable and require actionable rejection before consumption.
+Run `python -B tests/live_cli.py -v` for [direct startup acceptance](tests/live_cli.py). This copies the CLI into a disposable package beside a synthetic preset and uses the private supervised peer. Require prompt return with captured handles closed, a separate PID, private-console Ctrl+C monitor detachment, 35 admissions, a route switch and verified cleanup. Check cancelled consent, invalid inputs, occupied ports, unauthorized internal launches, lost replies, interrupted streams, and busy, changed or replaced residents. A failed stop must never report verified empty. The [legacy launcher tests](tests/m4_window.py) also reproduce a matching digest with a hard-linked executable and require actionable rejection before consumption.
 
 ## Supervised routing
 

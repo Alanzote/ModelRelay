@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler
 from socketserver import TCPServer
 from types import SimpleNamespace
 
-_ROUTES = ("qwen-architect", "qwen-developer")
+_ROUTES = ("architect", "developer")
 _CALL_ID = "call_modelrelay_read"
 _USAGE = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
 
