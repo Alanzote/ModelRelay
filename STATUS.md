@@ -6,13 +6,13 @@ The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one s
 
 ## Current goal
 
-**M4 is in progress.** The [fourth nested run](docs/m4-nested.md#fourth-read-only-run) completed the worker chain and both transitions. Exact handoffs and the closing answer failed. The disposable W01 status exercise is staged. Operator CLI improvements precede the tray. Further [platform permission comparisons](docs/m4-restrictions.md#managed-full-access-comparison) are deferred to integration hardening.
+**M4 is in progress.** The [first W01 coding pilot](docs/w01-status.md) completed both assignments but failed exact handoffs and first-pass compilation. A separate Architect correction passed both smoke tests and the 24-case matrix. O02 and W01 remain open. Operator CLI improvements precede the tray. Further [platform permission comparisons](docs/m4-restrictions.md#managed-full-access-comparison) are deferred to integration hardening.
 
 **M3 supervised routing passed the live P01 sequence.** The [live report](docs/m3-live-routing.md) separates live results, isolated fault coverage and remaining limits. The supervised CLI is experimental. Live byte-for-byte transport parity and destructive fault behavior on this listener are unmeasured. Engine cancellation remains unverified.
 
 **M1 assessment complete with a PARTIAL verdict.** The [approved live run](docs/m1-live-evidence.md) on the 0.4.31+1 desktop baseline passed all seven completed HTTP exchanges, queued cancellation and active HTTP blocking. The independent checker reconciled all 84 records and all three SDK observations. The fixed schedule produced one startup, two transitions and zero same-profile reloads.
 
-**Last confirmed backend state.** The fourth run ended with Architect resident and no active or queued relay requests. LM Studio remained running. The launcher exited and released port 1236.
+**Last confirmed backend state.** W01 last reported Developer resident with no active or queued requests. After the T3 restart both pilot listeners were gone. Current residency and cancellation state are unverified. Do not reuse the consumed window.
 
 **Prior checkpoints.** Isolated release replays passed for both prediction maps. Two [preflights](docs/m3-supervised-qualification.md) stopped before the separately authorized targeted recovery and successful supervised window.
 
@@ -42,7 +42,7 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | I05 | [Standalone skill delivery](docs/m4-role-delivery.md) passed. Nested role delivery failed despite matching receipts. T3 child skill discovery remains open. |
 | O01, O02 | [Live asynchronous wake-up](docs/m4-live-receipts.md) passed. Three of four [nested runs](docs/m4-nested.md) completed the terminal tree. No run satisfied every O02 check. |
 | O03, O04 | PARTIAL. Incomplete receipt rejected and no retry. Both protected inputs remained unchanged. Ambiguous dispatch and mutating scope enforcement remain open. |
-| W01, W02 | [Pilot baseline](docs/m4-nested.md#disposable-coding-pilot-preparation) checked. Worker implementation and release qualification NOT RUN. |
+| W01, W02 | [W01 attempt 1](docs/w01-status.md) rejected. Corrected diagnostic passed. Reproducible Windows release NOT RUN. |
 
 ## Boundaries that still block deployment
 
