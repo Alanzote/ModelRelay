@@ -70,3 +70,18 @@ The [supervised qualification procedure](m3-supervised-qualification.md) still r
 The updated launcher requires a CLI that emits the run ID at startup. Use the executable path in the reviewed plan. Match the status listener to `upstream_port` and the PID to `pid` in the launcher's ready record. Pass its `run_id` to `stop --run`. The launcher releases its public `port` after the child exits. The separate stop file and absolute expiry remain hard limits that can interrupt a stream. Leave enough time to drain before expiry.
 
 Stopping a proxy does not unload a model or stop external LM Studio. A blocked or interrupted operation needs independent resolution. Preserve the journal and do not replay a request or start a fresh window to clear an uncertain operation.
+
+## Live streaming shutdown
+
+On 2026-12-14 the operator authorized one live test on Windows at revision `a1b5fbe`. The release build and qualification plugin ran from a fresh directory with a two-admission limit, a 360-second deadline and OS-assigned loopback ports. The plan digest was `521003374bfe6b6501af940ebb54bbf69e8cfdeb31f364ac26f5d1c1ca2ab093`. The restarted LM Studio process reported empty residency twice before launch.
+
+| Check | Direct observation |
+| --- | --- |
+| Startup | The targeted status matched the launcher PID and upstream listener. No requests were active or queued. |
+| First admission | The Developer profile loaded once. The JSON response passed the arithmetic check. Unqualified status discovered the same run. |
+| Second admission | The client received an SSE event before a separate CLI process issued a targeted stop. Status changed from serving to draining with one active request and zero queued. |
+| Stream completion | The client received 160 JSON events, a terminal finish reason and the final `[DONE]` marker. Both serving intervals ended resident in the journal. |
+| Shutdown | The stop check completed in 2.5 seconds. The stop command and launcher both exited zero. Both listeners disappeared. Repeating the stop returned exit code 1. |
+| External backend | The original LM Studio PID and start time remained unchanged. No unload was recorded. Two read-only observations found the same Developer instance idle with zero queued and all 49 configuration fields matching. The saved settings hash was unchanged. |
+
+This run measured graceful completion of an active stream. It did not establish engine cancellation, atomic exclusion of other clients or the correctness of the streamed text. Ctrl+C and drain timeout were exercised only with isolated fixtures.

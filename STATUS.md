@@ -6,7 +6,7 @@ The [offline regression](TESTING.md) passed all 82 tests, including ten operator
 
 ## Current goal
 
-**Operator CLI passed offline.** Start, status, stop, help and Ctrl+C were exercised with disposable Windows processes and isolated peers. The [operator suite](tests/operator_cli.py) covers ownership, queued requests, streaming, timeouts and blocked recovery. The [launcher suite](tests/m4_window.py) verifies second-terminal shutdown through the public port bridge. Live shutdown against LM Studio was **NOT RUN**.
+**Operator CLI passed offline and in a [live streaming shutdown](docs/operator-cli.md#live-streaming-shutdown).** A second terminal stopped the reviewed qualification run in 2.5 seconds. Both listeners closed and LM Studio retained the Developer resident. The [operator suite](tests/operator_cli.py) covers ownership, queued requests, Ctrl+C, timeouts and blocked recovery. The [launcher suite](tests/m4_window.py) covers second-terminal shutdown through the public port bridge.
 
 **M4 is in progress.** The [first W01 coding pilot](docs/w01-status.md) completed both assignments but failed exact handoffs and first-pass compilation. A separate Architect correction passed both smoke tests and the 24-case matrix. O02 and W01 remain open. Further [platform permission comparisons](docs/m4-restrictions.md#managed-full-access-comparison) are deferred to integration hardening.
 
@@ -14,7 +14,7 @@ The [offline regression](TESTING.md) passed all 82 tests, including ten operator
 
 **M1 assessment complete with a PARTIAL verdict.** The [approved live run](docs/m1-live-evidence.md) on the 0.4.31+1 desktop baseline passed all seven completed HTTP exchanges, queued cancellation and active HTTP blocking. The independent checker reconciled all 84 records and all three SDK observations. The fixed schedule produced one startup, two transitions and zero same-profile reloads.
 
-**Last confirmed backend state.** W01 last reported Developer resident with no active or queued requests. After the T3 restart both pilot listeners were gone. Current residency and cancellation state are unverified. Do not reuse the consumed window.
+**Last confirmed backend state.** On 2026-12-14 the restarted LM Studio process was empty before the fresh CLI window. After shutdown the same process held one Developer instance with all 40 load and nine prediction fields matching. Two observations showed idle with zero queued. The saved settings hash was unchanged. This does not resolve the historical W01 interruption or authorize reuse of either window.
 
 **Prior checkpoints.** Isolated release replays passed for both prediction maps. Two [preflights](docs/m3-supervised-qualification.md) stopped before the separately authorized targeted recovery and successful supervised window.
 
