@@ -7,7 +7,11 @@ use serde_json::{json, value::RawValue};
 use std::{
     io::{Read, Write},
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     time::Duration,
 };
 
@@ -61,6 +65,7 @@ fn exchange(input: &mut impl Write, output: &mut impl Read, body: &[u8]) -> Resu
 
 pub(crate) struct Session {
     child: Child,
+    pub closing: Arc<AtomicBool>,
     requests: Sender<Vec<u8>>,
     replies: Receiver<Result<Vec<u8>>>,
     id: u64,
@@ -90,7 +95,10 @@ impl Session {
         if let Some(root) = std::env::var_os("SystemRoot") {
             command.env("SystemRoot", root);
         }
+        // Console Ctrl+C belongs to the host. Keep the plugin available for idle verification.
+        use std::os::windows::process::CommandExt;
         let mut child = command
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -103,6 +111,7 @@ impl Session {
         let (tx, replies) = mpsc::channel();
         let mut session = Self {
             child,
+            closing: Arc::default(),
             requests,
             replies,
             id: 0,
@@ -166,11 +175,28 @@ impl Session {
         } else {
             limit
         };
+        if self.closing.load(Ordering::Acquire) {
+            return Err(Error::Blocked);
+        }
         self.requests.send(body).map_err(|_| Error::Disconnected)?;
-        let bytes = self.replies.recv_timeout(limit).map_err(|e| match e {
-            mpsc::RecvTimeoutError::Timeout => Error::Timeout,
-            _ => Error::Disconnected,
-        })??;
+        // A qualification load can nominally wait 130 seconds. A blocking
+        // worker must release the owned child when the serving scope ends,
+        // even when the plugin never acknowledges an ambiguous operation.
+        let deadline = std::time::Instant::now() + limit;
+        let bytes = loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() || self.closing.load(Ordering::Acquire) {
+                return Err(Error::Timeout);
+            }
+            match self
+                .replies
+                .recv_timeout(remaining.min(Duration::from_millis(100)))
+            {
+                Ok(result) => break result?,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::Disconnected),
+            }
+        };
         if let Ok(reply) = serde_json::from_slice::<Success>(&bytes) {
             if reply.id == self.id {
                 return serde_json::from_str(reply.result.get()).map_err(|_| Error::Protocol);

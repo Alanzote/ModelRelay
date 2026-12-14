@@ -1,0 +1,327 @@
+//! Per-generation local control. Pipe names are discovery hints, never credentials.
+use crate::{Error, Result, scheduler::Scheduler};
+use serde::{Deserialize, Serialize};
+use std::{
+    net::SocketAddr,
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions},
+    time::timeout,
+};
+use windows_sys::Win32::{
+    Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0},
+    Security::*,
+    System::{Console::*, Pipes::*, Threading::*},
+};
+
+const PREFIX: &str = "ModelRelay-v1-";
+const ROOT: &str = r"\\.\pipe\";
+pub(crate) const DRAIN: Duration = Duration::from_secs(10);
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+unsafe extern "system" fn interrupt(event: u32) -> i32 {
+    if event != CTRL_C_EVENT {
+        return 0;
+    }
+    INTERRUPTED.store(true, Ordering::Release);
+    1
+}
+pub(crate) fn interrupted() -> bool {
+    INTERRUPTED.load(Ordering::Acquire)
+}
+
+struct Handler;
+impl Drop for Handler {
+    fn drop(&mut self) {
+        // SAFETY: unregister the same static callback.
+        unsafe {
+            SetConsoleCtrlHandler(Some(interrupt), 0);
+        }
+    }
+}
+
+// TOKEN_USER includes a pointer into its own buffer. Compare while both buffers
+// remain at their original addresses, aligned for the pointer and inline SID.
+fn user(process: HANDLE, storage: &mut [usize; 128]) -> Result<()> {
+    let mut token = std::ptr::null_mut();
+    let mut len = 0;
+    // SAFETY: valid output pointers and byte capacity. Adopt the returned token once.
+    unsafe {
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return Err(Error::Unverified);
+        }
+        let token = OwnedHandle::from_raw_handle(token);
+        if GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            storage.as_mut_ptr().cast(),
+            std::mem::size_of_val(storage) as u32,
+            &mut len,
+        ) == 0
+        {
+            return Err(Error::Unverified);
+        }
+    }
+    Ok(())
+}
+fn generation(process: HANDLE, pid: u32) -> Result<String> {
+    let [mut start, mut end, mut kernel, mut cpu] = [FILETIME::default(); 4];
+    // SAFETY: all four outputs are distinct writable FILETIMEs.
+    if unsafe { GetProcessTimes(process, &mut start, &mut end, &mut kernel, &mut cpu) } == 0 {
+        return Err(Error::Unverified);
+    }
+    Ok(format!(
+        "{pid}-{:08x}{:08x}",
+        start.dwHighDateTime, start.dwLowDateTime
+    ))
+}
+fn peer(pipe: HANDLE, server: bool) -> Result<(OwnedHandle, String)> {
+    let mut pid = 0;
+    let mut path = vec![0u16; 32768];
+    let mut len = path.len() as u32;
+    let mut ours = [0usize; 128];
+    let mut theirs = [0usize; 128];
+    // SAFETY: the connected pipe stays open throughout verification. Pin the
+    // peer process through the exchange, including the wait for a clean exit.
+    unsafe {
+        let ok = if server {
+            GetNamedPipeServerProcessId(pipe, &mut pid)
+        } else {
+            GetNamedPipeClientProcessId(pipe, &mut pid)
+        };
+        if ok == 0 || pid == 0 {
+            return Err(Error::Unverified);
+        }
+        let raw = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        );
+        if raw.is_null() {
+            return Err(Error::Unverified);
+        }
+        let handle = OwnedHandle::from_raw_handle(raw);
+        user(GetCurrentProcess(), &mut ours)?;
+        user(raw, &mut theirs)?;
+        let sid = |buf: &[usize; 128]| (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        if EqualSid(sid(&ours), sid(&theirs)) == 0
+            || QueryFullProcessImageNameW(raw, 0, path.as_mut_ptr(), &mut len) == 0
+            || !std::env::current_exe()
+                .map_err(|_| Error::Path)?
+                .as_os_str()
+                .encode_wide()
+                .eq(path[..len as usize].iter().copied())
+        {
+            return Err(Error::Unverified);
+        }
+        Ok((handle, generation(raw, pid)?))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Status {
+    pub run_id: String,
+    pub pid: u32,
+    pub mode: String,
+    pub listener: SocketAddr,
+    pub backend: SocketAddr,
+    pub last_verified_profile: Option<String>,
+    pub active: usize,
+    pub queued: usize,
+    pub blocked: bool,
+    pub draining: bool,
+}
+fn pipe_name(id: &str) -> String {
+    format!("{ROOT}{PREFIX}{id}")
+}
+pub(crate) struct Control {
+    pub id: String,
+    task: tokio::task::JoinHandle<()>,
+    _handler: Handler,
+    closing: Arc<AtomicBool>,
+}
+impl Drop for Control {
+    fn drop(&mut self) {
+        self.closing.store(true, Ordering::Release);
+        self.task.abort()
+    }
+}
+impl Control {
+    pub fn failed(&self) -> bool {
+        self.task.is_finished()
+    }
+    pub fn start(s: Arc<Scheduler>, listener: SocketAddr) -> Result<Self> {
+        INTERRUPTED.store(false, Ordering::Release);
+        // SAFETY: static console callback uses only an atomic store.
+        if unsafe { SetConsoleCtrlHandler(Some(interrupt), 1) } == 0 {
+            return Err(Error::Launch);
+        }
+        let handler = Handler;
+        let pid = std::process::id();
+        // SAFETY: borrowed pseudo-handle for this process.
+        let id = generation(unsafe { GetCurrentProcess() }, pid)?;
+        let name = pipe_name(&id);
+        let mut options = ServerOptions::new();
+        options.reject_remote_clients(true);
+        let mut pipe = options
+            .first_pipe_instance(true)
+            .create(&name)
+            .map_err(|_| Error::Busy)?;
+        options.first_pipe_instance(false);
+        let run = id.clone();
+        let closing = s.closing.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                if let Err(error) = pipe.connect().await {
+                    // A probing client can close before ConnectNamedPipe runs.
+                    if error.raw_os_error()
+                        == Some(windows_sys::Win32::Foundation::ERROR_NO_DATA as i32)
+                        && pipe.disconnect().is_ok()
+                    {
+                        continue;
+                    }
+                    break;
+                }
+                let Ok(next) = options.create(&name) else {
+                    break;
+                };
+                let _ = timeout(
+                    Duration::from_secs(1),
+                    exchange(&mut pipe, &run, &s, listener),
+                )
+                .await;
+                pipe = next;
+            }
+        });
+        Ok(Self {
+            id,
+            task,
+            _handler: handler,
+            closing,
+        })
+    }
+}
+async fn exchange(
+    pipe: &mut NamedPipeServer,
+    id: &str,
+    s: &Scheduler,
+    listener: SocketAddr,
+) -> Result<()> {
+    let _client = peer(pipe.as_raw_handle(), false)?;
+    let op = pipe.read_u8().await.map_err(|_| Error::Disconnected)?;
+    match op {
+        0 => (),
+        1 => s.drain(),
+        _ => return Err(Error::Protocol),
+    }
+    let snapshot = {
+        let m = s.stats.lock().unwrap();
+        Status {
+            run_id: id.into(),
+            pid: std::process::id(),
+            mode: if s.approval.is_some() {
+                "qualification"
+            } else {
+                "simulation"
+            }
+            .into(),
+            listener,
+            backend: s.endpoint,
+            last_verified_profile: m.last_loaded_profile.clone(),
+            active: m.active,
+            queued: m.queued,
+            blocked: m.blocked,
+            draining: m.draining,
+        }
+    };
+    let bytes = serde_json::to_vec(&snapshot).map_err(|_| Error::Protocol)?;
+    pipe.write_u32(bytes.len() as u32)
+        .await
+        .map_err(|_| Error::Disconnected)?;
+    pipe.write_all(&bytes)
+        .await
+        .map_err(|_| Error::Disconnected)?;
+    // Keep the instance open until the reader consumes the response.
+    let _ = pipe.read_u8().await;
+    Ok(())
+}
+
+pub fn runs() -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for entry in std::fs::read_dir(ROOT).map_err(|_| Error::File)? {
+        let name = entry.map_err(|_| Error::File)?.file_name();
+        if let Some(id) = name.to_str().and_then(|n| n.strip_prefix(PREFIX))
+            && let Some((pid, time)) = id.split_once('-')
+            && pid.parse::<u32>().is_ok()
+            && time.len() == 16
+            && time.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            ids.push(id.to_owned());
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+pub async fn request(id: &str, stop: bool) -> Result<Status> {
+    if !runs()?.iter().any(|run| run == id) {
+        return Err(Error::Unverified);
+    }
+    let mut pipe = ClientOptions::new()
+        .open(pipe_name(id))
+        .map_err(|_| Error::Disconnected)?;
+    let (process, actual) = peer(pipe.as_raw_handle(), true)?;
+    if actual != id {
+        return Err(Error::Unverified);
+    }
+    let status = timeout(Duration::from_secs(3), async {
+        pipe.write_u8(u8::from(stop))
+            .await
+            .map_err(|_| Error::Disconnected)?;
+        let len = pipe.read_u32().await.map_err(|_| Error::Disconnected)?;
+        if len > 65536 {
+            return Err(Error::Protocol);
+        }
+        let mut bytes = vec![0; len as usize];
+        pipe.read_exact(&mut bytes)
+            .await
+            .map_err(|_| Error::Disconnected)?;
+        let status: Status = serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)?;
+        if status.run_id != id || (stop && !status.draining) {
+            return Err(Error::Unverified);
+        }
+        Ok(status)
+    })
+    .await
+    .map_err(|_| Error::Timeout)??;
+    drop(pipe);
+    if stop {
+        tokio::task::spawn_blocking(move || {
+            let mut code = 0;
+            // SAFETY: wait only on the pinned server handle, never reopen by PID.
+            unsafe {
+                if WaitForSingleObject(process.as_raw_handle(), (DRAIN.as_millis() + 3000) as u32)
+                    != WAIT_OBJECT_0
+                {
+                    return Err(Error::Timeout);
+                }
+                if GetExitCodeProcess(process.as_raw_handle(), &mut code) == 0 || code != 0 {
+                    return Err(Error::Blocked);
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| Error::Launch)??;
+    }
+    Ok(status)
+}

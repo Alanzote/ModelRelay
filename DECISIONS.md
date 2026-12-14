@@ -85,3 +85,9 @@ Role instructions do not restrict the runtime. Require separate evidence for [na
 ## 15. Separate workflow qualification from permission hardening
 
 The operator prioritized a complete nested workflow and a disposable repository pilot. T3 and OpenCode retain native permission decisions. Defer further permission-mode experiments to integration hardening. Keep independent acceptance, scope auditing, native approvals and ownership checks in force. Workflow success provides no evidence of sandboxing. Finish the operator CLI before tray work.
+
+## 16. Keep operator control separate from inference
+
+The [Windows CLI](docs/operator-cli.md) uses a local named pipe per process generation. The PID and creation time identify a run. Pipe discovery alone conveys no authority. Both peers verify the Windows user and executable path using the connected process handles. The controller checks the generation and waits on the original process handle. This assumes a trusted local installation. No stop endpoint is exposed on the inference listener.
+
+Ctrl+C and a verified stop share the scheduler drain path. Queued requests are rejected, the active stream gets a bounded drain interval, and uncertainty remains in the recovery journal. Status reports the last verified profile as history. The CLI never unloads models on exit or stops an external backend.

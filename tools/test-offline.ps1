@@ -52,6 +52,8 @@ try {
                         '--example', 'native-live')
     & python -B tests/supervised.py
     if ($LASTEXITCODE -ne 0) { throw 'Supervised routing against isolated peer failed' }
+    & python -B tests/operator_cli.py
+    if ($LASTEXITCODE -ne 0) { throw 'Operator CLI acceptance failed' }
     & python -B tests/role_contracts.py
     if ($LASTEXITCODE -ne 0) { throw 'Role release acceptance failed' }
     & python -B tests/receipts.py

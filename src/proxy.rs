@@ -198,9 +198,7 @@ pub async fn qualify(
         _endpoint_guard: reserve_endpoint(host.config.backends[0].endpoint.port())?,
         expires,
     };
-    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-        .await
-        .map_err(|_| Error::Endpoint)?;
+    let listener = exclusive_listener(([127, 0, 0, 1], 0).into())?;
     let scheduler = tokio::task::spawn_blocking(move || Scheduler::start(host, Some(approval)))
         .await
         .map_err(|_| Error::Launch)??;
@@ -211,10 +209,37 @@ pub async fn qualify(
         listener,
         scheduler,
     };
-    println!("qualification http://{}", proxy.address()?);
+
     tokio::time::timeout_at(expires.into(), proxy.serve())
         .await
         .map_err(|_| Error::Timeout)?
+}
+
+fn exclusive_listener(addr: SocketAddr) -> Result<TcpListener> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::*;
+    let socket = if addr.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()
+    } else {
+        tokio::net::TcpSocket::new_v6()
+    }
+    .map_err(|_| Error::Endpoint)?;
+    let enabled = 1i32;
+    // SAFETY: live unbound socket, pointer to a four-byte BOOL for this call.
+    if unsafe {
+        setsockopt(
+            socket.as_raw_socket() as usize,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&enabled as *const i32).cast(),
+            4,
+        )
+    } != 0
+    {
+        return Err(Error::Endpoint);
+    }
+    socket.bind(addr).map_err(|_| Error::Endpoint)?;
+    socket.listen(128).map_err(|_| Error::Endpoint)
 }
 
 pub struct Simulation {
@@ -226,7 +251,7 @@ impl Simulation {
         if !addr.ip().is_loopback() {
             return Err(Error::Endpoint);
         }
-        let listener = TcpListener::bind(addr).await.map_err(|_| Error::Endpoint)?;
+        let listener = exclusive_listener(addr)?;
         let scheduler = tokio::task::spawn_blocking(move || Scheduler::start(host, None))
             .await
             .map_err(|_| Error::Launch)??;
@@ -239,18 +264,61 @@ impl Simulation {
         self.listener.local_addr().map_err(|_| Error::Endpoint)
     }
     pub async fn serve(self) -> Result<()> {
+        use crate::control::{Control, DRAIN, interrupted};
+        let address = self.address()?;
+        let control = Control::start(self.scheduler.clone(), address)?;
+        let mode = if self.scheduler.approval.is_some() {
+            "qualification"
+        } else {
+            "simulation"
+        };
+        println!("{mode} http://{address}");
+        eprintln!(
+            "Run {} | listener {address} | backend {} | Ctrl+C or modelrelay stop --run {}",
+            control.id, self.scheduler.endpoint, control.id
+        );
         let connections = Arc::new(Semaphore::new(32));
         loop {
-            let permit = connections
-                .clone()
-                .acquire_owned()
+            if interrupted() || control.failed() || self.scheduler.stats.lock().unwrap().draining {
+                self.scheduler.drain();
+                drop(self.listener);
+                timeout(DRAIN, async {
+                    loop {
+                        {
+                            let stats = self.scheduler.stats.lock().unwrap();
+                            if stats.active == 0 && stats.queued == 0 {
+                                break;
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
                 .await
-                .map_err(|_| Error::Blocked)?;
-            let (socket, _) = self
-                .listener
-                .accept()
-                .await
-                .map_err(|_| Error::Disconnected)?;
+                .map_err(|_| Error::Timeout)?;
+                // Give rejected waiters and the control reply a chance to flush.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if control.failed() || self.scheduler.stats.lock().unwrap().drain_failed {
+                    return Err(Error::Blocked);
+                }
+                return Ok(());
+            }
+            let accept = async {
+                let permit = connections
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| Error::Blocked)?;
+                let (socket, _) = self
+                    .listener
+                    .accept()
+                    .await
+                    .map_err(|_| Error::Disconnected)?;
+                Ok::<_, Error>((permit, socket))
+            };
+            let Ok(accepted) = timeout(Duration::from_millis(25), accept).await else {
+                continue;
+            };
+            let (permit, socket) = accepted?;
             let scheduler = self.scheduler.clone();
             tokio::spawn(async move {
                 let _permit = permit;

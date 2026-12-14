@@ -1,5 +1,6 @@
 //! Backend supervision, diagnostic observations and offline simulation.
 mod config;
+pub mod control;
 mod ipc;
 pub mod proxy;
 mod recovery;

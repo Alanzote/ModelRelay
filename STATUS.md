@@ -1,12 +1,14 @@
 # ModelRelay status
 
-Reviewed 2026-12-13 after [live supervised routing](docs/m3-live-routing.md). The regular plugin remains read-only. A separate [supervised executable](docs/m3-supervised-qualification.md) supports bounded request-driven routing under experimental operator assumptions. Unattended switching and the tray remain open.
+Reviewed 2026-12-14 after [operator CLI acceptance](docs/operator-cli.md). The regular plugin remains read-only. A separate [supervised executable](docs/m3-supervised-qualification.md) supports bounded request-driven routing under experimental operator assumptions. Unattended switching and the tray remain open.
 
-The [offline regression](TESTING.md) passed with nine M2 acceptance tests, one scheduler unit test, 15 simulation tests, eight native lifecycle tests, six native executable tests, six integrated routing tests and 11 supervised CLI tests. The lifecycle spike ran 72 tests. Transport ran 17 in default mode and 24 with the experimental feature, with overlapping coverage. Formatting, check and Clippy passed.
+The [offline regression](TESTING.md) passed all 82 tests, including ten operator checks and four launcher checks. Formatting, check, Clippy and the Windows release build passed. The release CLI also started, inspected and stopped a disposable simulation. Earlier separate spike runs covered 72 lifecycle tests and 17 default and 24 experimental transport tests with overlapping coverage.
 
 ## Current goal
 
-**M4 is in progress.** The [first W01 coding pilot](docs/w01-status.md) completed both assignments but failed exact handoffs and first-pass compilation. A separate Architect correction passed both smoke tests and the 24-case matrix. O02 and W01 remain open. Operator CLI improvements precede the tray. Further [platform permission comparisons](docs/m4-restrictions.md#managed-full-access-comparison) are deferred to integration hardening.
+**Operator CLI passed offline.** Start, status, stop, help and Ctrl+C were exercised with disposable Windows processes and isolated peers. The [operator suite](tests/operator_cli.py) covers ownership, queued requests, streaming, timeouts and blocked recovery. The [launcher suite](tests/m4_window.py) verifies second-terminal shutdown through the public port bridge. Live shutdown against LM Studio was **NOT RUN**.
+
+**M4 is in progress.** The [first W01 coding pilot](docs/w01-status.md) completed both assignments but failed exact handoffs and first-pass compilation. A separate Architect correction passed both smoke tests and the 24-case matrix. O02 and W01 remain open. Further [platform permission comparisons](docs/m4-restrictions.md#managed-full-access-comparison) are deferred to integration hardening.
 
 **M3 supervised routing passed the live P01 sequence.** The [live report](docs/m3-live-routing.md) separates live results, isolated fault coverage and remaining limits. The supervised CLI is experimental. Live byte-for-byte transport parity and destructive fault behavior on this listener are unmeasured. Engine cancellation remains unverified.
 

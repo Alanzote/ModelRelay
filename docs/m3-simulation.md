@@ -4,6 +4,8 @@ The Windows CLI now runs a request-driven HTTP proxy against a separately compil
 
 ## Run it
 
+For a complete PowerShell example with a second-terminal shutdown, see the [operator CLI guide](operator-cli.md). The original `simulate` command is still supported.
+
 From the repository root, run `./tools/test-offline.ps1`. This builds both executables from locked, cached dependencies and runs [the black-box suite](../tests/simulation.py). For an interactive check, run the [M2 example](m2-contract.md#try-it) with the freshly built fixture. Use the directory it creates as the argument to `./target/debug/modelrelay.exe simulate DIRECTORY`. The fixture must be able to bind the example backend port 12345. A conflict fails startup. The CLI prints a separate OS-assigned loopback URL.
 
 - `GET /health` identifies simulation mode. `GET /v1/models` lists configured routes.

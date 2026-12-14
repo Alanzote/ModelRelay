@@ -49,6 +49,8 @@ def window(argv, path, cmd):
             assert ready["ready"] and ready["port"] != ready["upstream_port"]
             assert Path(str(path)+".consumed").read_text().strip() == cmd[-1]
             client = Client("127.0.0.1:%d" % ready["port"], argv[2])
+            client.ready = ready
+            client.launcher = proc
             yield client
         finally:
             if client:
@@ -61,6 +63,28 @@ def window(argv, path, cmd):
 
 
 class Window(unittest.TestCase):
+    def test_second_terminal_stop_releases_bridge(self):
+        with setup() as (s, argv):
+            path = argv[2] / "plan.json"
+            spec = plan(argv)
+            with window(argv, path, command(path, spec)) as c:
+                cli = spec["cli"]
+                run = c.ready["run_id"]
+                status = subprocess.run([cli, "status", "--json", "--run", run],
+                                        capture_output=True, timeout=5, check=True)
+                row = json.loads(status.stdout)
+                self.assertEqual(row["listener"], "127.0.0.1:%d" % c.ready["upstream_port"])
+                self.assertEqual(row["pid"], c.ready["pid"])
+                self.assertNotEqual(row["listener"], c.address)
+                self.assertEqual(c.read(c.send("fast", stream=True)), EVENTS)
+                c.until(completed=1, active=0)
+                subprocess.run([cli, "stop", "--run", run], check=True,
+                               capture_output=True, timeout=15)
+                self.assertEqual(c.launcher.wait(timeout=4), 0)
+                with self.assertRaises(OSError):
+                    c.get()
+                self.assertNotIn("unloadModel", s.calls)
+
     def test_rejection_before_contact(self):
         with setup() as (s, argv):
             path = argv[2] / "plan.json"

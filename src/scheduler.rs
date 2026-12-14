@@ -26,6 +26,9 @@ pub(crate) struct Metrics {
     pub active: usize,
     pub queued: usize,
     pub blocked: bool,
+    pub draining: bool,
+    #[serde(skip)]
+    pub drain_failed: bool,
     pub admitted: u64,
     pub startup: u64,
     pub transitions: u64,
@@ -178,6 +181,7 @@ pub(crate) struct Scheduler {
     pub stats: Mutex<Metrics>,
     backend: Arc<Mutex<Backend>>,
     gate: Arc<Semaphore>,
+    pub closing: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Scheduler {
     pub fn start(mut host: Supervisor, approval: Option<Approval>) -> Result<Arc<Self>> {
@@ -287,15 +291,20 @@ impl Scheduler {
             approval,
             endpoint,
             stats: Mutex::new(stats),
+            closing: backend.session.closing.clone(),
             backend: Arc::new(Mutex::new(backend)),
             gate: Arc::new(Semaphore::new(1)),
         }))
+    }
+    pub fn drain(&self) {
+        self.stats.lock().unwrap().draining = true;
+        self.gate.close();
     }
     pub async fn acquire(self: &Arc<Self>) -> Result<Lease> {
         let start = Instant::now();
         {
             let mut m = self.stats.lock().unwrap();
-            if m.blocked {
+            if m.blocked || m.draining || crate::control::interrupted() {
                 return Err(Error::Blocked);
             }
             if m.queued >= 8 {
@@ -317,7 +326,7 @@ impl Scheduler {
             m.blocked = true;
             self.gate.close();
         }
-        if m.blocked || permit.is_err() {
+        if m.blocked || m.draining || crate::control::interrupted() || permit.is_err() {
             m.blocked_waiters += 1;
             return Err(Error::Blocked);
         }
@@ -401,6 +410,7 @@ impl Drop for Lease {
             }
         } else {
             m.failed += 1;
+            m.drain_failed = m.draining || crate::control::interrupted();
             m.blocked = true;
             self.scheduler.gate.close();
         }

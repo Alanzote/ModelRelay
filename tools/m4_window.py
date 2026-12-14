@@ -146,10 +146,15 @@ async def serve(listener, child):
     match = re.fullmatch(rb"qualification http://127\.0\.0\.1:([1-9][0-9]{0,4})\r?\n", line)
     require(match)
     upstream = int(match[1])
+    # Match the owned child's shutdown hint without forwarding arbitrary stderr.
+    hint = await asyncio.wait_for(child.stderr.readline(), 3)
+    run = re.match(rb"Run ([0-9]+-[a-f0-9]{16}) \| ", hint)
+    require(run and int(run[1].split(b"-")[0]) == child.pid)
     port = listener.getsockname()[1]
     require(upstream <= 65535 and upstream != port and child.returncode is None)
     listener.listen(MAX_PAIRS)
-    print(json.dumps({"ready": True, "port": port, "upstream_port": upstream}), flush=True)
+    print(json.dumps({"ready": True, "port": port, "upstream_port": upstream,
+                      "pid": child.pid, "run_id": run[1].decode("ascii")}), flush=True)
     loop = asyncio.get_running_loop()
     active = set()
 
@@ -194,13 +199,18 @@ async def window(path, digest):
         deadline = time.monotonic() + plan["seconds"]
         child = await asyncio.create_subprocess_exec(
             *argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, limit=256, creationflags=subprocess.CREATE_NO_WINDOW)
+            stderr=subprocess.PIPE, limit=512, creationflags=subprocess.CREATE_NO_WINDOW)
         server = asyncio.create_task(serve(listener, child))
         try:
             while (absent(stop) and time.time() < plan["expires_unix"]
                    and time.monotonic() < deadline):
-                require(child.returncode is None)
                 done, _ = await asyncio.wait([server], timeout=0.05)
+                if child.returncode == 0:
+                    # A verified second-terminal stop drained the upstream.
+                    if done:
+                        server.result()
+                    break
+                require(child.returncode is None)
                 require(not done)
         finally:
             # Windows must cancel the outstanding AcceptEx before closing its handle.
