@@ -35,13 +35,19 @@ def unique(pairs):
     return result
 
 
+class LinkedFileError(ValueError):
+    pass
+
+
 def check_node(path, directory):
     info = path.lstat()
     require(not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
     if directory:
         require(stat.S_ISDIR(info.st_mode))
     else:
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+        require(stat.S_ISREG(info.st_mode))
+        if info.st_nlink != 1:
+            raise LinkedFileError()
 
 
 def checked(path, directory=False):
@@ -237,5 +243,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except LinkedFileError:
+        sys.exit("qualification window blocked: hard-linked file. Stage standalone copies "
+                 "including the CLI, then review a fresh plan.")
     except (Exception, KeyboardInterrupt):
         sys.exit("qualification window blocked or interrupted")

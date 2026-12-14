@@ -2,6 +2,7 @@
 import concurrent.futures
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -63,6 +64,18 @@ def window(argv, path, cmd):
 
 
 class Window(unittest.TestCase):
+    def test_hard_link_diagnostic_before_contact(self):
+        with setup() as (peer, argv):
+            spec = plan(argv)
+            os.link(spec["cli"], argv[2] / "second.exe")
+            path = argv[2] / "plan.json"
+            result = subprocess.run(command(path, spec), capture_output=True, timeout=7)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"hard-linked", result.stderr)
+            self.assertIn(b"standalone", result.stderr)
+            self.assertFalse(Path(str(path) + ".consumed").exists())
+            self.assertEqual(peer.sessions, 0)
+
     def test_second_terminal_stop_releases_bridge(self):
         with setup() as (s, argv):
             path = argv[2] / "plan.json"

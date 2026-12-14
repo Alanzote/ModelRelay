@@ -6,7 +6,7 @@ ModelRelay is a Windows companion for running local coding agents. The goal is t
 
 ## Start here
 
-For an interactive walkthrough, see [Run and stop the Windows CLI](docs/operator-cli.md). Start with `modelrelay --help`. Use `modelrelay status` from a second terminal to identify a running proxy before stopping it.
+With a [prepared operator package](docs/operator-cli.md), run `modelrelay doctor` for offline checks, then `modelrelay start` for supervised use. Run `modelrelay status` or `modelrelay stop` from a second terminal using the same executable. Supplying a directory to `start` selects simulation.
 
 | If you want to… | Read |
 |---|---|

@@ -296,6 +296,19 @@ impl Scheduler {
             gate: Arc::new(Semaphore::new(1)),
         }))
     }
+    pub fn completion_hash(&self) -> Result<String> {
+        {
+            let stats = self.stats.lock().unwrap();
+            if !stats.draining
+                || stats.active != 0
+                || stats.failed != 0
+                || stats.admitted != stats.completed
+            {
+                return Err(Error::Blocked);
+            }
+        }
+        self.backend.lock().unwrap().journal.completion_hash()
+    }
     pub fn drain(&self) {
         self.stats.lock().unwrap().draining = true;
         self.gate.close();

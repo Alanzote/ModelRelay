@@ -2,9 +2,11 @@
 
 Reviewed 2026-12-14 after [operator CLI acceptance](docs/operator-cli.md). The regular plugin remains read-only. A separate [supervised executable](docs/m3-supervised-qualification.md) supports bounded request-driven routing under experimental operator assumptions. Unattended switching and the tray remain open.
 
-The [offline regression](TESTING.md) passed all 82 tests, including ten operator checks and four launcher checks. Formatting, check, Clippy and the Windows release build passed. The release CLI also started, inspected and stopped a disposable simulation. Earlier separate spike runs covered 72 lifecycle tests and 17 default and 24 experimental transport tests with overlapping coverage.
+The [offline regression](TESTING.md) passed 89 tests including six direct startup checks and five launcher checks. A seventh direct check then passed after delaying listen until consent. Formatting, check, Clippy and the Windows release build passed. Earlier separate spike runs covered 72 lifecycle tests and 17 default and 24 experimental transport tests with overlapping coverage.
 
 ## Current goal
+
+**Direct CLI project trial before tray work.** The manual launch failed at the legacy launcher's single-link check on Cargo's CLI image. The digest matched and the plan was never consumed. A standalone [operator package](docs/operator-cli.md) now supports direct supervised startup. Release `doctor` verified the local package and port 1236 from outside the repository. Cancelling startup created no run. Direct routing and graceful stop passed with a private peer. Direct live T3 use on an existing project is **NOT RUN**.
 
 **Operator CLI passed offline and in a [live streaming shutdown](docs/operator-cli.md#live-streaming-shutdown).** A second terminal stopped the reviewed qualification run in 2.5 seconds. Both listeners closed and LM Studio retained the Developer resident. The [operator suite](tests/operator_cli.py) covers ownership, queued requests, Ctrl+C, timeouts and blocked recovery. The [launcher suite](tests/m4_window.py) covers second-terminal shutdown through the public port bridge.
 

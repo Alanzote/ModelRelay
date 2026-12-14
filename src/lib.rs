@@ -2,6 +2,7 @@
 mod config;
 pub mod control;
 mod ipc;
+pub mod live;
 pub mod proxy;
 mod recovery;
 mod scheduler;
@@ -14,6 +15,7 @@ use std::{net::SocketAddr, path::Path, time::Duration};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    Cancelled,
     Busy,
     File,
     Config,

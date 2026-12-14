@@ -123,6 +123,21 @@ impl Journal {
         }
         Ok(Self { file, stage, bytes })
     }
+    pub fn completion_hash(&mut self) -> Result<String> {
+        if !matches!(self.stage, Stage::Empty | Stage::Resident) {
+            return Err(Error::Blocked);
+        }
+        self.file.rewind().map_err(|_| Error::File)?;
+        let mut data = Vec::new();
+        (&mut self.file)
+            .take(self.bytes + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| Error::File)?;
+        if data.len() as u64 != self.bytes {
+            return Err(Error::Unverified);
+        }
+        crate::config::sha256(&data)
+    }
     pub fn stage(&self) -> Stage {
         self.stage
     }

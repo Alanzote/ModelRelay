@@ -11,7 +11,7 @@ use std::{
 };
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 
-fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
+pub(crate) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let file = File::open(path).map_err(|_| Error::File)?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err(Error::File);
@@ -28,6 +28,10 @@ fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
 
 pub fn executable_hash(path: &Path) -> Result<String> {
     let data = read(path, 128 * 1024 * 1024)?;
+    sha256(&data)
+}
+
+pub(crate) fn sha256(data: &[u8]) -> Result<String> {
     let mut digest = [0u8; 32];
     // SAFETY: Windows CNG's SHA-256 pseudo-handle takes no secret. The input
     // is bounded below u32::MAX and both slices live until this call returns.

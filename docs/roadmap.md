@@ -39,6 +39,8 @@ Resolve provider precedence and supported skill installation read-only first. Pr
 
 ### Before the tray · Make the CLI usable by an operator
 
+Require a hands-on project trial with the direct CLI before tray implementation. The operator should be able to diagnose setup, start the reviewed live package, make a T3 request, inspect status and stop without writing a launch plan or running a forwarding script.
+
 The operator reported having to force-close a qualification proxy after help failed to explain shutdown. Address this before starting the tray interface. Provide successful top-level and per-command help, clear usage errors, examples, discoverable start, status and graceful stop commands, and a visible shutdown hint at startup. Distinguish the public listener from its upstream and show the active run, resident, queue and any blocked state.
 
 Verify from another terminal that an operator can discover and stop only the intended owned instance. Test Ctrl+C, drain deadlines, stale ownership, an occupied port, interruption and repeated stop. Preserve external LM Studio, unrelated proxies and uncertain residency. Never equate stopping a listener with clearing a cancellation block.

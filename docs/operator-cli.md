@@ -1,5 +1,40 @@
 # Run and stop the Windows CLI
 
+## Use a prepared package with T3 Code
+
+For this workstation, open PowerShell at the ModelRelay repository root. The staged package lives under `local\operator`. It is private to this machine and excluded from Git.
+
+1. Start the LM Studio server on loopback port 1234. Keep other clients idle. Confirm all previous work has finished and the server is empty. If a previous session left a known idle test model, unload it in LM Studio after confirming it is safe. Stop the old Node proxy if you still have it running on port 1236.
+2. Run the two commands below. The first checks the local package and port offline. The second shows the live session details. Review them and type `START` to consent. Wait for `qualification http://127.0.0.1:1236` and leave this terminal open.
+
+```powershell
+.\local\operator\modelrelay.exe doctor
+.\local\operator\modelrelay.exe start
+```
+
+3. In your existing T3 Code project, create a fresh conversation with the OpenCode provider and choose `modelrelay/qwen-developer`. Try “Read the README and summarize how to run the tests. Do not edit files or execute commands.” The first request loads the model. To exercise a profile change, finish that turn and choose `modelrelay/qwen-architect` in another conversation. The existing provider targets `http://127.0.0.1:1236/v1`. Selecting a route chooses a profile. It does not install role skills or configure delegation.
+4. Finish the turn and press **Ctrl+C** in the first terminal. Alternatively, run these commands in a second PowerShell at the same repository root.
+
+```powershell
+.\local\operator\modelrelay.exe status
+.\local\operator\modelrelay.exe stop
+```
+
+Allow up to ten seconds to drain. LM Studio stays running and retains the last resident. The live session allows up to 32 admissions over 30 minutes. One agent turn can make several requests. Only use this unauthenticated loopback listener on a trusted machine. The idle check is experimental and unloading by identifier can race other clients. Keep the server exclusive to this session.
+
+### If startup fails
+
+- **Port busy** — run `status` from the same executable. Stop your previous relay if appropriate. If another program owns the port, close it through its own controls.
+- **Missing or changed files** — use the prepared executable. A bare Cargo build has no reviewed preset. Do not regenerate hashes to bypass a mismatch.
+- **Occupied or uncertain backend** — confirm the server is running, check activity and resolve prior operations independently. Preserve the run history. Never assume that a client disconnect stopped inference.
+- **Interrupted run** — check `status` first. Each run under `runs/` keeps a journal. A failed read-only startup check records a separate receipt so you can correct the problem and try again. A missing or mismatched receipt blocks startup. Only after independently resolving outstanding work and confirming the relay has exited, archive the affected run directory intact outside `runs/`. Keep all evidence.
+
+### Package layout for maintainers
+
+Use a trusted, writable directory with a standalone release executable. Beside it, place `live/relay.json`, one `live/plugins/<name>/plugin.json` and the corresponding executable. Preserve the reviewed backend executable SHA-256 in the configuration. In `live/pins.json`, set `relay_sha256` and `manifest_sha256` to the independently reviewed lowercase SHA-256 values for the two JSON inputs. Use only these reviewed inputs from a previous run. Never copy runtime history. These local pins detect drift and depend on a trusted package directory. Protect the directory as you would any executable.
+
+## Build for offline development
+
 Open PowerShell at the repository root. Build the CLI and the disposable backend from the approved Cargo cache.
 
 ```powershell

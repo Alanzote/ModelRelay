@@ -142,7 +142,7 @@ fn reply(code: u16, body: serde_json::Value) -> Response<Body> {
 // Existence of a named kernel object prevents another supervising process
 // in a different run directory from qualifying this same loopback port.
 // This cannot exclude direct clients or confer ownership of a resident.
-fn reserve_endpoint(port: u16) -> Result<std::os::windows::io::OwnedHandle> {
+pub(crate) fn reserve_endpoint(port: u16) -> Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
         Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
@@ -190,21 +190,46 @@ pub async fn qualify(
     let path = crate::config::child(&root, "relay.json")?;
     let _pin = crate::config::pin_image(&path, digest)?;
     let host = Supervisor::open(&root, Duration::from_secs(15))?;
+    let guard = reserve_endpoint(host.config.backends[0].endpoint.port())?;
+    let listener = exclusive_listener(([127, 0, 0, 1], 0).into())?;
+    serve_qualification(host, digest, requests, seconds, guard, listener, None)
+        .await
+        .map(|_| ())
+}
+
+pub(crate) async fn serve_qualification(
+    host: Supervisor,
+    digest: &str,
+    requests: u64,
+    seconds: u64,
+    guard: std::os::windows::io::OwnedHandle,
+    listener: TcpListener,
+    operator_root: Option<&std::path::Path>,
+) -> Result<Option<String>> {
     let expires = std::time::Instant::now() + Duration::from_secs(seconds);
     let approval = Approval {
         digest: digest.to_owned(),
         max_requests: requests,
         seconds,
-        _endpoint_guard: reserve_endpoint(host.config.backends[0].endpoint.port())?,
+        _endpoint_guard: guard,
         expires,
     };
-    let listener = exclusive_listener(([127, 0, 0, 1], 0).into())?;
     let scheduler = tokio::task::spawn_blocking(move || Scheduler::start(host, Some(approval)))
         .await
-        .map_err(|_| Error::Launch)??;
+        .map_err(|_| Error::Launch)?
+        .inspect_err(|_| {
+            // No HTTP requests can be admitted until Scheduler::start succeeds.
+            if let Some(root) = operator_root {
+                eprintln!("Could not verify an idle, empty backend. Check the server address, loaded models and other clients. No requests were served.");
+                if crate::live::record_failed_preflight(root).is_err() {
+                    eprintln!("Could not seal preflight history. Preserve this run for review.");
+                }
+            }
+        })?;
     if std::time::Instant::now() >= expires {
         return Err(Error::Timeout);
     }
+    let history = operator_root.map(|_| scheduler.clone());
     let proxy = Simulation {
         listener,
         scheduler,
@@ -212,10 +237,17 @@ pub async fn qualify(
 
     tokio::time::timeout_at(expires.into(), proxy.serve())
         .await
-        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::Timeout)??;
+    history.map(|s| s.completion_hash()).transpose()
 }
 
 fn exclusive_listener(addr: SocketAddr) -> Result<TcpListener> {
+    exclusive_socket(addr)?
+        .listen(128)
+        .map_err(|_| Error::Endpoint)
+}
+
+pub(crate) fn exclusive_socket(addr: SocketAddr) -> Result<tokio::net::TcpSocket> {
     use std::os::windows::io::AsRawSocket;
     use windows_sys::Win32::Networking::WinSock::*;
     let socket = if addr.is_ipv4() {
@@ -239,7 +271,7 @@ fn exclusive_listener(addr: SocketAddr) -> Result<TcpListener> {
         return Err(Error::Endpoint);
     }
     socket.bind(addr).map_err(|_| Error::Endpoint)?;
-    socket.listen(128).map_err(|_| Error::Endpoint)
+    Ok(socket)
 }
 
 pub struct Simulation {

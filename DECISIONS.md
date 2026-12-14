@@ -91,3 +91,7 @@ The operator prioritized a complete nested workflow and a disposable repository 
 The [Windows CLI](docs/operator-cli.md) uses a local named pipe per process generation. The PID and creation time identify a run. Pipe discovery alone conveys no authority. Both peers verify the Windows user and executable path using the connected process handles. The controller checks the generation and waits on the original process handle. This assumes a trusted local installation. No stop endpoint is exposed on the inference listener.
 
 Ctrl+C and a verified stop share the scheduler drain path. Queued requests are rejected, the active stream gets a bounded drain interval, and uncertainty remains in the recovery journal. Status reports the last verified profile as history. The CLI never unloads models on exit or stops an external backend.
+
+## 17. Make supervised startup an operator command before tray work
+
+An operator launch failed because the manual plan pointed at a Cargo hard link. Keep the standalone-file requirement in the historical launcher. For normal supervised use, bind the existing qualification server directly on loopback and use an executable-relative reviewed package. This avoids resolving executable plugins from the project a user happens to be working in. Preserve separate per-run evidence, explicit consent, the qualification limits and the existing simulation syntax. Offline diagnostics must leave the backend untouched.

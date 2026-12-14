@@ -3,6 +3,16 @@ use std::{ffi::OsString, path::Path, process::ExitCode, time::Duration};
 
 const COMMANDS: &[(&str, &str, &str)] = &[
     (
+        "doctor",
+        "[--port PORT]",
+        "Verify the adjacent live preset, history and loopback bind offline. Default 1236, 0 selects an ephemeral port.",
+    ),
+    (
+        "start",
+        "[--port PORT]",
+        "Preview supervised live use (default 1236, 0 ephemeral). Type START only with exclusive access to an idle, empty backend. May load and unload models.",
+    ),
+    (
         "start",
         "DIRECTORY [--port PORT]",
         "Start simulation only on 127.0.0.1. Omit PORT or use 0 for an ephemeral port.",
@@ -68,8 +78,12 @@ fn help(filter: Option<&str>) -> Result<(), Error> {
         Some("qualify") => {
             "modelrelay qualify .\\review RELAY_SHA256 8 600 --exclusive-use --accept-identifier-unload-race --accept-experimental-idle"
         }
-        Some("start") => r"modelrelay start .\simulation --port 8080",
-        _ => "modelrelay start .\\simulation\n  modelrelay status\n  modelrelay stop",
+        Some("doctor") => "modelrelay doctor --port 1236",
+        Some("start") => {
+            r"modelrelay start
+  modelrelay start .\simulation --port 8080"
+        }
+        _ => "modelrelay doctor\n  modelrelay start\n  modelrelay status\n  modelrelay stop",
     };
     println!("\nExample\n  {example}");
     if matches!(
@@ -172,6 +186,18 @@ fn run() -> Result<(), Error> {
     if matches!(rest, [flag] if flag == "--help" || flag == "-h") {
         return help(Some(action));
     }
+    if action == "doctor" || (action == "start" && (rest.is_empty() || rest[0] == "--port")) {
+        let port = match rest {
+            [] => 1236,
+            [flag, value] if flag == "--port" => value
+                .to_str()
+                .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|s| s.parse::<u16>().ok())
+                .ok_or(Error::Config)?,
+            _ => return Err(Error::Config),
+        };
+        return runtime()?.block_on(modelrelay::live::run(port, action == "doctor"));
+    }
     if matches!(rest, [root, ..] if root.to_string_lossy().starts_with('-'))
         && !matches!(action, "status" | "stop")
     {
@@ -238,6 +264,7 @@ fn run() -> Result<(), Error> {
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
+        Err(Error::Cancelled) => ExitCode::FAILURE,
         Err(reason) => {
             eprintln!("blocked ({reason:?})");
             if reason == Error::Config {
