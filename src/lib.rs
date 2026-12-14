@@ -7,7 +7,7 @@ pub mod proxy;
 mod recovery;
 mod scheduler;
 use config::{Config, Plugin, registry};
-pub use config::{Role, Route, executable_hash};
+pub use config::{Role, Route, executable_hash, sha256};
 use ipc::Session;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};

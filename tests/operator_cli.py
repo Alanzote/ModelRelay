@@ -83,7 +83,7 @@ def serving(root, *args, argv=None):
 
 class Operator(unittest.TestCase):
     def test_help_without_configuration(self):
-        commands = "doctor start status watch stop simulate qualify check discover observe".split()
+        commands = "skills doctor start status watch stop simulate qualify check discover observe".split()
         self.assertEqual(command().stdout.strip(), command("--help").stdout.strip())
         for invocation in [(), ("help",), ("--help",), ("-h",)]:
             top = command(*invocation)

@@ -1,22 +1,15 @@
 """Opt-in OpenCode skill delivery through the compiled proxy and isolated native peer."""
 import hashlib
 import json
-import subprocess
-import sys
 import unittest
-from pathlib import Path
 
 import opencode_compat
+import skills_cli
 from fixtures.opencode_peer import _completion, _matching_result
 from supervised import setup, running
 
 ROLES = {"architect": "architect", "coordinator": "developer",
          "developer": "developer"}
-
-
-def render(destination):
-    subprocess.run([sys.executable, "-B", "tools/render_roles.py", destination],
-                   check=True, timeout=10, capture_output=True)
 
 
 def use_public_routes(argv):
@@ -44,12 +37,17 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
 
     def test_skill_bodies_through_proxy(self):
         directory = self.repo / ".opencode" / "skills"
-        directory.parent.mkdir()
-        render(directory)
+        cli, bundle = skills_cli.package(self.repo.parent / "operator")
+        skills_cli.command(cli, "install", self.repo, "APPLY\n")
+        for path in skills_cli.FILES:
+            self.assertEqual((directory / path).read_bytes(), (bundle / path).read_bytes())
         with setup(8) as (backend, argv):
             use_public_routes(argv)
             with running(argv) as client:
                 self.configure("http://" + client.address + "/v1")
+                catalog = {name for name in self.cli("models").splitlines()
+                           if name.startswith("modelrelay/")}
+                self.assertEqual(catalog, {"modelrelay/architect", "modelrelay/developer"})
                 for i, role in enumerate(("architect", "coordinator", "developer", "architect")):
                     name = "modelrelay-" + role
                     route = ROLES[role]
@@ -95,6 +93,9 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
                 self.assertEqual(backend.sessions, 1)
                 self.assertEqual(backend.calls.count("loadModel"), 3)
                 self.assertEqual(backend.calls.count("unloadModel"), 2)
+        skills_cli.command(cli, "uninstall", self.repo, "APPLY\n")
+        for path in skills_cli.FILES:
+            self.assertFalse((directory / path).exists())
 
 
 if __name__ == "__main__":

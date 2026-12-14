@@ -109,3 +109,7 @@ Use `modelrelay/architect` and `modelrelay/developer` in the current provider an
 ## 20. Use Clap for the Windows CLI
 
 Define the public command grammar with Clap derive so parsing, usage, suggestions and help share one source. Keep consent, plugin checks, process authentication and lifecycle policy in the runtime. Hiding the background entry point from help confers no authority. Preserve a successful no-argument help screen and distinguish usage errors from runtime failures.
+
+## 21. Keep skill ownership outside the target project
+
+Ship the rendered, pinned v1 bundle beside the portable CLI. Only three project-local OpenCode role directories belong to this integration. Bind the external receipt to the project path and Windows directory identity. Refuse adoption, recheck state after explicit consent, preserve the preceding bytes for one rollback and block interrupted transactions. No inference, global installation, provider changes or T3 thread creation are part of skill management. A successful installation proves file delivery only.

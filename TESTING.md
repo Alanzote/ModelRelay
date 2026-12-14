@@ -130,6 +130,8 @@ credentials and consent tokens. Keep local journals and review artifacts private
 
 ## Windows operator controls
 
+Run `python -B tests/skills_cli.py -v` after building the debug CLI. The [installer suite](tests/skills_cli.py) uses isolated copies and synthetic project files. It covers preview, cancellation, scope, duplicate names, drift during consent, hard links, junctions, interrupted state, partial failure, simulated prior release upgrade and rollback. The [OpenCode role test](tests/opencode_roles.py) installs through the CLI, checks exact bytes, exercises both routes and all three role bodies through a private peer, and uninstalls. See the [manual trial](docs/project-skills.md) for the separate T3 workflow.
+
 The operator suite checks Clap help for every public command, successful no-argument usage, version output, suggestions and usage exit codes. The supervised suite rejects missing acknowledgements, duplicate flags and out-of-range limits before any backend session or recovery journal is opened. Keep runtime failures distinct from syntax errors.
 
 After building the CLI, simulation fixture and native-live example with the offline suite, run `python -B tests/operator_cli.py -v` for the [operator checks](tests/operator_cli.py). These use disposable directories and loopback peers. The Ctrl+C check creates its own hidden Windows console and verifies that it is private before sending the event. No installed backend, external proxy or model is needed.

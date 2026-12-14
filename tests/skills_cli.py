@@ -1,0 +1,227 @@
+"""Black-box skill management checks, isolated from installed applications."""
+import concurrent.futures
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+PIN = "bf4f9c47990e01670d3437ed7770fe3d68d995edbb0d44aec4c45f0977642194"
+ROLES = ("architect", "coordinator", "developer")
+FILES = tuple(Path("modelrelay-" + role) / "SKILL.md" for role in ROLES)
+
+
+def package(directory, binary=Path("target/debug/modelrelay.exe")):
+    directory.mkdir()
+    cli = directory / "modelrelay.exe"
+    shutil.copyfile(binary, cli)
+    bundle = directory / "skills-v1"
+    subprocess.run([sys.executable, "-B", "tools/render_roles.py", bundle],
+                   check=True, capture_output=True, timeout=10)
+    raw = (bundle / "manifest.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == PIN
+    manifest = json.loads(raw)
+    assert manifest["routes"] == dict(architect="modelrelay/architect",
+                                      developer="modelrelay/developer",
+                                      coordinator="modelrelay/developer")
+    assert manifest["outputs"] == {
+        f.as_posix(): hashlib.sha256((bundle / f).read_bytes()).hexdigest() for f in FILES}
+    return cli, bundle
+
+
+def command(cli, action, project, answer="", ok=True, implicit=False):
+    args = [cli, "skills", action]
+    if not implicit:
+        args.append(project)
+    result = subprocess.run(args, input=answer, capture_output=True, text=True,
+                            cwd=project if implicit else cli.parent, timeout=10)
+    output = result.stdout + result.stderr
+    if (result.returncode == 0) != ok:
+        raise AssertionError((action, result.returncode, output[-400:]))
+    return output
+
+
+def snapshot(root):
+    return {p.relative_to(root): None if p.is_dir() else p.read_bytes() for p in root.rglob("*")}
+
+
+class Skills(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir="local")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.cli, self.bundle = package(self.root / "portable")
+        self.project = self.root / "sample project"
+        self.project.mkdir()
+        self.skills = self.project / ".opencode/skills"
+        self.other = self.skills / "another-skill/SKILL.md"
+        self.other.parent.mkdir(parents=True)
+        self.other.write_bytes(b"private unrelated skill")
+
+    def cmd(self, action, *args, **kwargs):
+        return command(self.cli, action, self.project, *args, **kwargs)
+
+    def check_installed(self):
+        for path in FILES:
+            self.assertEqual((self.skills / path).read_bytes(), (self.bundle / path).read_bytes())
+        self.assertFalse((self.skills / "manifest.json").exists())
+        self.assertEqual(self.other.read_bytes(), b"private unrelated skill")
+
+    def test_plan_decline_and_default_project(self):
+        before = snapshot(self.root)
+        preview = self.cmd("plan", implicit=True)
+        for role in ROLES:
+            self.assertIn("modelrelay-" + role, preview)
+        for answer in ("", "yes\n", "APPLY extra\n"):
+            self.cmd("install", answer, ok=False)
+        self.assertEqual(snapshot(self.root), before)
+        self.cmd("install", "APPLY\n", implicit=True)
+        self.check_installed()
+        self.cmd("status")
+        before = snapshot(self.root)
+        for action in ("install", "update", "plan", "status"):
+            self.cmd(action)
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_uninstall_and_rollback(self):
+        self.cmd("install", "APPLY\n")
+        self.cmd("uninstall", "APPLY\n")
+        self.assertEqual(list(self.skills.iterdir()), [self.other.parent])
+        self.cmd("rollback", "APPLY\n")
+        self.check_installed()
+
+    def test_rollback_install_and_preserve_unrelated_changes(self):
+        self.cmd("install", "APPLY\n")
+        self.other.write_bytes(b"changed after install")
+        self.cmd("rollback", "APPLY\n")
+        self.assertEqual(list(self.skills.iterdir()), [self.other.parent])
+        self.assertEqual(self.other.read_bytes(), b"changed after install")
+
+    def test_never_adopt_identical_files(self):
+        path = FILES[-1]
+        (self.skills / path).parent.mkdir()
+        shutil.copyfile(self.bundle / path, self.skills / path)
+        before = snapshot(self.project)
+        self.cmd("install", "APPLY\n", ok=False)
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_conflict_keeps_every_file(self):
+        self.cmd("install", "APPLY\n")
+        (self.skills / FILES[-1]).write_bytes(b"private user edits")
+        before = snapshot(self.root)
+        for action in ("install", "update", "uninstall", "rollback"):
+            self.assertNotIn("private user edits", self.cmd(action, "APPLY\n", ok=False))
+            self.assertEqual(snapshot(self.root), before)
+
+    def test_unowned_neighbor_within_skill(self):
+        self.cmd("install", "APPLY\n")
+        extra = (self.skills / FILES[1]).parent / "notes.txt"
+        extra.write_bytes(b"unowned")
+        before = snapshot(self.project)
+        self.cmd("uninstall", "APPLY\n", ok=False)
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_invalid_release_cannot_install(self):
+        before = snapshot(self.project)
+        for item in (Path("manifest.json"), *FILES):
+            path = self.bundle / item
+            raw = path.read_bytes()
+            path.write_bytes(raw + b" ")
+            self.cmd("install", "APPLY\n", ok=False)
+            self.assertEqual(snapshot(self.project), before)
+            path.write_bytes(raw)
+
+    def test_hardlinked_file(self):
+        self.cmd("install", "APPLY\n")
+        os.link(self.skills / FILES[0], self.root / "external.md")
+        before = snapshot(self.root)
+        self.cmd("uninstall", "APPLY\n", ok=False)
+        self.assertEqual(snapshot(self.root), before)
+
+    def receipt(self):
+        path, = (self.cli.parent / "skill-state").glob("*/receipt.json")
+        return path
+
+    def test_previous_release_update_and_rollback(self):
+        self.cmd("install", "APPLY\n")
+        # Model a receipt and matching files from the preceding release.
+        path = self.receipt()
+        data = json.loads(path.read_bytes())
+        data["current"]["manifest"] = "f" * 64
+        for item, relative in zip(data["current"]["files"], FILES):
+            item["text"] = item["text"].replace("modelrelay/developer", "modelrelay/old")
+            old = item["text"].encode()
+            item["sha256"] = hashlib.sha256(old).hexdigest()
+            (self.skills / relative).write_bytes(old)
+        path.write_bytes(json.dumps(data).encode())
+        previous = snapshot(self.skills)
+        self.assertIn("stale", self.cmd("plan"))
+        self.cmd("install", "APPLY\n", ok=False)
+        self.cmd("update", "APPLY\n")
+        self.check_installed()
+        self.cmd("rollback", "APPLY\n")
+        self.assertEqual(snapshot(self.skills), previous)
+        self.cmd("rollback", "APPLY\n", ok=False)
+
+    def test_interrupted_state_blocks_writes(self):
+        self.cmd("install", "APPLY\n")
+        pending = self.receipt().with_name("pending.json")
+        pending.write_bytes(b"{")
+        before = snapshot(self.root)
+        self.cmd("uninstall", "APPLY\n", ok=False)
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_edit_during_preview_is_preserved(self):
+        self.cmd("install", "APPLY\n")
+        with subprocess.Popen([self.cli, "skills", "uninstall", self.project],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as proc:
+            def preview():
+                return any(b"APPLY" in line for line in proc.stdout)
+
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                try:
+                    self.assertTrue(pool.submit(preview).result(timeout=5))
+                    (self.skills / FILES[-1]).write_bytes(b"edit during preview")
+                    before = snapshot(self.root)
+                    proc.communicate(b"APPLY\n", timeout=5)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertEqual(snapshot(self.root), before)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
+    def test_partial_uninstall_restores_files(self):
+        self.cmd("install", "APPLY\n")
+        before = snapshot(self.root)
+        # Windows denies deletion of the last file while this read handle is open.
+        with (self.skills / FILES[-1]).open("rb"):
+            self.cmd("uninstall", "APPLY\n", ok=False)
+        self.assertEqual(snapshot(self.root), before)
+        self.cmd("status")
+
+    def test_junction_not_followed(self):
+        # Create a test-owned reparse point. Only remove the junction itself.
+        target = self.root / "elsewhere"
+        target.mkdir()
+        link = self.skills / FILES[-1].parent
+        subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                        "New-Item -ItemType Junction -Path $env:LINK_PATH "
+                        "-Target $env:LINK_TARGET -ErrorAction Stop | Out-Null"],
+                       env=dict(os.environ, LINK_PATH=str(link), LINK_TARGET=str(target)),
+                       check=True, timeout=10)
+        try:
+            self.cmd("install", "APPLY\n", ok=False)
+            self.assertFalse(list(target.iterdir()))
+            self.assertFalse((self.skills / FILES[0]).exists())
+        finally:
+            link.rmdir()
+
+
+if __name__ == "__main__":
+    unittest.main()

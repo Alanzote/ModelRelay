@@ -34,6 +34,18 @@ fn parse_port(value: &str) -> Result<u16, &'static str> {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Manage project-local OpenCode skills
+    #[command(after_long_help = r"Examples:
+  modelrelay skills plan C:\Projects\Example
+  modelrelay skills install C:\Projects\Example
+  modelrelay skills status C:\Projects\Example
+
+Omit PROJECT to use the current directory. Only apply changes between batches.
+Review the preview and type APPLY to confirm. Keep this installation for rollback.")]
+    Skills {
+        #[command(subcommand)]
+        action: crate::skills::Action,
+    },
     /// Verify the adjacent live preset, history and loopback bind offline
     #[command(after_help = "Example: modelrelay doctor --port 1236")]
     Doctor {

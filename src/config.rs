@@ -31,7 +31,10 @@ pub fn executable_hash(path: &Path) -> Result<String> {
     sha256(&data)
 }
 
-pub(crate) fn sha256(data: &[u8]) -> Result<String> {
+pub fn sha256(data: &[u8]) -> Result<String> {
+    if data.len() > u32::MAX as usize {
+        return Err(Error::Integrity);
+    }
     let mut digest = [0u8; 32];
     // SAFETY: Windows CNG's SHA-256 pseudo-handle takes no secret. The input
     // is bounded below u32::MAX and both slices live until this call returns.

@@ -2,6 +2,8 @@
 
 ## Find a command
 
+Use [project skills](project-skills.md) to install or inspect the three roles with `modelrelay skills --help`. Skill management works with the relay stopped.
+
 Run `modelrelay.exe` without arguments for the command list. Use `-h` for a summary, `--help` for full help and `-V` or `--version` for the package version. In PowerShell, prefix the executable with `.\` when running it from its own directory.
 
 ```powershell

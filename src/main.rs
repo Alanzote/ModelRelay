@@ -1,4 +1,5 @@
 mod cli;
+mod skills;
 
 use clap::{CommandFactory, Parser};
 use cli::{Cli, Command};
@@ -118,6 +119,13 @@ fn simulate(root: &Path, port: u16) -> Result<(), Error> {
 
 fn run(command: Command) -> Result<(), Error> {
     let summary = match command {
+        Command::Skills { action } => {
+            return skills::run(action).map_err(|error| {
+                eprintln!("Skills blocked: {error}");
+                // The command already reported a specific diagnostic.
+                Error::Cancelled
+            });
+        }
         Command::Operator { parent } => {
             return runtime()?.block_on(modelrelay::live::background(&parent));
         }

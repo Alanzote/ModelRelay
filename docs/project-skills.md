@@ -1,0 +1,56 @@
+# Project skills and the manual T3 trial
+
+The CLI installs three OpenCode skills into one project. Selecting a model controls hardware routing. Loading a skill gives that conversation its operating instructions. A child needs an explicit handoff from the parent.
+
+| Skill | OpenCode route | Responsibility |
+| --- | --- | --- |
+| `modelrelay-architect` | `modelrelay/architect` | Plan, delegate and independently decide acceptance |
+| `modelrelay-coordinator` | `modelrelay/developer` | Dispatch eligible workers and verify their results |
+| `modelrelay-developer` | `modelrelay/developer` | Perform one scoped assignment |
+
+## Try the prepared project
+
+1. Start the [background relay](operator-cli.md) with exclusive access to an empty LM Studio server. Wait for the run ID.
+2. Open **`<repo-root>\local\skills-pilot`** as its own T3 Code project. It has a separate Git history and no remote. Start a fresh OpenCode conversation using **ModelRelay Architect**. Confirm both ModelRelay entries are available.
+3. Send this single request and keep native approvals in effect.
+
+> Load the modelrelay-architect skill using the skill tool. Read README.md and release.json. Run the project trial exactly once using native T3 delegation. Stop if a skill, route or delegation tool is unavailable. Report the final decision and evidence. Do not implement the task yourself.
+
+4. Expect the Architect to establish a failing baseline and delegate to one Coordinator, who delegates one edit to one Developer. Wait for native completions. The Architect must check the diff, protected files, receipts and test result. A passing implementation alone cannot establish delegation success.
+5. After the final decision, check the project with `git status --short`, `git diff HEAD` and `python -I -B verify.py`. Only `status.py` should have changed. Expect **32/32 passed**. The starter passes **1/32**. Keep the uncommitted result for review. Stop the relay after all work finishes.
+
+If a child stalls, preserve the dispatch ID and reconcile its native state before considering another attempt. Never retry an uncertain delivery. Do not enable broader permissions as a workaround. The trial runs local code in a disposable project. It does not sandbox the models.
+
+## Manage another project
+
+Use the prepared executable from an installation outside the target project. The target must exist. Omit the path to use the shell's current directory.
+
+```powershell
+$relay = '<repo-root>\local\operator\modelrelay.exe'
+$project = '<example-project>'
+& $relay skills plan $project
+& $relay skills install $project
+& $relay skills status $project
+```
+
+Review the destination, proposed file operations and SHA-256 hashes. Type `APPLY` only when the project is idle and you have exclusive access. Close any active task first. Review the new files with Git. Existing conversations may need to be reopened to discover the skills. The CLI does not edit provider configuration, register T3 projects, authorize tools or commit changes.
+
+| Action | Effect |
+| --- | --- |
+| `plan` or `status` | Read-only comparison of the package, project and ownership receipt |
+| `install` | Create three new `.opencode/skills/modelrelay-*/SKILL.md` files, or do nothing if already current |
+| `update` | Upgrade a previous unchanged, owned release |
+| `uninstall` | Remove only unchanged owned files and their role directories |
+| `rollback` | Undo the last applied install, update or uninstall once |
+
+Unrelated skills are preserved. Existing names without a receipt, changed files, unexpected role-directory contents and unsafe links block the operation. Preserve your changes and resolve conflicts before trying again. A Git checkout containing these files on another machine does not transfer ownership.
+
+## Packaging and recovery
+
+For a fresh portable build, put a standalone `modelrelay.exe` in a trusted writable directory outside the project. Run `python -B tools/render_roles.py OUTPUT` from the repository with the new adjacent `skills-v1` directory as OUTPUT. The CLI pins the release manifest and verifies the three role files. No Python runtime is needed to install this packaged bundle.
+
+Keep `skill-state` beside the executable across updates. Each project receipt binds its canonical path and Windows directory identity to the current and previous content. A project move, directory replacement or lost receipt requires manual reconciliation. Backups cover file bytes. Custom ACLs are not restored. Empty shared parent directories can remain after removal.
+
+Each transaction stages individual files and records intent before modifying the project. A normal failure attempts to restore earlier steps. A crash or failed restoration may leave a partial transaction. Preserve the project, receipt and `pending.json` together, stop other writers and inspect the hashes before manual recovery. Never delete pending state to force a retry.
+
+The [standalone OpenCode test](../tests/opencode_roles.py) checks the exact role text delivered through a private peer. Only a manual trial in T3 can verify the effective project, tool availability, native child delivery, decisions and interventions for that session.

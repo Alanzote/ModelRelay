@@ -2,11 +2,11 @@
 
 Reviewed 2026-12-14 after [background CLI acceptance](docs/operator-cli.md#background-operator-acceptance). The operator reported successful profile switches in a project with the prior foreground release. The new operator runs independently until stopped. The regular inspection plugin remains read-only and legacy qualification retains its limits.
 
-The [offline regression](TESTING.md) passed 99 tests after migration to Clap 4.5.23, including 12 operator and 13 background checks. After aligning the executable name across help screens, focused parser checks and release startup, monitor and stop checks passed again against isolated fixtures. The packaged CLI passed offline diagnosis. No live inference was run for the parser change. Five earlier isolated OpenCode checks passed for the renamed catalog, tools and role delivery.
+The [offline regression](TESTING.md) passed 112 tests including 13 project skill management checks, 12 operator checks and 13 background checks. The separate OpenCode role suite passed both checks. The release package passed offline diagnosis. No live inference was run for skill installation.
 
 ## Current goal
 
-**Project skill installation and a user-initiated T3 workflow before the tray.** The [current provider](integrations/opencode/provider-fragment.json) and [role bindings](roles/v1/routes.json) use `modelrelay/architect` and `modelrelay/developer`. The live CLI loaded Developer once, served one request and verified empty after stop. LM Studio remained running. The new catalog and skill selection together in T3 are **NOT RUN**.
+**Ready for the [manual T3 trial](docs/project-skills.md) before the tray.** The release CLI installed three skills into the disposable project at local baseline `15d5137`. With isolated settings and a synthetic backend, standalone OpenCode listed both neutral routes and returned all three exact skill bodies in six requests. The starter passed 1/32 cases and a separate reference implementation passed 32/32. T3 discovery, native delegation and autonomous editing in this trial are **NOT RUN**.
 
 **M4 is in progress.** The [first W01 coding pilot](docs/w01-status.md) completed both assignments but failed exact handoffs and first-pass compilation. A separate Architect correction passed both smoke tests and the 24-case matrix. O02 and W01 remain open. Further [platform permission comparisons](docs/m4-restrictions.md#managed-full-access-comparison) are deferred to integration hardening.
 
@@ -39,7 +39,7 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | P05, P06 | Isolated fault tests passed, including [process interruption](docs/m3-process-recovery.md) and session loss. No live restart. Live metrics reconciled with both histories. |
 | P07 | Temporary 128 verified on both routes, reasoning counts observed and saved 8192 restored. [Prediction audit](docs/m3-live-routing.md#prediction-audit) records configuration and unknown effects. |
 | D01, D02, D03 | NOT RUN. [Service ownership, tray and startup](docs/desktop-installation.md) remain design work. |
-| I01, I02, I03 | NOT RUN. Install, update and rollback need ownership and drift tests. |
+| I01, I02, I03 | Partial. [Project skills](tests/skills_cli.py) passed install, simulated upgrade, rollback, removal and drift checks. General setup, service ownership and provider integration remain open. |
 | I04 | Both routes served live T3 OpenCode reads through the Rust proxy. Catalog and configured limits were checked separately in [standalone OpenCode](docs/m4-opencode.md). |
 | I05 | [Standalone skill delivery](docs/m4-role-delivery.md) passed. Nested role delivery failed despite matching receipts. T3 child skill discovery remains open. |
 | O01, O02 | [Live asynchronous wake-up](docs/m4-live-receipts.md) passed. Three of four [nested runs](docs/m4-nested.md) completed the terminal tree. No run satisfied every O02 check. |
