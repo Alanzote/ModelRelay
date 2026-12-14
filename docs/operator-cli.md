@@ -1,5 +1,17 @@
 # Run and stop the Windows CLI
 
+## Find a command
+
+Run `modelrelay.exe` without arguments for the command list. Use `-h` for a summary, `--help` for full help and `-V` or `--version` for the package version. In PowerShell, prefix the executable with `.\` when running it from its own directory.
+
+```powershell
+.\modelrelay.exe --help
+.\modelrelay.exe start --help
+.\modelrelay.exe help stop
+```
+
+Clap checks the command and options before execution. A usage error returns exit code 2. A suggested correction never runs automatically. Plain `start` previews the background relay. Supplying a directory to `start` selects foreground simulation.
+
 ## Use a prepared package with T3 Code
 
 From PowerShell, open the prepared package and start the background relay.

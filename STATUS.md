@@ -2,7 +2,7 @@
 
 Reviewed 2026-12-14 after [background CLI acceptance](docs/operator-cli.md#background-operator-acceptance). The operator reported successful profile switches in a project with the prior foreground release. The new operator runs independently until stopped. The regular inspection plugin remains read-only and legacy qualification retains its limits.
 
-The [offline regression](TESTING.md) passed 96 tests including 13 background CLI checks. Five additional isolated OpenCode checks passed for the renamed catalog, tools and role delivery. Formatting, Clippy and both Windows release builds passed.
+The [offline regression](TESTING.md) passed 99 tests after migration to Clap 4.5.23, including 12 operator and 13 background checks. After aligning the executable name across help screens, focused parser checks and release startup, monitor and stop checks passed again against isolated fixtures. The packaged CLI passed offline diagnosis. No live inference was run for the parser change. Five earlier isolated OpenCode checks passed for the renamed catalog, tools and role delivery.
 
 ## Current goal
 

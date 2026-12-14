@@ -83,10 +83,15 @@ def serving(root, *args, argv=None):
 
 class Operator(unittest.TestCase):
     def test_help_without_configuration(self):
-        commands = "start status stop simulate qualify check discover observe".split()
+        commands = "doctor start status watch stop simulate qualify check discover observe".split()
+        self.assertEqual(command().stdout.strip(), command("--help").stdout.strip())
         for invocation in [(), ("help",), ("--help",), ("-h",)]:
             top = command(*invocation)
             self.assertFalse(top.stderr)
+            self.assertIn(b"Usage:", top.stdout)
+            self.assertIn(b"Commands:", top.stdout)
+            self.assertNotIn(b"__operator", top.stdout)
+            self.assertNotIn(b"\x1b[", top.stdout)
             for name in commands:
                 self.assertIn(name, top.stdout.decode().lower())
         for name in commands:
@@ -97,6 +102,29 @@ class Operator(unittest.TestCase):
         for flag in ("--exclusive-use", "--accept-identifier-unload-race",
                      "--accept-experimental-idle"):
             self.assertIn(flag.encode(), command("help", "qualify").stdout)
+
+    def test_version_and_suggestions(self):
+        version = command("--version")
+        self.assertRegex(version.stdout.strip(), rb"^modelrelay \d+\.\d+\.\d+")
+        self.assertEqual(command("-V").stdout, version.stdout)
+        self.assertFalse(version.stderr)
+        typo = command("staart", ok=False)
+        self.assertEqual(typo.returncode, 2)
+        self.assertIn(b"start", typo.stderr)
+        self.assertIn(b"Usage:", typo.stderr)
+        self.assertNotIn(b"__operator", typo.stderr)
+
+    def test_argument_errors_before_execution(self):
+        for args in [("watch", "--json"), ("stop", "--json"), ("status", "--json", "--json"),
+                     ("start", "--port", "0", "--port", "0"), ("start", "--port", "65536"),
+                     ("doctor", "--port", "-1"), ("start", "one", "two"),
+                     ("simulate", "one", "--port", "0"), ("check",), ("observe",)]:
+            with self.subTest(args=args):
+                result = command(*args, ok=False)
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(result.stdout)
+                self.assertIn(b"error:", result.stderr)
+                self.assertNotIn(b"Type START", result.stderr)
 
     def test_invalid_usage_is_nonzero(self):
         for args in [("help", "unrecognized"), ("staart",), ("start",),

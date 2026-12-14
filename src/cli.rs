@@ -1,0 +1,130 @@
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    version,
+    bin_name = "modelrelay",
+    about = "ModelRelay - local Windows proxy",
+    after_long_help = r"Examples:
+  modelrelay doctor
+  modelrelay start
+  modelrelay status
+  modelrelay watch
+  modelrelay stop
+
+Use the same executable for status and stop.
+With multiple runs, use modelrelay stop --run ID.
+Ctrl+C closes watch or stops foreground simulation and qualification.
+Use modelrelay help COMMAND for details."
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+fn parse_port(value: &str) -> Result<u16, &'static str> {
+    if value.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(port) = value.parse()
+    {
+        return Ok(port);
+    }
+    Err("expected a decimal port from 0 to 65535")
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// Verify the adjacent live preset, history and loopback bind offline
+    #[command(after_help = "Example: modelrelay doctor --port 1236")]
+    Doctor {
+        /// Use 0 for an ephemeral port
+        #[arg(long, default_value = "1236", value_parser = parse_port)]
+        port: u16,
+    },
+    /// Start the background relay or simulate with DIRECTORY
+    #[command(after_long_help = r"Examples:
+  modelrelay start
+  modelrelay start .\simulation --port 8080
+
+Without DIRECTORY, type START only with exclusive access to an idle, empty backend.
+The relay may load and unload models. Once ready it runs in the background.
+Use modelrelay status and modelrelay stop --run ID. Ctrl+C stops foreground simulation.")]
+    Start {
+        /// Simulation configuration directory
+        directory: Option<PathBuf>,
+        /// Loopback port (default 1236 for background, 0 for simulation)
+        #[arg(long, value_parser = parse_port)]
+        port: Option<u16>,
+    },
+    /// Run a foreground simulation on an ephemeral loopback port
+    #[command(after_help = r"Example: modelrelay simulate .\simulation
+Press Ctrl+C to stop simulation.")]
+    Simulate { directory: PathBuf },
+    /// Show listener, backend, last verified profile and admission state
+    #[command(
+        after_help = "Examples:\n  modelrelay status --json\n  modelrelay status --run ID\n\nResidency may have changed. Use modelrelay stop --run ID to stop a specific run."
+    )]
+    Status {
+        /// Show only this run
+        #[arg(long, value_name = "ID")]
+        run: Option<String>,
+        /// Print machine-readable status
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show status changes once per second
+    #[command(
+        after_help = "Example: modelrelay watch --run ID\nCtrl+C closes this monitor and leaves the background relay running."
+    )]
+    Watch {
+        /// Monitor only this run
+        #[arg(long, value_name = "ID")]
+        run: Option<String>,
+    },
+    /// Drain and stop a run, unloading verified operator models
+    #[command(
+        after_help = "Examples:\n  modelrelay status\n  modelrelay stop --run ID\n\nOperator runs verify and unload only their owned resident. Qualification leaves residents intact. External services stay running."
+    )]
+    Stop {
+        /// Required when multiple runs exist
+        #[arg(long, value_name = "ID")]
+        run: Option<String>,
+    },
+    /// List installed plugin IDs without executing plugins
+    #[command(after_help = r"Example: modelrelay discover .\simulation")]
+    Discover { directory: PathBuf },
+    /// Validate the pinned plugin and inspect for verified empty state
+    #[command(after_help = r"Example: modelrelay check .\simulation")]
+    Check { directory: PathBuf },
+    /// Sample a read-only backend without authorizing changes
+    #[command(after_help = r"Example: modelrelay observe .\review")]
+    Observe { directory: PathBuf },
+    /// Run a bounded, supervised qualification with an approved plan
+    #[command(after_help = r"Example:
+  modelrelay qualify .\review RELAY_SHA256 8 600 --exclusive-use --accept-identifier-unload-race --accept-experimental-idle
+
+Press Ctrl+C to stop qualification. Residents are left intact.")]
+    Qualify {
+        /// Fresh directory containing the reviewed configuration and plugin
+        directory: PathBuf,
+        /// Expected SHA-256 of relay.json
+        relay_sha256: String,
+        /// Request limit (1-32)
+        #[arg(value_parser = clap::value_parser!(u64).range(1..=32))]
+        max_requests: u64,
+        /// Duration limit (1-1800 seconds)
+        #[arg(value_parser = clap::value_parser!(u64).range(1..=1800))]
+        seconds: u64,
+        /// Confirm exclusive backend use
+        #[arg(long, required = true)]
+        exclusive_use: bool,
+        /// Accept the risk of identifier-only unload
+        #[arg(long, required = true)]
+        accept_identifier_unload_race: bool,
+        /// Accept experimental idle detection
+        #[arg(long, required = true)]
+        accept_experimental_idle: bool,
+    },
+    #[command(name = "__operator", hide = true)]
+    Operator { parent: String },
+}

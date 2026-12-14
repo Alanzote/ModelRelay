@@ -105,3 +105,7 @@ Explicit operator stop drains then verifies the exact owned instance against the
 ## 19. Keep public routes independent of physical models
 
 Use `modelrelay/architect` and `modelrelay/developer` in the current provider and versioned role mapping. Coordinator uses the Developer route. Display names omit context lengths. Preserve numeric provider limits, physical model identity and hardware profiles. Historical snapshots and old receipts retain their original meaning. Regenerate role bundles for the new route mapping.
+
+## 20. Use Clap for the Windows CLI
+
+Define the public command grammar with Clap derive so parsing, usage, suggestions and help share one source. Keep consent, plugin checks, process authentication and lifecycle policy in the runtime. Hiding the background entry point from help confers no authority. Preserve a successful no-argument help screen and distinguish usage errors from runtime failures.

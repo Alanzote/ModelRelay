@@ -85,8 +85,7 @@ def reject(argv):
 class Supervised(unittest.TestCase):
     def test_no_contact_without_authority_and_no_second_use(self):
         with setup() as (s, argv):
-            for args in [argv[:-1], argv[:3] + ["0"*64] + argv[4:],
-                         argv[:4] + ["0"] + argv[5:], [CLI, "simulate", argv[2]]]:
+            for args in [argv[:3] + ["0"*64] + argv[4:], [CLI, "simulate", argv[2]]]:
                 reject(args)
             self.assertEqual(s.sessions, 0)
             with running(argv) as c:
@@ -97,6 +96,20 @@ class Supervised(unittest.TestCase):
                 reject(argv)
             reject(argv)
             self.assertEqual(s.sessions, 1)
+
+    def test_invalid_qualification_rejected_by_parser(self):
+        with setup() as (s, argv):
+            invalid = [argv[:i] + argv[i+1:] for i in range(6, 9)]
+            invalid.extend([argv + [FLAGS[0]], argv + ["--unknown"]])
+            for index, value in [(4, "0"), (4, "33"), (5, "0"), (5, "1801")]:
+                invalid.append(argv[:index] + [value] + argv[index+1:])
+            for args in invalid:
+                proc = subprocess.run(args, timeout=5, capture_output=True)
+                self.assertEqual(proc.returncode, 2, proc.stderr[:240])
+                self.assertFalse(proc.stdout)
+                self.assertIn(b"error:", proc.stderr)
+                self.assertFalse((argv[2] / ".modelrelay").exists())
+                self.assertEqual(s.sessions, 0)
 
     def test_refuse_foreign_instance(self):
         with setup() as (s, argv):
