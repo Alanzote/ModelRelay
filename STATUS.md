@@ -6,7 +6,9 @@ The [offline regression](TESTING.md) passed 112 tests including 13 project skill
 
 ## Current goal
 
-**Skills v2 staged offline, awaiting live approval.** [Migration and comparison plan](docs/project-skills.md#move-an-existing-project-to-v2). The separately staged candidate preserves the three names and routes. The installed v1 operator and active project remain untouched. A disposable copy of the released CLI installed v1, then the candidate upgraded, rolled back byte-for-byte and upgraded again. All 14 skill management checks, 12 historical contract and receipt checks, and three focused CLI checks passed. Native reload in an existing conversation, child discovery, live switch counts and speedup remain **NOT RUN**.
+**Skills v2 deployed.** [Live reload and T3 pilot](docs/project-skills.md#live-v2-pilot). An existing standalone OpenCode session reloaded the complete upgraded Architect body. A fresh T3 batch delivered all four role bodies, passed 37 checks and used two profile transitions. Strict acceptance failed because the Coordinator omitted its required receipt and the Architect accepted the result. Repeated repository checks remain. Direct dispatch and matched speed measurements are outstanding.
+
+Offline migration retained the three names and routes. A disposable v1 install upgraded, rolled back byte-for-byte and upgraded again. All 14 skill management checks, 12 historical contract and receipt checks and three focused CLI checks passed.
 
 **[Manual T3 trial](docs/project-skills.md#trial-result) passed functional checks.** Native delegation, complete role delivery and a single autonomous edit improved the result from 1/32 to 32/32. Strict acceptance remains open because the Developer supplied the wrong worker reference and the parents accepted the discrepancy.
 
@@ -50,5 +52,5 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 
 ## Boundaries that still block deployment
 
-- **UNSUPPORTED in the [inspected SDK scope](docs/idle-identity-evidence.md)** — HTTP-to-native cancellation correlation, atomic drain, restart generation, exclusive access and atomic exact-instance unload. Idle with zero queued is a snapshot. Keep uncertain work blocked without retry, unload or gate reset.
+- **UNSUPPORTED in the [inspected SDK scope](docs/idle-identity-evidence.md)** â€” HTTP-to-native cancellation correlation, atomic drain, restart generation, exclusive access and atomic exact-instance unload. Idle with zero queued is a snapshot. Keep uncertain work blocked without retry, unload or gate reset.
 - **Role receipt enforcement.** A worker can repeat a valid digest without receiving the role text. Check the actual handoff against the frozen role and reconcile each result with native identity before granting write access.
