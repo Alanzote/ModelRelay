@@ -21,6 +21,14 @@ The CLI installs three OpenCode skills into one project. Selecting a model contr
 
 If a child stalls, preserve the dispatch ID and reconcile its native state before considering another attempt. Never retry an uncertain delivery. Do not enable broader permissions as a workaround. The trial runs local code in a disposable project. It does not sandbox the models.
 
+## Trial result
+
+On 2026-12-14 the operator initiated a single T3 trial at local baseline `15d5137`. The Architect loaded the installed skill. The Coordinator and Developer each received their complete applicable role body and acknowledged the assignment before work. Native records show one completed chain on the expected routes in approximately 16 minutes. The Developer alone edited `status.py` in the repository. Both parents reran the checks.
+
+Independent review on 2026-12-16 reproduced **32/32 passed** against the original seven byte-identical protected files. The baseline had passed 1/32. HEAD was unchanged, the diff passed whitespace checks and the edit remained uncommitted as requested.
+
+The Architect issued `BATCH_ACCEPTED`. The Developer's final worker reference identified the Coordinator. The native record established who performed the work, but the shared contract requires rejection of mismatched references. Both parents identified the mismatch and treated it as nonblocking. The trial demonstrates successful editing and delegation while leaving strict identity enforcement open. Both parents also wrote temporary journals outside the checkout despite the pilot specifying native dispatch records for journaling.
+
 ## Manage another project
 
 Use the prepared executable from an installation outside the target project. The target must exist. Omit the path to use the shell's current directory.

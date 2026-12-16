@@ -1,12 +1,12 @@
 # ModelRelay status
 
-Reviewed 2026-12-14 after [background CLI acceptance](docs/operator-cli.md#background-operator-acceptance). The operator reported successful profile switches in a project with the prior foreground release. The new operator runs independently until stopped. The regular inspection plugin remains read-only and legacy qualification retains its limits.
+Reviewed 2026-12-16 after the [manual T3 trial](docs/project-skills.md#trial-result). The [background operator](docs/operator-cli.md#background-operator-acceptance) runs independently until stopped. The regular inspection plugin remains read-only and legacy qualification retains its limits.
 
 The [offline regression](TESTING.md) passed 112 tests including 13 project skill management checks, 12 operator checks and 13 background checks. The separate OpenCode role suite passed both checks. The release package passed offline diagnosis. No live inference was run for skill installation.
 
 ## Current goal
 
-**Ready for the [manual T3 trial](docs/project-skills.md) before the tray.** The release CLI installed three skills into the disposable project at local baseline `15d5137`. With isolated settings and a synthetic backend, standalone OpenCode listed both neutral routes and returned all three exact skill bodies in six requests. The starter passed 1/32 cases and a separate reference implementation passed 32/32. T3 discovery, native delegation and autonomous editing in this trial are **NOT RUN**.
+**[Manual T3 trial](docs/project-skills.md#trial-result) passed functional checks.** Native delegation, complete role delivery and a single autonomous edit improved the result from 1/32 to 32/32. Strict acceptance remains open because the Developer supplied the wrong worker reference and the parents accepted the discrepancy.
 
 **M4 is in progress.** The [first W01 coding pilot](docs/w01-status.md) completed both assignments but failed exact handoffs and first-pass compilation. A separate Architect correction passed both smoke tests and the 24-case matrix. O02 and W01 remain open. Further [platform permission comparisons](docs/m4-restrictions.md#managed-full-access-comparison) are deferred to integration hardening.
 
