@@ -6,6 +6,8 @@ The [offline regression](TESTING.md) passed 112 tests including 13 project skill
 
 ## Current goal
 
+**v2.1 reliability investigation.** Two long Architect conversations received the same generic HTTP 400. [Request size investigation](docs/request-size.md) reproduces the error one byte above the relay's 1 MiB input limit. The historical trigger is probable, pending direct rejection diagnostics. No runtime change yet.
+
 **Skills v2 deployed.** [Live reload and T3 pilot](docs/project-skills.md#live-v2-pilot). An existing standalone OpenCode session reloaded the complete upgraded Architect body. A fresh T3 batch delivered all four role bodies, passed 37 checks and used two profile transitions. Strict acceptance failed because the Coordinator omitted its required receipt and the Architect accepted the result. Repeated repository checks remain. Direct dispatch and matched speed measurements are outstanding.
 
 Offline migration retained the three names and routes. A disposable v1 install upgraded, rolled back byte-for-byte and upgraded again. All 14 skill management checks, 12 historical contract and receipt checks and three focused CLI checks passed.
