@@ -231,6 +231,10 @@ Recovery requires a fresh, separately authorized exact-instance decision.
 **Proposed** — A future one-command runner should reproduce the offline checks,
 report skipped prerequisites and keep live work outside the default path.
 
+## v2.1 image input acceptance
+
+Run `python -B tests/opencode_roles.py RoleDelivery.test_image_attachment_and_native_read` after the offline build. The pinned client sends a disposable PNG via attachment and native read through both routes. Check for exactly one matching image data URL at the private backend, absence on the initial tool request, and omission in text-only controls. The peer supplies canned responses, so this checks transport only.
+
 ## v2.1 request and session acceptance
 
 Run `tools/test-offline.ps1` to rebuild the relay and synthetic peers and exercise the [request boundary](docs/request-size.md). The simulation sends fixed-length and chunked requests across the old and new limits, tests concurrent slow uploads, checks aggregate rejection counters and verifies recovery without backend work on rejected inputs.

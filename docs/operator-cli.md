@@ -51,6 +51,12 @@ Keep the unauthenticated loopback listener exclusive to trusted clients. Idle ch
 
 Use a trusted, writable directory with a standalone release executable. Beside it, place `live/relay.json`, one `live/plugins/<name>/plugin.json` and the corresponding executable. Preserve the reviewed backend executable SHA-256 in the configuration. In `live/pins.json`, set `relay_sha256` and `manifest_sha256` to the independently reviewed lowercase SHA-256 values for the two JSON inputs. Use only these reviewed inputs from a previous run. Never copy runtime history. These local pins detect drift and depend on a trusted package directory. Protect the directory as you would any executable.
 
+### Image input on the multimodal preset
+
+The staged [OpenCode fragment](../integrations/opencode/provider-fragment.json) advertises text and image input for both routes. The current skill installer and relay startup leave existing OpenCode settings unchanged. At an approved idle upgrade, back up the effective provider file, check project overrides and review only the two `providers.modelrelay.models.<route>.capabilities.input` lists. For a vision-capable backend use `["text", "image"]`. Keep output text-only. Preserve all unrelated settings. Refresh the catalog and verify a new attachment and a native image read. Restore the previous lists on conflict or failed verification if no intervening edits occurred.
+
+For a text-only model keep the input list text-only. Image bytes encoded as base64 count toward the 8 MiB request ceiling together with the rest of the conversation. An attachment that was previously omitted must be sent again.
+
 ## Build for offline development
 
 Open PowerShell at the repository root. Build the CLI and the disposable backend from the approved Cargo cache.

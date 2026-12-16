@@ -4,6 +4,14 @@
 
 OpenCode plugin owns custom provider registration, route IDs/capabilities/context/output limits, package compatibility and catalog verification. T3 plugin owns orchestration skill/instruction lifecycle, native delegation capability checks and binding to a chosen OpenCode provider instance. Do not make OpenCode subagent orchestration and T3 orchestration overlap. No prior host implementation now. A future combined product can implement both interfaces. T3 may provide multiple agent runtimes; only OpenCode is supported initially.
 
+## Image input in the v2.1 candidate
+
+The previous provider and installed configuration advertised only text input. OpenCode 2.5.1 completed a native PNG read without including the pixels in the next request. Direct attachments also omitted image data. The project override inspected during diagnosis did not define ModelRelay.
+
+Changing only the two route input lists restored byte-exact PNG delivery through the Rust relay to a synthetic backend for both paths on each route. The native read produced a tool result followed by a user image part. Text-only controls omitted the image. Earlier LM Studio records for the reviewed Qwen4 loads showed the multimodal projector loading, and both reviewed templates handle image parts. Live T3 attachment forwarding and model interpretation remain unverified. The user's prior host result is reported evidence.
+
+The [reviewed preset](../integrations/opencode/provider-fragment.json) is model-dependent. A different backend or model needs its own capability check. The generic proxy does not infer vision support or transform images.
+
 ## OpenCode configuration to verify
 
 [M4 compatibility checks](m4-opencode.md) confirmed both package spellings work in isolated OpenCode 2.5.1 sessions. The global file supplies the current checkout's standalone catalog. A disposable project configuration took precedence over the global endpoint. Preserve the existing provider. Managed T3 sessions and end-to-end proxy integration still need verification.

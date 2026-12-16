@@ -1,4 +1,5 @@
 """Opt-in OpenCode skill delivery through the compiled proxy and isolated native peer."""
+import base64
 import hashlib
 import json
 import subprocess
@@ -25,6 +26,54 @@ def use_public_routes(argv):
 
 
 class RoleDelivery(opencode_compat.OpenCodeFixture):
+    def test_image_attachment_and_native_read(self):
+        # One synthetic PNG. Inspect only the backend request in memory.
+        png = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+               "+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        path = self.repo / "pixel.png"
+        path.write_bytes(base64.b64decode(png, validate=True))
+        models = self.provider["models"]
+        for model in models.values():
+            self.assertEqual(model["capabilities"],
+                             dict(input=["text", "image"], output=["text"], tools=True))
+
+        with setup(12) as (backend, argv):
+            use_public_routes(argv)
+            with running(argv) as client:
+                for route, enabled in (("architect", True), ("developer", True),
+                                       ("architect", False)):
+                    if not enabled:
+                        models[route]["capabilities"]["input"] = ["text"]
+                    self.configure("http://" + client.address + "/v1")
+                    for read in (False, True):
+                        observed = []
+
+                        def respond(request, context):
+                            self.assertEqual(context, opencode_compat.ROUTES[route])
+                            images = [part["image_url"]["url"]
+                                      for message in request["messages"]
+                                      if isinstance(message.get("content"), list)
+                                      for part in message["content"]
+                                      if part.get("type") == "image_url"]
+                            observed.append((len(images), images == ["data:image/png;base64," + png]))
+                            kind = "tool_call" if read and len(observed) == 1 else "answer"
+                            return _completion(request["model"], True, kind, str(path), None)
+
+                        backend.chat_reply = respond
+                        args = [] if read else ["--file", str(path)]
+                        output = self.cli("run", "--model", "modelrelay/" + route,
+                                          "--title", "PNG fixture", "--format", "json",
+                                          *args, "Inspect the fixture.")
+                        events = [json.loads(line) for line in output.splitlines() if line]
+                        calls = [e["part"] for e in events if e["type"] == "tool_use"]
+                        self.assertEqual([(c["tool"], c["state"]["status"]) for c in calls],
+                                         [("read", "completed")] if read else [])
+                        expected = [(0, False)] if read else []
+                        expected.append((1, True) if enabled else (0, False))
+                        self.assertEqual(observed, expected, (route, read, enabled))
+                client.until(active=0, queued=0, completed=9, failed=0, transitions=2,
+                             reloads=0, pre_admission_rejections={})
+
     def test_oversize_error_visible_in_opencode(self):
         # JSON escaping grows this synthetic stdin past the wire limit without
         # triggering the client's character-count heuristic first. Deliberately

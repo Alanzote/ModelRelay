@@ -123,3 +123,7 @@ Skills v2 keeps the existing names and routes. The trusted Architect body includ
 Limit a serialized chat request to 8 MiB independently of the token context. This provides eight times the previous headroom for multi-byte content, tools and history. Limit concurrent readers and queued uploads to ten body slots. Preserve the single inference gate, raw nested fields and cancellation behavior. Return specific input errors and count them before admission without retaining inputs. See [request size](docs/request-size.md) for the Windows overrun handling and evidence limits.
 
 Publish a separately pinned v2.1 skill bundle under the same names and routes. Recognize v1 and v2 receipts for explicit upgrades and rollback. Require both the initial child acknowledgement and its verbatim terminal evidence. The Architect retains final acceptance. Only the Architect runs repository-wide baseline and final checks absent drift. No host-side orchestration or automatic upgrade.
+
+## 2026-12-16 - Image input belongs to the OpenCode preset
+
+Declare image input only for routes bound to a reviewed multimodal model. Keep tool support, output type, reasoning compatibility and numeric limits unchanged. The role skills and generic relay do not determine vision capability. Existing installations require an explicit, separately reviewed provider update.
