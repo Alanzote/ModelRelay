@@ -11,7 +11,8 @@ import tempfile
 import unittest
 
 
-PIN = "bf4f9c47990e01670d3437ed7770fe3d68d995edbb0d44aec4c45f0977642194"
+V1_PIN = "bf4f9c47990e01670d3437ed7770fe3d68d995edbb0d44aec4c45f0977642194"
+PIN = "62a3c54a4c392c82f9e9667587e6d6ec3d86aacef6a54e6c16562dc942e7b61b"
 ROLES = ("architect", "coordinator", "developer")
 FILES = tuple(Path("modelrelay-" + role) / "SKILL.md" for role in ROLES)
 
@@ -20,12 +21,13 @@ def package(directory, binary=Path("target/debug/modelrelay.exe")):
     directory.mkdir()
     cli = directory / "modelrelay.exe"
     shutil.copyfile(binary, cli)
-    bundle = directory / "skills-v1"
-    subprocess.run([sys.executable, "-B", "tools/render_roles.py", bundle],
+    bundle = directory / "skills-v2"
+    subprocess.run([sys.executable, "-B", "tools/render_roles_v2.py", bundle],
                    check=True, capture_output=True, timeout=10)
     raw = (bundle / "manifest.json").read_bytes()
     assert hashlib.sha256(raw).hexdigest() == PIN
     manifest = json.loads(raw)
+    assert manifest["version"] == "v2"
     assert manifest["routes"] == dict(architect="modelrelay/architect",
                                       developer="modelrelay/developer",
                                       coordinator="modelrelay/developer")
@@ -65,6 +67,37 @@ class Skills(unittest.TestCase):
 
     def cmd(self, action, *args, **kwargs):
         return command(self.cli, action, self.project, *args, **kwargs)
+
+    def test_v2_standalone_roles(self):
+        _, other = package(self.root / "second")
+        self.assertEqual(snapshot(self.bundle), snapshot(other))
+        manifest = json.loads((self.bundle / "manifest.json").read_bytes())
+        self.assertEqual(set(manifest["inputs"]), {
+            "tools/render_roles_v2.py", *(f.as_posix() for f in Path("roles/v2").iterdir())})
+        architect = (self.bundle / FILES[0]).read_text(encoding="utf8")
+        for child in FILES[1:]:
+            self.assertIn(child.as_posix() + " " + manifest["outputs"][child.as_posix()], architect)
+        for name, digest in manifest["inputs"].items():
+            self.assertEqual(hashlib.sha256(Path(name).read_bytes()).hexdigest(), digest)
+        for role, path in zip(ROLES, FILES):
+            doc = (self.bundle / path).read_text(encoding="utf8")
+            self.assertTrue(doc.startswith("---\nname: modelrelay-" + role + "\n"))
+            self.assertIn("ModelRelay v2 | Active role: " + role.title(), doc)
+            self.assertIn("skill", doc)
+            self.assertNotIn("WAIT_TOKEN", doc)
+            if role == "developer":
+                self.assertNotIn("delegate_task", doc)
+            else:
+                token = "AWAITING_BATCH_RESULT" if role == "architect" else "AWAITING_REMAINING_TASKS"
+                self.assertIn(token, doc)
+                self.assertIn("No more tools", doc)
+            for candidate in ROLES:
+                self.assertEqual("\n# " + candidate.title() + "\n" in doc, candidate == role)
+            self.assertNotIn("modelrelay/qwen-", doc)
+        for path in Path("roles/v2").glob("*.md"):
+            if path.name != "t3-opencode.md":
+                for vendor in ("OpenCode", "T3 Code", "LM Studio", "qwen-"):
+                    self.assertNotIn(vendor, path.read_text(encoding="utf8"))
 
     def check_installed(self):
         for path in FILES:
@@ -149,23 +182,32 @@ class Skills(unittest.TestCase):
 
     def test_previous_release_update_and_rollback(self):
         self.cmd("install", "APPLY\n")
-        # Model a receipt and matching files from the preceding release.
+        # Use the actual previous role bytes and manifest in a disposable receipt.
+        prior = self.root / "v1"
+        subprocess.run([sys.executable, "-B", "tools/render_roles.py", prior],
+                       check=True, capture_output=True, timeout=10)
+        self.assertEqual(hashlib.sha256((prior / "manifest.json").read_bytes()).hexdigest(), V1_PIN)
         path = self.receipt()
         data = json.loads(path.read_bytes())
-        data["current"]["manifest"] = "f" * 64
+        data["current"]["manifest"] = V1_PIN
         for item, relative in zip(data["current"]["files"], FILES):
-            item["text"] = item["text"].replace("modelrelay/developer", "modelrelay/old")
-            old = item["text"].encode()
+            old = (prior / relative).read_bytes()
+            item["text"] = old.decode()
             item["sha256"] = hashlib.sha256(old).hexdigest()
             (self.skills / relative).write_bytes(old)
         path.write_bytes(json.dumps(data).encode())
         previous = snapshot(self.skills)
         self.assertIn("stale", self.cmd("plan"))
+        self.assertIn("v1", self.cmd("status"))
         self.cmd("install", "APPLY\n", ok=False)
+        self.cmd("update", "\n", ok=False)
+        self.assertEqual(snapshot(self.skills), previous)
         self.cmd("update", "APPLY\n")
         self.check_installed()
+        self.assertIn("v2", self.cmd("status"))
         self.cmd("rollback", "APPLY\n")
         self.assertEqual(snapshot(self.skills), previous)
+        self.assertIn("v1", self.cmd("status"))
         self.cmd("rollback", "APPLY\n", ok=False)
 
     def test_interrupted_state_blocks_writes(self):

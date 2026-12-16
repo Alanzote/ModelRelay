@@ -13,7 +13,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
-const PIN: &str = "bf4f9c47990e01670d3437ed7770fe3d68d995edbb0d44aec4c45f0977642194";
+const PIN: &str = "62a3c54a4c392c82f9e9667587e6d6ec3d86aacef6a54e6c16562dc942e7b61b";
+const V1_OUTPUTS: [&str; 3] = [
+    "cde71bdf10721362fc341f354de78e6957ab3d9fbbfe24df444f5c973a8d16d9",
+    "e3d92d1b2b9a6063c4b75f40a78dc4f17feed789d6ca34231e1b2ac0d8528d18",
+    "b4405ab75a968ec716ddd83c607a4b70a415df1c51d1d08550b0cf4b3bdbee2d",
+];
+const V1_PIN: &str = "bf4f9c47990e01670d3437ed7770fe3d68d995edbb0d44aec4c45f0977642194";
 const ROLES: [&str; 3] = [
     "modelrelay-architect",
     "modelrelay-coordinator",
@@ -119,9 +125,14 @@ struct Bundle {
 }
 
 impl Bundle {
-    fn verify(&self) -> Result<()> {
-        if self.manifest.len() != 64 || !self.manifest.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("invalid manifest digest in receipt".into());
+    fn verify(&self, source: &Bundle) -> Result<()> {
+        if self == source {
+            return Ok(());
+        }
+        if self.manifest != V1_PIN
+            || self.files.each_ref().map(|doc| doc.sha256.as_str()) != V1_OUTPUTS
+        {
+            return Err("receipt conflicts with known releases".into());
         }
         for doc in &self.files {
             if digest(doc.text.as_bytes())? != doc.sha256 {
@@ -134,12 +145,12 @@ impl Bundle {
 
 fn package(root: &Path) -> Result<Bundle> {
     if !directory(root)? {
-        return Err("missing adjacent skills-v1 package".into());
+        return Err("missing adjacent skills-v2 package".into());
     }
     let path = root.join("manifest.json");
     let manifest = read(&path)?.ok_or("missing manifest")?;
     if manifest.sha256 != PIN || modelrelay::executable_hash(&path).ok().as_deref() != Some(PIN) {
-        return Err("unreviewed skills-v1 manifest".into());
+        return Err("unreviewed skills-v2 manifest".into());
     }
     let data: serde_json::Value = serde_json::from_str(&manifest.text)?;
     let mut files = Vec::new();
@@ -226,10 +237,11 @@ impl Paths {
         directory(&home)?;
         let home = home.canonicalize()?;
         let state = home.join("skill-state");
-        let package = home.join("skills-v1");
+        let package = home.join("skills-v2");
         if home.starts_with(&project)
             || project.starts_with(&state)
             || project.starts_with(&package)
+            || project.starts_with(home.join("skills-v1"))
         {
             return Err(
                 "keep the portable installation and skill state outside the project".into(),
@@ -251,7 +263,7 @@ impl Paths {
         })
     }
 
-    fn receipt(&self) -> Result<Receipt> {
+    fn receipt(&self, source: &Bundle) -> Result<Receipt> {
         let path = self.state.join("receipt.json");
         if directory(&self.state)?
             && let Some(doc) = read(&path)?
@@ -264,7 +276,7 @@ impl Paths {
                 return Err("stale ownership receipt".into());
             }
             for bundle in receipt.current.iter().chain(&receipt.previous) {
-                bundle.verify()?;
+                bundle.verify(source)?;
             }
             return Ok(receipt);
         }
@@ -418,7 +430,7 @@ fn apply(paths: &Paths, old: &Receipt, new: &Receipt, source: &Bundle) -> Result
     stage(&pending, &bytes)?;
     let mut done = Vec::new();
     let result = (|| -> Result<()> {
-        if paths.receipt()? != *old || package(&paths.package)? != *source {
+        if paths.receipt(source)? != *old || package(&paths.package)? != *source {
             return Err("receipt or package changed after preview".into());
         }
         check_targets(paths, old, &new.current, false)?;
@@ -435,7 +447,9 @@ fn apply(paths: &Paths, old: &Receipt, new: &Receipt, source: &Bundle) -> Result
             }
         }
         check_targets(paths, new, &new.current, false)?;
-        if paths.receipt()? != *old || read(&pending)?.is_none_or(|d| d.text.as_bytes() != bytes) {
+        if paths.receipt(source)? != *old
+            || read(&pending)?.is_none_or(|d| d.text.as_bytes() != bytes)
+        {
             return Err("transaction state changed".into());
         }
         fs::rename(&pending, paths.state.join("receipt.json"))?;
@@ -456,6 +470,14 @@ fn apply(paths: &Paths, old: &Receipt, new: &Receipt, source: &Bundle) -> Result
     Ok(())
 }
 
+fn installed_version(bundle: &Option<Bundle>) {
+    match bundle {
+        Some(b) if b.manifest == V1_PIN => println!("Installed v1  {V1_PIN}"),
+        Some(_) => println!("Installed v2  {PIN}"),
+        None => println!("No managed skills installed."),
+    }
+}
+
 pub fn run(action: Action) -> Result<()> {
     use Action::*;
     let arg = match &action {
@@ -464,7 +486,7 @@ pub fn run(action: Action) -> Result<()> {
     let paths = Paths::new(arg)?;
     println!("Skills directory  {}", paths.skills.display());
     let source = package(&paths.package)?;
-    println!("Release v1  {PIN}");
+    println!("Available release v2  {PIN}");
     if directory(&paths.state)? && read(&paths.state.join("pending.json"))?.is_some() {
         return Err(format!(
             "active or interrupted transaction. Preserve {} for recovery",
@@ -472,13 +494,7 @@ pub fn run(action: Action) -> Result<()> {
         )
         .into());
     }
-    let old = paths.receipt()?;
-    if let Some(current) = &old.current
-        && current.manifest == PIN
-        && current != &source
-    {
-        return Err("receipt conflicts with pinned package".into());
-    }
+    let old = paths.receipt(&source)?;
     let desired = match action {
         Uninstall(_) => None,
         Rollback(_) if old.reversible => old.previous.clone(),
@@ -486,6 +502,7 @@ pub fn run(action: Action) -> Result<()> {
         _ => Some(source.clone()),
     };
     check_targets(&paths, &old, &desired, true)?;
+    installed_version(&old.current);
     match action {
         Plan(_) | Status(_) => {
             match old.current {
@@ -530,7 +547,7 @@ pub fn run(action: Action) -> Result<()> {
         return Err("confirmation declined".into());
     }
     if Paths::new(arg)?.project != paths.project
-        || paths.receipt()? != old
+        || paths.receipt(&source)? != old
         || package(&paths.package)? != source
     {
         return Err("project, receipt or package changed after confirmation".into());
@@ -542,8 +559,11 @@ pub fn run(action: Action) -> Result<()> {
         new.transaction,
         paths.state.display()
     );
+    installed_version(&new.current);
     if new.current.is_some() {
-        println!("Open a fresh OpenCode conversation in this project to check skill availability.");
+        println!(
+            "Before new work, reload the installed Architect skill in an idle project. Start a fresh conversation if the catalog is stale."
+        );
     }
     Ok(())
 }

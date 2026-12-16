@@ -6,6 +6,8 @@ The [offline regression](TESTING.md) passed 112 tests including 13 project skill
 
 ## Current goal
 
+**Skills v2 staged offline, awaiting live approval.** [Migration and comparison plan](docs/project-skills.md#move-an-existing-project-to-v2). The separately staged candidate preserves the three names and routes. The installed v1 operator and active project remain untouched. A disposable copy of the released CLI installed v1, then the candidate upgraded, rolled back byte-for-byte and upgraded again. All 14 skill management checks, 12 historical contract and receipt checks, and three focused CLI checks passed. Native reload in an existing conversation, child discovery, live switch counts and speedup remain **NOT RUN**.
+
 **[Manual T3 trial](docs/project-skills.md#trial-result) passed functional checks.** Native delegation, complete role delivery and a single autonomous edit improved the result from 1/32 to 32/32. Strict acceptance remains open because the Developer supplied the wrong worker reference and the parents accepted the discrepancy.
 
 **M4 is in progress.** The [first W01 coding pilot](docs/w01-status.md) completed both assignments but failed exact handoffs and first-pass compilation. A separate Architect correction passed both smoke tests and the 24-case matrix. O02 and W01 remain open. Further [platform permission comparisons](docs/m4-restrictions.md#managed-full-access-comparison) are deferred to integration hardening.

@@ -113,3 +113,7 @@ Define the public command grammar with Clap derive so parsing, usage, suggestion
 ## 21. Keep skill ownership outside the target project
 
 Ship the rendered, pinned v1 bundle beside the portable CLI. Only three project-local OpenCode role directories belong to this integration. Bind the external receipt to the project path and Windows directory identity. Refuse adoption, recheck state after explicit consent, preserve the preceding bytes for one rollback and block interrupted transactions. No inference, global installation, provider changes or T3 thread creation are part of skill management. A successful installation proves file delivery only.
+
+## 22. Minimize role transfers and repeated checks
+
+Skills v2 keeps the existing names and routes. The trusted Architect body includes the expected hashes of its two child files. Native skill loading and short assignments replace generated copies of downstream contracts. The parent assigns a stable worker reference before dispatch. Only the native record supplies actual dispatch IDs. Reconcile them on wake, reject mismatches and use no additional tools between dispatch and wake. Preserve scoped conflict checks and independent final acceptance. This is a role contract, with no runtime enforcement or proven latency improvement yet.

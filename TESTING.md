@@ -130,6 +130,8 @@ credentials and consent tokens. Keep local journals and review artifacts private
 
 ## Windows operator controls
 
+For an offline v2 migration check use `cargo build --locked --offline` and `python -B tests/skills_cli.py`. It renders both pinned releases and checks the three stable names, downstream hashes, role separation, v1 upgrade and one-step rollback. The v1 receipt and handoff tools remain historical and cannot establish v2 skill delivery. Use the [separate comparison plan](docs/project-skills.md#pending-live-comparison) for the approval-gated live trial.
+
 Run `python -B tests/skills_cli.py -v` after building the debug CLI. The [installer suite](tests/skills_cli.py) uses isolated copies and synthetic project files. It covers preview, cancellation, scope, duplicate names, drift during consent, hard links, junctions, interrupted state, partial failure, simulated prior release upgrade and rollback. The [OpenCode role test](tests/opencode_roles.py) installs through the CLI, checks exact bytes, exercises both routes and all three role bodies through a private peer, and uninstalls. See the [manual trial](docs/project-skills.md) for the separate T3 workflow.
 
 The operator suite checks Clap help for every public command, successful no-argument usage, version output, suggestions and usage exit codes. The supervised suite rejects missing acknowledgements, duplicate flags and out-of-range limits before any backend session or recovery journal is opened. Keep runtime failures distinct from syntax errors.

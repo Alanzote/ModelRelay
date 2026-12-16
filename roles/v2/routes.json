@@ -1,0 +1,5 @@
+{
+  "architect": "modelrelay/architect",
+  "coordinator": "modelrelay/developer",
+  "developer": "modelrelay/developer"
+}
