@@ -130,7 +130,7 @@ credentials and consent tokens. Keep local journals and review artifacts private
 
 ## Windows operator controls
 
-For an offline v2 migration check use `cargo build --locked --offline` and `python -B tests/skills_cli.py`. It renders both pinned releases and checks the three stable names, downstream hashes, role separation, v1 upgrade and one-step rollback. The v1 receipt and handoff tools remain historical and cannot establish v2 skill delivery. Use the [separate comparison plan](docs/project-skills.md#pending-live-comparison) for the approval-gated live trial.
+For an offline v2.1 migration check use `cargo build --locked --offline` and `python -B tests/skills_cli.py`. It renders all three pinned releases and checks the three stable names, downstream hashes, role separation, v1 and v2 upgrades and one-step rollback. The v1 receipt and handoff tools remain historical and cannot establish v2.1 skill delivery. Use the [separate comparison plan](docs/project-skills.md#pending-live-comparison) for the approval-gated live trial.
 
 Run `python -B tests/skills_cli.py -v` after building the debug CLI. The [installer suite](tests/skills_cli.py) uses isolated copies and synthetic project files. It covers preview, cancellation, scope, duplicate names, drift during consent, hard links, junctions, interrupted state, partial failure, simulated prior release upgrade and rollback. The [OpenCode role test](tests/opencode_roles.py) installs through the CLI, checks exact bytes, exercises both routes and all three role bodies through a private peer, and uninstalls. See the [manual trial](docs/project-skills.md) for the separate T3 workflow.
 
@@ -230,3 +230,9 @@ Recovery requires a fresh, separately authorized exact-instance decision.
 
 **Proposed** — A future one-command runner should reproduce the offline checks,
 report skipped prerequisites and keep live work outside the default path.
+
+## v2.1 request and session acceptance
+
+Run `tools/test-offline.ps1` to rebuild the relay and synthetic peers and exercise the [request boundary](docs/request-size.md). The simulation sends fixed-length and chunked requests across the old and new limits, tests concurrent slow uploads, checks aggregate rejection counters and verifies recovery without backend work on rejected inputs.
+
+With the pinned Windows OpenCode client already installed, run `python -B tests/opencode_roles.py -v` separately. It uses a private standalone home and synthetic backend. One session crosses 1 MiB, receives a synthetic high usage count and resumes after native compaction with a fixture summary. Escaped synthetic input tests the client-visible 413 diagnostic when no valid summary is available. No live backend is needed. Actual summary quality, T3 display and live agent behavior require separate trials.

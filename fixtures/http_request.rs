@@ -7,7 +7,8 @@ use std::{
 };
 pub(crate) fn request(socket: &mut TcpStream) -> Option<Value> {
     const HEADER: usize = 16 * 1024;
-    const BODY: usize = 4 * 1024 * 1024;
+    // Allow the full 8 MiB ingress fixture plus rewritten model and output fields.
+    const BODY: usize = 8 * 1024 * 1024 + 4096;
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut bytes = Vec::new();
     let mut chunk = [0; 8192];

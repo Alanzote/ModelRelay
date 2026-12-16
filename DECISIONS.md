@@ -117,3 +117,9 @@ Ship the rendered, pinned v1 bundle beside the portable CLI. Only three project-
 ## 22. Minimize role transfers and repeated checks
 
 Skills v2 keeps the existing names and routes. The trusted Architect body includes the expected hashes of its two child files. Native skill loading and short assignments replace generated copies of downstream contracts. The parent assigns a stable worker reference before dispatch. Only the native record supplies actual dispatch IDs. Reconcile them on wake, reject mismatches and use no additional tools between dispatch and wake. Preserve scoped conflict checks and independent final acceptance. This is a role contract, with no runtime enforcement or proven latency improvement yet.
+
+## 2026-12-16 ? v2.1 request limits and role receipts
+
+Limit a serialized chat request to 8 MiB independently of the token context. This provides eight times the previous headroom for multi-byte content, tools and history. Limit concurrent readers and queued uploads to ten body slots. Preserve the single inference gate, raw nested fields and cancellation behavior. Return specific input errors and count them before admission without retaining inputs. See [request size](docs/request-size.md) for the Windows overrun handling and evidence limits.
+
+Publish a separately pinned v2.1 skill bundle under the same names and routes. Recognize v1 and v2 receipts for explicit upgrades and rollback. Require both the initial child acknowledgement and its verbatim terminal evidence. The Architect retains final acceptance. Only the Architect runs repository-wide baseline and final checks absent drift. No host-side orchestration or automatic upgrade.

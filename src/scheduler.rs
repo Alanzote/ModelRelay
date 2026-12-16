@@ -24,6 +24,7 @@ pub(crate) struct Limits {
 
 #[derive(Default, Serialize)]
 pub(crate) struct Metrics {
+    pub pre_admission_rejections: BTreeMap<&'static str, u64>,
     pub startup_stage: Option<Stage>,
     pub startup_resident: bool,
     pub active: usize,
@@ -186,6 +187,7 @@ pub(crate) struct Scheduler {
     pub endpoint: SocketAddr,
     pub approval: Option<Approval>,
     pub stats: Mutex<Metrics>,
+    pub body_slots: Semaphore,
     backend: Arc<Mutex<Backend>>,
     gate: Arc<Semaphore>,
     pub closing: Arc<std::sync::atomic::AtomicBool>,
@@ -319,6 +321,8 @@ impl Scheduler {
             approval,
             endpoint,
             stats: Mutex::new(stats),
+            // Active + eight FIFO waiters + one reader to reach queue-full handling.
+            body_slots: Semaphore::new(10),
             closing: backend.session.closing.clone(),
             backend: Arc::new(Mutex::new(backend)),
             gate: Arc::new(Semaphore::new(1)),

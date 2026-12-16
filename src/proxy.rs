@@ -4,7 +4,7 @@ use crate::{
     scheduler::{Approval, Lease, Scheduler},
 };
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
+use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{
     Request, Response,
     body::Incoming,
@@ -433,6 +433,69 @@ async fn serve_one(socket: TcpStream, scheduler: Arc<Scheduler>) {
     }
 }
 
+const BODY_LIMIT: usize = 8 * 1024 * 1024;
+
+fn reject(s: &Scheduler, status: u16, code: &'static str, message: &str) -> Response<Body> {
+    *s.stats
+        .lock()
+        .unwrap()
+        .pre_admission_rejections
+        .entry(code)
+        .or_default() += 1;
+    reply(
+        status,
+        json!({"error":{"message":message,"type":if status == 429 {"rate_limit_error"} else {"invalid_request_error"},"param":null,"code":code}}),
+    )
+}
+
+fn oversized(s: &Scheduler) -> Response<Body> {
+    reject(
+        s,
+        413,
+        "request_too_large",
+        &format!(
+            "Request exceeds {BODY_LIMIT} bytes. Compact the conversation or start a fresh session with a concise handoff."
+        ),
+    )
+}
+
+enum BodyFailure {
+    TooLarge,
+    Read,
+}
+
+// Copy frames directly so tiny chunks cannot accumulate per-frame metadata.
+async fn read_body(
+    mut incoming: Incoming,
+    declared_oversize: bool,
+) -> std::result::Result<Vec<u8>, BodyFailure> {
+    let mut bytes = Vec::new();
+    let mut received = 0;
+    while let Some(frame) = incoming.frame().await {
+        if let Ok(data) = frame.map_err(|_| BodyFailure::Read)?.into_data() {
+            // Closing mid-upload can reset the Windows socket before the client
+            // reads the 413. Discard a bounded overrun under the same deadline.
+            received += data.len();
+            if received > 2 * BODY_LIMIT {
+                return Err(BodyFailure::TooLarge);
+            }
+            if declared_oversize || received > BODY_LIMIT {
+                continue;
+            }
+            let needed = bytes.len() + data.len();
+            if needed > bytes.capacity() {
+                bytes.reserve_exact(needed.next_power_of_two() - bytes.len());
+            }
+            bytes.extend_from_slice(&data);
+        }
+    }
+    if declared_oversize || received > BODY_LIMIT {
+        Err(BodyFailure::TooLarge)
+    } else {
+        Ok(bytes)
+    }
+}
+
 async fn handle(
     request: Request<Incoming>,
     s: Arc<Scheduler>,
@@ -459,28 +522,84 @@ async fn handle(
     if request.headers().contains_key("content-encoding")
         || request.headers().contains_key("upgrade")
     {
-        return Err(Error::Config);
+        return Ok(reject(
+            &s,
+            400,
+            "unsupported_headers",
+            "Content encoding and protocol upgrades are unsupported.",
+        ));
     }
-    let bytes = timeout(
+    let declared_oversize = request
+        .headers()
+        .get("content-length")
+        .and_then(|h| h.to_str().ok()?.parse::<u64>().ok())
+        .is_some_and(|n| n > BODY_LIMIT as u64);
+    if declared_oversize && request.headers().contains_key("expect") {
+        return Ok(oversized(&s));
+    }
+    // Hold through queueing and upload. At most 80 MiB of input payload,
+    // plus transient parse copies and one gated upstream serialization.
+    let Ok(_slot) = s.body_slots.try_acquire() else {
+        return Ok(reject(
+            &s,
+            429,
+            "body_budget_exhausted",
+            "Too many concurrent request bodies.",
+        ));
+    };
+    let bytes = match timeout(
         Duration::from_secs(5),
-        Limited::new(request.into_body(), 1024 * 1024).collect(),
+        read_body(request.into_body(), declared_oversize),
     )
     .await
-    .map_err(|_| Error::Config)?
-    .map_err(|_| Error::Config)?
-    .to_bytes();
-    let mut fields = serde_json::from_slice::<Fields>(&bytes)
-        .map_err(|_| Error::Config)?
-        .0;
-    let route: String = serde_json::from_str(fields.remove("model").ok_or(Error::Config)?.get())
-        .map_err(|_| Error::Config)?;
-    let target = s.routes.get(&route).ok_or(Error::Config)?;
+    {
+        _ if declared_oversize => return Ok(oversized(&s)),
+        Err(_) => return Ok(reject(&s, 408, "body_timeout", "Request body timed out.")),
+        Ok(Err(BodyFailure::TooLarge)) => return Ok(oversized(&s)),
+        Ok(Err(BodyFailure::Read)) => {
+            return Ok(reject(
+                &s,
+                400,
+                "body_read_error",
+                "Could not read request body.",
+            ));
+        }
+        Ok(Ok(bytes)) => bytes,
+    };
+    let Ok(Fields(mut fields)) = serde_json::from_slice(&bytes) else {
+        return Ok(reject(
+            &s,
+            400,
+            "invalid_json",
+            "Expected a JSON object with up to 4096 unique top-level fields.",
+        ));
+    };
+    drop(bytes);
+    let Some(route) = fields
+        .remove("model")
+        .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+    else {
+        return Ok(reject(&s, 400, "invalid_model", "Expected a model string."));
+    };
+    let Some(target) = s.routes.get(&route) else {
+        return Ok(reject(&s, 400, "unknown_route", "Unknown model route."));
+    };
+    let invalid_generation = || {
+        Ok(reject(
+            &s,
+            400,
+            "invalid_generation",
+            "Invalid generation parameters.",
+        ))
+    };
     let mut found = false;
     for key in ["max_tokens", "max_completion_tokens"] {
         if let Some(v) = fields.get_mut(key) {
-            let limit: u64 = serde_json::from_str(v.get()).map_err(|_| Error::Config)?;
+            let Ok(limit) = serde_json::from_str::<u64>(v.get()) else {
+                return invalid_generation();
+            };
             if found || limit == 0 {
-                return Err(Error::Config);
+                return invalid_generation();
             }
             found = true;
             if limit > u64::from(target.cap) {
@@ -492,17 +611,21 @@ async fn handle(
         fields.insert("max_tokens".to_owned(), raw(target.cap)?);
     }
     if s.approval.is_some() && fields.get("n").is_some_and(|n| n.get() != "1") {
-        return Err(Error::Config);
+        return invalid_generation();
     }
-    let streaming = fields
+    let Ok(streaming) = fields
         .get("stream")
         .map(|v| serde_json::from_str::<bool>(v.get()).map_err(|_| Error::Config))
-        .transpose()?
-        .unwrap_or(false);
+        .transpose()
+    else {
+        return invalid_generation();
+    };
+    let streaming = streaming.unwrap_or(false);
     let mut lease = s.acquire().await?;
     let instance = lease.prepare(target).await?;
     fields.insert("model".to_owned(), raw(instance)?);
     let body = serde_json::to_vec(&fields).map_err(|_| Error::Config)?;
+    drop(fields);
     let socket = TcpStream::connect(s.endpoint)
         .await
         .map_err(|_| Error::Disconnected)?;
@@ -623,6 +746,11 @@ impl<'de> Deserialize<'de> for Fields {
             ) -> std::result::Result<Fields, A::Error> {
                 let mut fields = BTreeMap::new();
                 while let Some((key, value)) = map.next_entry()? {
+                    // Bound per-entry allocations independently of input bytes.
+                    // Nested histories and tool schemas are opaque raw JSON.
+                    if fields.len() >= 4096 {
+                        return Err(serde::de::Error::custom("too many top-level fields"));
+                    }
                     if fields.insert(key, value).is_some() {
                         return Err(serde::de::Error::custom("duplicate field"));
                     }

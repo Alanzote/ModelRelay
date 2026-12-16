@@ -13,7 +13,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
-const PIN: &str = "62a3c54a4c392c82f9e9667587e6d6ec3d86aacef6a54e6c16562dc942e7b61b";
+const PIN: &str = "39aa80710691904feed7709ccf4a6c31832ed8166cd8825a10e472e31206c3b4";
+const V2_OUTPUTS: [&str; 3] = [
+    "538b5e43b5971dd6841860833af52c05c8e26af669a736b0d279fd07c56ba81b",
+    "94b69d43e53b2f92f4bd15d887d432b19d8b4e8da502858abfee92dc86094e53",
+    "ccf606eafbb1b36a55f23ce5abf4507e3c12e096c9f54765bfe4c0d0e2203268",
+];
+const V2_PIN: &str = "62a3c54a4c392c82f9e9667587e6d6ec3d86aacef6a54e6c16562dc942e7b61b";
 const V1_OUTPUTS: [&str; 3] = [
     "cde71bdf10721362fc341f354de78e6957ab3d9fbbfe24df444f5c973a8d16d9",
     "e3d92d1b2b9a6063c4b75f40a78dc4f17feed789d6ca34231e1b2ac0d8528d18",
@@ -129,9 +135,12 @@ impl Bundle {
         if self == source {
             return Ok(());
         }
-        if self.manifest != V1_PIN
-            || self.files.each_ref().map(|doc| doc.sha256.as_str()) != V1_OUTPUTS
-        {
+        let expected = match self.manifest.as_str() {
+            V1_PIN => V1_OUTPUTS,
+            V2_PIN => V2_OUTPUTS,
+            _ => return Err("receipt conflicts with known releases".into()),
+        };
+        if self.files.each_ref().map(|doc| doc.sha256.as_str()) != expected {
             return Err("receipt conflicts with known releases".into());
         }
         for doc in &self.files {
@@ -145,12 +154,12 @@ impl Bundle {
 
 fn package(root: &Path) -> Result<Bundle> {
     if !directory(root)? {
-        return Err("missing adjacent skills-v2 package".into());
+        return Err("missing adjacent skills-v2.1 package".into());
     }
     let path = root.join("manifest.json");
     let manifest = read(&path)?.ok_or("missing manifest")?;
     if manifest.sha256 != PIN || modelrelay::executable_hash(&path).ok().as_deref() != Some(PIN) {
-        return Err("unreviewed skills-v2 manifest".into());
+        return Err("unreviewed skills-v2.1 manifest".into());
     }
     let data: serde_json::Value = serde_json::from_str(&manifest.text)?;
     let mut files = Vec::new();
@@ -237,10 +246,11 @@ impl Paths {
         directory(&home)?;
         let home = home.canonicalize()?;
         let state = home.join("skill-state");
-        let package = home.join("skills-v2");
+        let package = home.join("skills-v2.1");
         if home.starts_with(&project)
             || project.starts_with(&state)
             || project.starts_with(&package)
+            || project.starts_with(home.join("skills-v2"))
             || project.starts_with(home.join("skills-v1"))
         {
             return Err(
@@ -473,7 +483,8 @@ fn apply(paths: &Paths, old: &Receipt, new: &Receipt, source: &Bundle) -> Result
 fn installed_version(bundle: &Option<Bundle>) {
     match bundle {
         Some(b) if b.manifest == V1_PIN => println!("Installed v1  {V1_PIN}"),
-        Some(_) => println!("Installed v2  {PIN}"),
+        Some(b) if b.manifest == V2_PIN => println!("Installed v2  {V2_PIN}"),
+        Some(_) => println!("Installed v2.1  {PIN}"),
         None => println!("No managed skills installed."),
     }
 }
@@ -486,7 +497,7 @@ pub fn run(action: Action) -> Result<()> {
     let paths = Paths::new(arg)?;
     println!("Skills directory  {}", paths.skills.display());
     let source = package(&paths.package)?;
-    println!("Available release v2  {PIN}");
+    println!("Available release v2.1  {PIN}");
     if directory(&paths.state)? && read(&paths.state.join("pending.json"))?.is_some() {
         return Err(format!(
             "active or interrupted transaction. Preserve {} for recovery",

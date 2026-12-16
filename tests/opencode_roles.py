@@ -1,6 +1,7 @@
 """Opt-in OpenCode skill delivery through the compiled proxy and isolated native peer."""
 import hashlib
 import json
+import subprocess
 import unittest
 
 import opencode_compat
@@ -24,6 +25,80 @@ def use_public_routes(argv):
 
 
 class RoleDelivery(opencode_compat.OpenCodeFixture):
+    def test_oversize_error_visible_in_opencode(self):
+        # JSON escaping grows this synthetic stdin past the wire limit without
+        # triggering the client's character-count heuristic first. Deliberately
+        # withhold a valid summary so fallback cannot mask the original error.
+        with setup(8) as (backend, argv):
+            use_public_routes(argv)
+            with running(argv) as client:
+                self.configure("http://" + client.address + "/v1")
+                backend.chat_reply = lambda request, context: _completion(
+                    request["model"], True, "answer", None, None)
+                result = subprocess.run(
+                    [opencode_compat.EXE, "run", "--model", "modelrelay/architect",
+                     "--title", "Oversize fixture", "--format", "json", "--standalone"],
+                    input=b"\x01" * 1500000, capture_output=True, timeout=35,
+                    env=self.env, cwd=self.repo)
+                self.assertNotEqual(result.returncode, 0)
+                events = [json.loads(line) for line in result.stdout.splitlines() if line]
+                self.assertTrue(any(e["type"] == "error" and
+                                    "8388608 bytes. Compact" in e["error"]["message"]
+                                    for e in events))
+                self.assertEqual(client.get()["pre_admission_rejections"],
+                                 {"request_too_large": 1})
+
+    def test_long_session_and_native_compaction(self):
+        # Real standalone client, synthetic backend usage and summary. No real
+        # session data, shared server, live LM Studio or provider settings.
+        headings = ["## Objective", "## Requirements", "## Decisions", "## Work State",
+                    "### Completed", "### Active", "### Blocked", "## Next Move",
+                    "## Relevant Files", "## Important Context"]
+        summary = "\n\n".join(h + "\n- Fixture." for h in headings)
+        sizes, summaries = [], []
+
+        def respond(request, context):
+            messages = request["messages"]
+            sizes.append(len(json.dumps(messages, separators=(",", ":")).encode()))
+            compact = "<template>" in str(messages[-1]["content"])
+            summaries.append(compact)
+            frames = _completion(request["model"], True, "answer", None, None)
+            if compact:
+                return frames.replace(b"MODELRELAY_OK", json.dumps(summary)[1:-1].encode())
+            if len(sizes) == 2:
+                # Trigger the pinned client's native compactor without an engine.
+                return frames.replace(b'"prompt_tokens": 10', b'"prompt_tokens": 521000').replace(
+                    b'"total_tokens": 15', b'"total_tokens": 521005')
+            return frames
+
+        with setup(10) as (backend, argv):
+            use_public_routes(argv)
+            backend.chat_reply = respond
+            with running(argv) as client:
+                self.configure("http://" + client.address + "/v1")
+                session = None
+                for length in (530000, 550000, 80):
+                    args = ["--session", session] if session else ["--title", "Long fixture"]
+                    result = subprocess.run(
+                        [opencode_compat.EXE, "run", "--model", "modelrelay/architect",
+                         *args, "--format", "json", "--standalone"],
+                        input=b"test " * (length // 5), capture_output=True, timeout=35,
+                        env=self.env, cwd=self.repo)
+                    self.assertEqual(result.returncode, 0, "standalone continuation failed")
+                    events = [json.loads(line) for line in result.stdout.splitlines() if line]
+                    self.assertTrue(any(e["type"] == "text" and
+                                        e["part"]["text"].strip() == "MODELRELAY_OK"
+                                        for e in events))
+                    ids = {e["sessionID"] for e in events if e.get("sessionID")}
+                    self.assertTrue(len(ids) == 1 and (session is None or ids == {session}))
+                    session = ids.pop()
+                self.assertGreater(sizes[1], 1024 * 1024)
+                self.assertTrue(any(summaries[2:-1]))
+                self.assertFalse(summaries[-1])
+                self.assertLess(sizes[-1], 65536)
+                client.until(active=0, queued=0, completed=len(sizes), failed=0,
+                             transitions=0, reloads=0, pre_admission_rejections={})
+
     def test_missing_or_wrong_tool_receipt(self):
         expected = "First section\n\nLast section"
         valid = dict(role="tool", tool_call_id="call_modelrelay_read", content=expected)

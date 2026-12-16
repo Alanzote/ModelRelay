@@ -2,11 +2,13 @@
 
 Reviewed 2026-12-16 after the [manual T3 trial](docs/project-skills.md#trial-result). The [background operator](docs/operator-cli.md#background-operator-acceptance) runs independently until stopped. The regular inspection plugin remains read-only and legacy qualification retains its limits.
 
-The [offline regression](TESTING.md) passed 112 tests including 13 project skill management checks, 12 operator checks and 13 background checks. The separate OpenCode role suite passed both checks. The release package passed offline diagnosis. No live inference was run for skill installation.
-
 ## Current goal
 
-**v2.1 reliability investigation.** Two long Architect conversations received the same generic HTTP 400. [Request size investigation](docs/request-size.md) reproduces the error one byte above the relay's 1 MiB input limit. The historical trigger is probable, pending direct rejection diagnostics. No runtime change yet.
+**v2.1 staged offline only.** The running operator and project remain on v2. The [HTTP changes](docs/request-size.md#staged-v21-behavior) raise the serialized input limit to 8 MiB, return actionable errors and expose rejection counters. Oversize remains the probable explanation for the two earlier failures. Neither historical rejected request was captured.
+
+The [v2.1 skill release](docs/project-skills.md#move-an-existing-project-to-v21) requires initial and terminal acknowledgement evidence from both child roles. The released v2 binary installed into a disposable project. The candidate upgraded it, rolled back byte-for-byte and reapplied the upgrade. Live T3 behavior, receipt compliance and speed improvements are **NOT RUN**. Wait for an idle approved deployment window.
+
+[Offline checks](TESTING.md#v21-request-and-session-acceptance) passed across separate runs. The default multi-run status test failed closed on an active installation with a different executable path. All 25 Windows operator and background checks passed in a disposable build with only the named pipe prefix isolated. The release uses the original prefix. All four standalone OpenCode checks passed with synthetic peers.
 
 **Skills v2 deployed.** [Live reload and T3 pilot](docs/project-skills.md#live-v2-pilot). An existing standalone OpenCode session reloaded the complete upgraded Architect body. A fresh T3 batch delivered all four role bodies, passed 37 checks and used two profile transitions. Strict acceptance failed because the Coordinator omitted its required receipt and the Architect accepted the result. Repeated repository checks remain. Direct dispatch and matched speed measurements are outstanding.
 

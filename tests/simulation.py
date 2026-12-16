@@ -143,6 +143,96 @@ def running(conflict=False):
 
 
 class Simulation(unittest.TestCase):
+    def test_serialized_body_boundary_and_recovery(self):
+        limit = 8 * 1024 * 1024
+        prefix = b'{"model":"deep","messages":[{"role":"user","content":"'
+        suffix = b'"}]}'
+
+        def body(n):
+            return prefix + b"x" * (n - len(prefix) - len(suffix)) + suffix
+
+        with running() as c:
+            for chunked in (False, True):
+                def post(size):
+                    if not chunked:
+                        return c.send(raw=body(size))
+                    conn = http.client.HTTPConnection(c.address, timeout=10)
+                    c.connections.append(conn)
+                    data = memoryview(body(size))
+                    chunks = (data[i:i+65536] for i in range(0, size, 65536))
+                    conn.request("POST", CHAT, chunks, {"Content-Type": "application/json"},
+                                 encode_chunked=True)
+                    return conn
+
+                for n in (1048577, limit - 1, limit):
+                    self.assertEqual(json.loads(c.read(post(n)))["profile"], "large")
+                c.until(active=0)
+                before, trace = c.get(), c.trace()
+                error = json.loads(c.read(post(limit + 1), 413))["error"]
+                self.assertEqual(error["code"], "request_too_large")
+                self.assertIn(str(limit), error["message"])
+                self.assertRegex(error["message"].lower(), "compact|new session|fresh")
+                after = c.get()
+                self.assertEqual(after["pre_admission_rejections"],
+                                 {"request_too_large": 2 if chunked else 1})
+                self.assertEqual(c.trace(), trace)
+                for key in ("admitted", "attempts", "failed", "completed", "blocked"):
+                    self.assertEqual(after[key], before[key])
+                c.read(post(500))
+            c.until(completed=8, active=0, queued=0, failed=0, blocked=False)
+
+    def test_distinct_private_request_errors(self):
+        with running() as c:
+            codes = set()
+            trace = c.trace()
+            for raw in ('{"private-marker":', '{"model":"private-marker"}',
+                        '{"model":"fast","max_tokens":0,"extra":"private-marker"}'):
+                data = c.read(c.send(raw=raw), 400)
+                self.assertNotIn(b"private-marker", data)
+                error = json.loads(data)["error"]
+                self.assertTrue(error["message"])
+                codes.add(error["code"])
+            self.assertEqual(codes, {"invalid_json", "unknown_route", "invalid_generation"})
+            self.assertEqual(c.get()["pre_admission_rejections"], dict.fromkeys(codes, 1))
+            self.assertEqual(c.trace(), trace)
+            self.assertNotIn("private-marker", json.dumps(c.get()))
+
+    def test_field_budget_applies_only_to_top_level(self):
+        with running() as c:
+            fields = {str(i): i for i in range(4096)}
+            payload = dict(model="fast", **fields)
+            data = c.read(c.send(raw=json.dumps(payload)), 400)
+            self.assertEqual(json.loads(data)["error"]["code"], "invalid_json")
+            del payload["0"]
+            c.read(c.send(raw=json.dumps(payload)))
+            c.read(c.send("fast", extra=fields))
+            c.until(completed=2, failed=0, active=0)
+
+    def test_upload_budget_and_timeout(self):
+        with running() as c:
+            def partial():
+                conn = http.client.HTTPConnection(c.address, timeout=9)
+                c.connections.append(conn)
+                conn.putrequest("POST", CHAT)
+                conn.putheader("Content-Length", "100")
+                conn.endheaders(b"{")
+                return conn
+
+            # Read all eleven responses. Scheduling may reorder which one loses.
+            readers = [partial() for _ in range(11)]
+            counts = {}
+            for conn in readers:
+                with conn.getresponse() as r:
+                    code = json.loads(r.read())["error"]["code"]
+                    self.assertEqual(r.status, {"body_timeout": 408,
+                                                "body_budget_exhausted": 429}[code])
+                    counts[code] = counts.get(code, 0) + 1
+            self.assertEqual(counts, {"body_timeout": 10, "body_budget_exhausted": 1})
+            self.assertEqual(c.get()["pre_admission_rejections"], counts)
+            self.assertEqual(c.get()["admitted"], 0)
+            c.read(c.send("fast"))
+            c.until(completed=1, active=0)
+
     def test_verified_start_and_two_transitions(self):
         with running() as c:
             self.assertEqual(len(c.get("/v1/models")["data"]), 2)

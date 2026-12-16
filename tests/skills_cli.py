@@ -12,7 +12,8 @@ import unittest
 
 
 V1_PIN = "bf4f9c47990e01670d3437ed7770fe3d68d995edbb0d44aec4c45f0977642194"
-PIN = "62a3c54a4c392c82f9e9667587e6d6ec3d86aacef6a54e6c16562dc942e7b61b"
+V2_PIN = "62a3c54a4c392c82f9e9667587e6d6ec3d86aacef6a54e6c16562dc942e7b61b"
+PIN = "39aa80710691904feed7709ccf4a6c31832ed8166cd8825a10e472e31206c3b4"
 ROLES = ("architect", "coordinator", "developer")
 FILES = tuple(Path("modelrelay-" + role) / "SKILL.md" for role in ROLES)
 
@@ -21,13 +22,13 @@ def package(directory, binary=Path("target/debug/modelrelay.exe")):
     directory.mkdir()
     cli = directory / "modelrelay.exe"
     shutil.copyfile(binary, cli)
-    bundle = directory / "skills-v2"
-    subprocess.run([sys.executable, "-B", "tools/render_roles_v2.py", bundle],
+    bundle = directory / "skills-v2.1"
+    subprocess.run([sys.executable, "-B", "tools/render_roles_v2_1.py", bundle],
                    check=True, capture_output=True, timeout=10)
     raw = (bundle / "manifest.json").read_bytes()
     assert hashlib.sha256(raw).hexdigest() == PIN
     manifest = json.loads(raw)
-    assert manifest["version"] == "v2"
+    assert manifest["version"] == "v2.1"
     assert manifest["routes"] == dict(architect="modelrelay/architect",
                                       developer="modelrelay/developer",
                                       coordinator="modelrelay/developer")
@@ -68,12 +69,12 @@ class Skills(unittest.TestCase):
     def cmd(self, action, *args, **kwargs):
         return command(self.cli, action, self.project, *args, **kwargs)
 
-    def test_v2_standalone_roles(self):
+    def test_v21_standalone_roles(self):
         _, other = package(self.root / "second")
         self.assertEqual(snapshot(self.bundle), snapshot(other))
         manifest = json.loads((self.bundle / "manifest.json").read_bytes())
         self.assertEqual(set(manifest["inputs"]), {
-            "tools/render_roles_v2.py", *(f.as_posix() for f in Path("roles/v2").iterdir())})
+            "tools/render_roles_v2_1.py", *(f.as_posix() for f in Path("roles/v2.1").iterdir())})
         architect = (self.bundle / FILES[0]).read_text(encoding="utf8")
         for child in FILES[1:]:
             self.assertIn(child.as_posix() + " " + manifest["outputs"][child.as_posix()], architect)
@@ -82,7 +83,14 @@ class Skills(unittest.TestCase):
         for role, path in zip(ROLES, FILES):
             doc = (self.bundle / path).read_text(encoding="utf8")
             self.assertTrue(doc.startswith("---\nname: modelrelay-" + role + "\n"))
-            self.assertIn("ModelRelay v2 | Active role: " + role.title(), doc)
+            self.assertIn("ModelRelay v2.1 | Active role: " + role.title(), doc)
+            self.assertIn("READY v2.1 batch/task/attempt assignedRef role actualRoute verifiedHash", doc)
+            self.assertIn("Quote that exact READY line", doc)
+            self.assertIn("Never repeat HEAD, git status", doc)
+            if role == "architect":
+                self.assertIn("Missing or wrong receipt means BATCH_REJECTED", doc)
+            if role == "coordinator":
+                self.assertIn("Never rerun worker tests", doc)
             self.assertIn("skill", doc)
             self.assertNotIn("WAIT_TOKEN", doc)
             if role == "developer":
@@ -94,7 +102,7 @@ class Skills(unittest.TestCase):
             for candidate in ROLES:
                 self.assertEqual("\n# " + candidate.title() + "\n" in doc, candidate == role)
             self.assertNotIn("modelrelay/qwen-", doc)
-        for path in Path("roles/v2").glob("*.md"):
+        for path in Path("roles/v2.1").glob("*.md"):
             if path.name != "t3-opencode.md":
                 for vendor in ("OpenCode", "T3 Code", "LM Studio", "qwen-"):
                     self.assertNotIn(vendor, path.read_text(encoding="utf8"))
@@ -180,16 +188,22 @@ class Skills(unittest.TestCase):
         path, = (self.cli.parent / "skill-state").glob("*/receipt.json")
         return path
 
-    def test_previous_release_update_and_rollback(self):
+    def test_v1_update_and_rollback(self):
+        self.previous_release("v1", "tools/render_roles.py", V1_PIN)
+
+    def test_v2_update_and_rollback(self):
+        self.previous_release("v2", "tools/render_roles_v2.py", V2_PIN)
+
+    def previous_release(self, version, renderer, pin):
         self.cmd("install", "APPLY\n")
         # Use the actual previous role bytes and manifest in a disposable receipt.
-        prior = self.root / "v1"
-        subprocess.run([sys.executable, "-B", "tools/render_roles.py", prior],
+        prior = self.root / version
+        subprocess.run([sys.executable, "-B", renderer, prior],
                        check=True, capture_output=True, timeout=10)
-        self.assertEqual(hashlib.sha256((prior / "manifest.json").read_bytes()).hexdigest(), V1_PIN)
+        self.assertEqual(hashlib.sha256((prior / "manifest.json").read_bytes()).hexdigest(), pin)
         path = self.receipt()
         data = json.loads(path.read_bytes())
-        data["current"]["manifest"] = V1_PIN
+        data["current"]["manifest"] = pin
         for item, relative in zip(data["current"]["files"], FILES):
             old = (prior / relative).read_bytes()
             item["text"] = old.decode()
@@ -198,16 +212,16 @@ class Skills(unittest.TestCase):
         path.write_bytes(json.dumps(data).encode())
         previous = snapshot(self.skills)
         self.assertIn("stale", self.cmd("plan"))
-        self.assertIn("v1", self.cmd("status"))
+        self.assertIn("Installed " + version + "  " + pin, self.cmd("status"))
         self.cmd("install", "APPLY\n", ok=False)
         self.cmd("update", "\n", ok=False)
         self.assertEqual(snapshot(self.skills), previous)
         self.cmd("update", "APPLY\n")
         self.check_installed()
-        self.assertIn("v2", self.cmd("status"))
+        self.assertIn("Installed v2.1  " + PIN, self.cmd("status"))
         self.cmd("rollback", "APPLY\n")
         self.assertEqual(snapshot(self.skills), previous)
-        self.assertIn("v1", self.cmd("status"))
+        self.assertIn("Installed " + version + "  " + pin, self.cmd("status"))
         self.cmd("rollback", "APPLY\n", ok=False)
 
     def test_interrupted_state_blocks_writes(self):

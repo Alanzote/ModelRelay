@@ -1,3 +1,4 @@
 # Keep versioned source digests stable on Windows and Unix checkouts.
 tools/render_roles.py text eol=lf
 tools/render_roles_v2.py text eol=lf
+tools/render_roles_v2_1.py text eol=lf
