@@ -1,0 +1,31 @@
+# v2.4 Windows Defender investigation
+
+2026-12-17, local time UTC-03. **Release on hold.** The same detection occurred when scanning release files without launching them. A false positive remains possible. The evidence does not establish either a safe binary or a compromised machine.
+
+## Observed events
+
+Windows Defender identified `Trojan:Win32/Bearfoos.B!ml` (2147731849) with engine 1.1.26110.10 and security intelligence 1.467.44.0. Real-time protection was enabled. These are local Defender Operational log records.
+
+| Time | Records | Evidence |
+| --- | --- | --- |
+| 15:27:10 to 15:27:38 | 5910–5912 | First alert during a PowerShell file check. Defender subsequently listed both running operator and tray-host processes and quarantined the installed CLI. |
+| 15:30:05 to 15:30:28 | Quarantine 5915 | Reading the original Cargo release output for a hash triggered detection. Defender refused the read and quarantined the file. |
+| 15:32:44 to 15:33:09 | 5917, 5920, 5926 | Targeted file scans detected the staged CLI and Cargo's release dependency-directory CLI. Defender reported successful quarantine of both paths. |
+
+The same targeted scans produced no alert for the backed-up v2.3 CLI or the deployed v2.4 tray launcher. The launcher starts the adjacent CLI. Its scan result cannot clear that CLI. Multiple paths may reference identical bytes or hard links. This is one vendor's verdict, not independent malware classifications.
+
+Defender recorded execution and later reported the threat inactive. The four CLI paths were absent, and port 1236 had no listener. No quarantined file was restored, executed for diagnosis or manually submitted. OS cloud protection remained enabled. No exclusions or protection settings changed.
+
+## Where the build came from
+
+- The release output was dated 15:18:55. Commit `9cf6435` followed at 15:20:22. The deployment step checked the staged and release hashes for equality before copying. It did not retain the digest. The installed file hash check failed. The accessible event records supplied no SHA-256 for the affected binary. Exact identity after installation and reproducibility remain unverified.
+- Git object checks passed. The working source and Cargo inputs matched the release commit after line-ending normalization. Cargo listed 13 local Rust source inputs for the main executable. Its release fingerprint recorded no custom Rust flags. No project or ancestor Cargo override file was found. The accessible process logs could not establish the exact linker invocation or all build-time environment variables.
+- Against deployed v2.3 revision `9aed578`, the main crate changed six Rust source files. The changes covered timing, diagnostics and skill verification. The manifest and lockfile were unchanged. The diff added no process launcher, shell command, remote endpoint or unsafe block. Existing local process management predates this release. These observations do not identify the detector's trigger.
+- All 48 registry packages matched the public [crates.io index](https://index.crates.io/) by exact version and SHA-256. None of those entries were yanked when checked. All cached archives matched those pins. All 2,785 extracted files matched archive contents, with no unexpected files apart from Cargo's cache markers. This checks integrity against published packages, not their behavior.
+- The local Rust 1.95.0 x86-64 Windows MSVC toolchain matched the [published Rust distribution](https://static.rust-lang.org/dist/channel-rust-1.95.0.toml). The investigation verified the three package archive digests before comparing one Cargo executable, 11 compiler binaries including the driver, and 44 standard-library artifacts. The rustup executable and both command shims matched the [rustup 1.29.0 checksum](https://static.rust-lang.org/rustup/archive/1.29.0/x86_64-pc-windows-msvc/rustup-init.exe.sha256). Four installed x64 MSVC linker candidates had valid Microsoft signatures. These checks do not attest the complete build host or all intermediate objects.
+
+## Before resuming live use
+
+Keep quarantine intact. Request a classification review through [Microsoft Security Intelligence](https://www.microsoft.com/en-us/wdsi/filesubmission) with the owner's approval for any external disclosure. Preserve exact build identifiers and any available Defender evidence. A fresh build is a separate artifact. If an independent build is needed, use an isolated trusted system, the reviewed commit, locked dependencies and the same build settings. Record hashes and tool versions before distribution and obtain an independent security review before deployment. Do not use a different binary merely because it receives no alert.
+
+No live pilot resumed. No external sample review or independent clean-host build was performed. The original cancellation, the affected processes' full behavior and the live v2.4 workflow cannot be determined from file integrity checks.

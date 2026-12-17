@@ -4,6 +4,8 @@ Reviewed 2026-12-17 after the interrupted v2.4 deployment. The portable operator
 
 ## Current goal
 
+**[Defender investigation](docs/v24-defender-investigation.md)** confirmed the detection on the release output and staged files without launching them. Defender quarantined all four affected CLI paths and reported the threat inactive. Dependency and Rust toolchain comparisons found no mismatches. The binary classification remains unresolved. Keep the release on hold.
+
 **v2.4 deployment blocked by Windows Defender.** pilot project's three [skills](docs/project-skills.md#choose-the-v24-path) were upgraded and independently verified against manifest `62ef46abf332c0466e0bbcdf742cb4481e15ff40e609cf5f71651625370ac952`. The operator started and the tray window was present. Defender recorded detection `Trojan:Win32/Bearfoos.B!ml` for the deployed `modelrelay.exe` at 15:27:10 local time and successful quarantine at 15:27:38. The cause is unresolved. Keep the build on hold pending investigation. No exclusion, restore or alternate launch was attempted after detection.
 
 The direct research pilot was cancelled. Coordinated research and live deadline validation were NOT RUN. The relay, plugin and tray exited. Both interrupted run directories were archived intact after separate cancellation, slot release, identity and idle checks, targeted unload and repeated empty inventories. Temporary pilot skills were removed. The pilot project conversation was not reloaded.
