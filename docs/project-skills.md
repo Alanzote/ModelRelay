@@ -51,6 +51,41 @@ Check the initial receipt against the native assignment and actual route on wake
 
 A successful Coordinator should have zero shell calls after its own hash. Native activity reads for receipt reconciliation still cost time. Measure them separately. These instructions do not change the relay scheduler or enforce agent behavior at runtime.
 
+## Live v2.2 pilot
+
+On 2026-12-17 UTC the previous operator drained and verified empty. Backups covered the CLI, project receipt and installed files. All three project files matched v2.2 manifest `115ae400aed18d79a7d75d563a2b1f1570d1e6351307d7c2357c6b2d8b77c2df`. The project Git revision, clean state, journal and OpenCode configuration were preserved. In a separate disposable OpenCode session, native skill calls returned the exact v2.1 and then v2.2 Architect bodies across an in-place upgrade. These four requests account for the initial Architect load and three reuses. The original project conversation was left alone.
+
+### Project baseline before upgrade
+
+Only one completed assignment followed the v2.1 rollout. Both parent and research child loaded Architect v2.1. This was a direct research assignment on the Architect route, outside the standard Developer workflow. From dispatch to final parent completion elapsed time was 81 minutes 29 seconds. The child ran for 77 minutes 4 seconds. The parent made no tool calls after dispatch before wake. No Coordinator or Developer was measured here.
+
+| Native record measure | Parent | Research child |
+|---|---:|---:|
+| Shell events | 3 | 33 |
+| Shell first lines mentioning git status or rev-parse | 2 | 4 |
+| Assistant messages | 4 | 46 |
+| Assistant text, UTF-8 bytes | 3,886 | 12,973 |
+| Of which final report, bytes | 3,230 | 4,262 |
+
+Counts exclude the parent's preceding reload turn, reasoning, system notifications and tool output. The child brief measured 6,291 bytes. First-line Git counts are lower bounds for multiline commands. The old relay finished at 185 completions, up 143 since the prior pilot, with unchanged transitions and zero failures. These are interval counters. No isolated per-assignment hardware delta or matched v2.2 research sample is available.
+
+### Comparable two-task coding pilot
+
+A fresh T3 checkout repeated the classifier, formatter, protected tests and visual read from the v2.1 pilot with a new randomized PNG. All four skill bodies matched. Architect correctly identified all four color bands. The two Developers ran in order and changed only their assigned files. Independent checks passed 32/32 and 5/5. The original revision and protected inputs were unchanged. All four participants completed, with no retries or manual interventions.
+
+| Measure | v2.1 | v2.2 |
+|---|---:|---:|
+| Coordinator shell calls after skill hash | 3 | 0 |
+| Calls between successful dispatch and native wake | 0 | 0 |
+| Relay completions starting warm on Architect | 40 | 39 |
+| Profile transitions | 2 | 2 |
+| Same-profile reloads | 0 | 0 |
+| Failed inferences or rejected inputs | 0 | 0 |
+
+The v2.2 pilot took 7 minutes 22 seconds from launch to final checkpoint. It reused the resident 37 times. There were eight shell events across all roles, including the three child hash checks. The Coordinator used five native activity lookup calls. The three briefs totaled 6,728 UTF-8 bytes. The 19 assistant messages totaled 6,976 bytes, including 2,926 from the Coordinator. Its final report alone was 2,445 bytes. Historical v2.1 pilot messaging totals were not retained. One run cannot establish a speedup.
+
+**Functional checks passed. Strict reporting remains open.** Each child checked its full skill hash and provided the correct six-field line before task work. The Coordinator prefaced the line with narration and quoted both worker receipts at completion. Both Developers omitted repeated receipts. The formatter worker's activity showed the edit and passing test but no independent scoped diff command. The Architect accepted the batch. Do not assume exact compliance from that verdict. Retain these aggregate results after removing the disposable project.
+
 ## Live v2.1 pilot
 
 On 2026-12-16 the previous operator drained and verified empty. The CLI, receipt, installed roles and provider configuration were backed up. Only the two input lists changed in OpenCode. The upgraded project matched manifest `39aa80710691904feed7709ccf4a6c31832ed8166cd8825a10e472e31206c3b4`. Git remained clean and the existing journal digest was unchanged.

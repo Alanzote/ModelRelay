@@ -4,13 +4,13 @@ Reviewed 2026-12-16 after the [manual T3 trial](docs/project-skills.md#trial-res
 
 ## Current goal
 
-**Skills v2.2 staged separately.** The live operator and active project remain on v2.1. [Migration and comparison](docs/project-skills.md#move-an-existing-project-to-v22) require an idle deployment window. No runtime, image, route or provider changes. The CLI recognizes the new pinned bundle and retains old receipt and rollback support.
+**Skills v2.2 deployed.** The [live comparison and baseline](docs/project-skills.md#live-v22-pilot) verified upgrade, same-session OpenCode reload, complete skill delivery, vision, 37 coding assertions and two profile switches. Coordinator shell calls after verification fell from three to zero. The Coordinator still narrated its receipt and repeated both Developer receipts. Strict reporting remains open. The real v2.1 project baseline was a research assignment with no Coordinator, so a matched project comparison is pending.
 
-The three role files total 10,129 bytes, down from 11,846 (14.5%). This measures file size only. All 17 installer tests, two isolated OpenCode role checks and 12 historical contract and receipt checks passed. A disposable installation using the released v2.1 binary upgraded, rolled back byte-for-byte and upgraded again. Live receipt compliance, shell-call reduction and speed comparisons are **NOT RUN**.
+The three role files total 10,129 bytes, down from 11,846 (14.5%). This measures file size only. All 17 installer tests, two isolated OpenCode role checks and 12 historical contract and receipt checks passed. A disposable installation using the released v2.1 binary upgraded, rolled back byte-for-byte and upgraded again. No general speedup claim.
 
-## Active release
+## Previous release
 
-**v2.1 deployed on 2026-12-16.** The operator and all three project skills match the reviewed release. Both OpenCode routes accept images. The [live pilot](docs/project-skills.md#live-v21-pilot) passed visual checks and all 37 coding assertions with two profile transitions. Both standalone attachments exceeded the old 1 MiB limit. The [earlier Config failures](docs/request-size.md) remain probable size rejections.
+**v2.1 deployed on 2026-12-16.** The operator and three project skills matched the reviewed release. Both OpenCode routes accept images. The [live pilot](docs/project-skills.md#live-v21-pilot) passed visual checks and all 37 coding assertions with two profile transitions. Both standalone attachments exceeded the old 1 MiB limit. The [earlier Config failures](docs/request-size.md) remain probable size rejections.
 
 **v2.1 strict workflow acceptance remains open.** Each child emitted and quoted an acknowledgement, but all combined the task identity and assigned reference into one field. The Coordinator repeated repository checks. The Architect still accepted. No speedup claim.
 
