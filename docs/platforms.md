@@ -8,7 +8,7 @@ OpenCode plugin owns custom provider registration, route IDs/capabilities/contex
 
 The previous provider and installed configuration advertised only text input. OpenCode 2.5.1 completed a native PNG read without including the pixels in the next request. Direct attachments also omitted image data. The project override inspected during diagnosis did not define ModelRelay.
 
-Changing only the two route input lists restored byte-exact PNG delivery through the Rust relay to a synthetic backend for both paths on each route. The native read produced a tool result followed by a user image part. Text-only controls omitted the image. Earlier LM Studio records for the reviewed Qwen4 loads showed the multimodal projector loading, and both reviewed templates handle image parts. Live T3 attachment forwarding and model interpretation remain unverified. The user's prior host result is reported evidence.
+Changing only the two route input lists restored byte-exact PNG delivery through the Rust relay to a synthetic backend for both paths on each route. The native read produced a tool result followed by a user image part. Text-only controls omitted the image. Earlier LM Studio records for the reviewed Qwen4 loads showed the multimodal projector loading, and both reviewed templates handle image parts. The [live pilot](project-skills.md#live-v21-pilot) verified interpretation on both standalone routes and T3 native image reading. Direct T3 attachment upload remains untested. The user's prior host result is reported evidence.
 
 The [reviewed preset](../integrations/opencode/provider-fragment.json) is model-dependent. A different backend or model needs its own capability check. The generic proxy does not infer vision support or transform images.
 

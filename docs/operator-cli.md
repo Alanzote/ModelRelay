@@ -53,7 +53,7 @@ Use a trusted, writable directory with a standalone release executable. Beside i
 
 ### Image input on the multimodal preset
 
-The staged [OpenCode fragment](../integrations/opencode/provider-fragment.json) advertises text and image input for both routes. The current skill installer and relay startup leave existing OpenCode settings unchanged. At an approved idle upgrade, back up the effective provider file, check project overrides and review only the two `providers.modelrelay.models.<route>.capabilities.input` lists. For a vision-capable backend use `["text", "image"]`. Keep output text-only. Preserve all unrelated settings. Refresh the catalog and verify a new attachment and a native image read. Restore the previous lists on conflict or failed verification if no intervening edits occurred.
+The v2.1 [OpenCode fragment](../integrations/opencode/provider-fragment.json) advertises text and image input for both routes. The current skill installer and relay startup leave existing OpenCode settings unchanged. At an approved idle upgrade, back up the effective provider file, check project overrides and review only the two `providers.modelrelay.models.<route>.capabilities.input` lists. For a vision-capable backend use `["text", "image"]`. Keep output text-only. Preserve all unrelated settings. Refresh the catalog and verify a new attachment and a native image read. Restore the previous lists on conflict or failed verification if no intervening edits occurred.
 
 For a text-only model keep the input list text-only. Image bytes encoded as base64 count toward the 8 MiB request ceiling together with the rest of the conversation. An attachment that was previously omitted must be sent again.
 

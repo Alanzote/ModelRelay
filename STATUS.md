@@ -4,13 +4,13 @@ Reviewed 2026-12-16 after the [manual T3 trial](docs/project-skills.md#trial-res
 
 ## Current goal
 
-**v2.1 staged offline only.** The running operator and project remain on v2. The [HTTP changes](docs/request-size.md#staged-v21-behavior) raise the serialized input limit to 8 MiB, return actionable errors and expose rejection counters. Oversize remains the probable explanation for the two earlier failures. Neither historical rejected request was captured.
+**v2.1 deployed on 2026-12-16.** The operator and all three project skills match the reviewed release. Both OpenCode routes accept images. The [live pilot](docs/project-skills.md#live-v21-pilot) passed visual checks and all 37 coding assertions with two profile transitions. Both standalone attachments exceeded the old 1 MiB limit. The [earlier Config failures](docs/request-size.md) remain probable size rejections.
 
-The [v2.1 skill release](docs/project-skills.md#move-an-existing-project-to-v21) requires initial and terminal acknowledgement evidence from both child roles. The released v2 binary installed into a disposable project. The candidate upgraded it, rolled back byte-for-byte and reapplied the upgrade. Live T3 behavior, receipt compliance and speed improvements are **NOT RUN**. Wait for an idle approved deployment window.
+**Strict workflow acceptance remains open.** Each child emitted and quoted an acknowledgement, but all combined the task identity and assigned reference into one field. The Coordinator repeated repository checks. The Architect still accepted. No speedup claim.
 
 [Offline checks](TESTING.md#v21-request-and-session-acceptance) passed across separate runs. The default multi-run status test failed closed on an active installation with a different executable path. All 25 Windows operator and background checks passed in a disposable build with only the named pipe prefix isolated. The release uses the original prefix. All five standalone role and transport checks and three OpenCode compatibility checks passed with synthetic peers.
 
-**Image input staged.** The [OpenCode preset](docs/platforms.md#image-input-in-the-v21-candidate) now advertises image input on both reviewed routes. The installed configuration is still text-only. The isolated attachment and native-read checks passed. A live visual question in T3 remains **NOT RUN**.
+## Earlier trials
 
 **Skills v2 deployed.** [Live reload and T3 pilot](docs/project-skills.md#live-v2-pilot). An existing standalone OpenCode session reloaded the complete upgraded Architect body. A fresh T3 batch delivered all four role bodies, passed 37 checks and used two profile transitions. Strict acceptance failed because the Coordinator omitted its required receipt and the Architect accepted the result. Repeated repository checks remain. Direct dispatch and matched speed measurements are outstanding.
 

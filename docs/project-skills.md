@@ -28,6 +28,16 @@ The parent uses a deterministic request ID and the native T3 registry for dispat
 
 Both children must load their assigned skill and verify its hash once. Each emits the assigned READY v2.1 line before any other work and quotes it in the terminal result. The Coordinator checks dependencies and worker evidence without repeating HEAD, repository status or worker tests. Missing, late or incorrect receipts require rejection even if all tests pass. These are instructions to the agents. Runtime enforcement and live compliance remain unverified.
 
+## Live v2.1 pilot
+
+On 2026-12-16 the previous operator drained and verified empty. The CLI, receipt, installed roles and provider configuration were backed up. Only the two input lists changed in OpenCode. The upgraded project matched manifest `39aa80710691904feed7709ccf4a6c31832ed8166cd8825a10e472e31206c3b4`. Git remained clean and the existing journal digest was unchanged.
+
+Standalone OpenCode on each route identified four independently randomized color bands in order with no tool calls. Each PNG was 640 by 480 with more than 1 MiB of base64 data. These two requests accounted for startup on Developer and one switch to Architect. In a fresh T3 project the Architect used native read on a separate PNG and the reported sequence matched the independent answer digest. Direct T3 attachment upload was not tested.
+
+The coordinated pilot started warm on Architect. Relay deltas were 40 completed requests, two transitions, 38 reuses, no same-profile reloads, no failures and no input rejections. All four skill bodies matched. The Coordinator dispatched two serial Developers. Both parents yielded without post-dispatch tool calls. Only the two assigned Python files changed. Independent checks passed 32/32 and 5/5, with protected files intact. The pilot used a fresh conversation and did not reload the user's existing one.
+
+**Strict result rejected despite the Architect's acceptance.** All three children emitted an initial READY line after their skill hash and quoted it at completion. Each supplied six fields instead of seven. The binding sets the assigned reference equal to the batch/task/attempt string but requires both fields. No identity mismatch was observed. The Coordinator repeated HEAD and status checks but did not rerun the workers' tests. One Developer also ran repository-wide status. Consider removing the duplicate field in the next version, with independent matching against the native dispatch record. Do not reinterpret this release's acceptance criteria.
+
 ## Live v2 pilot
 
 On 2026-12-16 the portable operator and three project skills were upgraded after an idle stop and backup. The CLI reported installed v2, release `62a3c54a4c392c82f9e9667587e6d6ec3d86aacef6a54e6c16562dc942e7b61b`. The existing project journal hash and clean Git state were preserved. In a disposable project, standalone OpenCode 2.5.1 used the same session ID across v1 installation and v2 update. Both native skill results matched the full respective Architect bodies and both acknowledgements matched. Reload in the user's existing T3 conversation remains untested.
