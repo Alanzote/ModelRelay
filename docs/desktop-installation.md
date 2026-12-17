@@ -2,7 +2,7 @@
 
 ## Portable Windows companion
 
-The [tray controls](operator-cli.md#windows-tray) use the existing operator and external backend. The native shell icon, menu and confirmation dialogs require an interactive Windows session. The application does not register a startup task or install a service. The remaining desktop and installer sections describe planned capabilities.
+The [tray controls](operator-cli.md#windows-tray) use the existing operator and external backend. The native shell icon, menu and confirmation dialogs require an interactive Windows session. The application does not register a startup task or install a service. See [on-demand startup](operator-cli.md#on-demand-desktop-startup). Login startup is deferred. The remaining sections describe planned capabilities.
 
 ## Planned user experience
 

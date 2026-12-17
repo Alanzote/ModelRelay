@@ -291,7 +291,7 @@ impl Tray {
             {
                 dialog(
                     &format!(
-                        "Operation failed ({e:?}). Check modelrelay status and modelrelay doctor --port {port}. Preserve run history and verify backend state before retrying."
+                        "Operation failed ({e:?}). Check modelrelay status and modelrelay doctor --port {port}. Preserve run history and verify backend state before retrying. If a desktop is pinned, check its image and enable its exclusive loopback listener. It stays open."
                     ),
                     MB_ICONERROR,
                 );

@@ -86,10 +86,6 @@ pub(crate) fn generation(process: HANDLE, pid: u32) -> Result<String> {
 }
 pub(crate) fn peer(pipe: HANDLE, server: bool) -> Result<(OwnedHandle, String)> {
     let mut pid = 0;
-    let mut path = vec![0u16; 32768];
-    let mut len = path.len() as u32;
-    let mut ours = [0usize; 128];
-    let mut theirs = [0usize; 128];
     // SAFETY: the connected pipe stays open throughout verification. Pin the
     // peer process through the exchange, including the wait for a clean exit.
     unsafe {
@@ -101,6 +97,17 @@ pub(crate) fn peer(pipe: HANDLE, server: bool) -> Result<(OwnedHandle, String)> 
         if ok == 0 || pid == 0 {
             return Err(Error::Unverified);
         }
+    }
+    verified_process(pid, &std::env::current_exe().map_err(|_| Error::Path)?)
+}
+
+pub(crate) fn verified_process(pid: u32, image: &std::path::Path) -> Result<(OwnedHandle, String)> {
+    let mut path = vec![0u16; 32768];
+    let mut len = path.len() as u32;
+    let mut ours = [0usize; 128];
+    let mut theirs = [0usize; 128];
+    // SAFETY: own the opened handle and keep token and path buffers alive.
+    unsafe {
         let raw = OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
             0,
@@ -115,8 +122,7 @@ pub(crate) fn peer(pipe: HANDLE, server: bool) -> Result<(OwnedHandle, String)> 
         let sid = |buf: &[usize; 128]| (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid;
         if EqualSid(sid(&ours), sid(&theirs)) == 0
             || QueryFullProcessImageNameW(raw, 0, path.as_mut_ptr(), &mut len) == 0
-            || !std::env::current_exe()
-                .map_err(|_| Error::Path)?
+            || !image
                 .as_os_str()
                 .encode_wide()
                 .eq(path[..len as usize].iter().copied())

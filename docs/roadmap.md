@@ -53,7 +53,7 @@ Have the operator initiate a single Architect task manually in T3. Exercise nati
 
 ### M5. Add the Windows companion and reversible setup · D01–D03, I01–I03
 
-Share the CLI supervisor with the tray. Test actual Windows startup, single-instance behavior, responsiveness, drain and preservation of external services. Qualify installation, update, rollback and uninstall against unrelated entries, user edits, partial failures and pending native approvals. Repeat catalog and skill verification through the installed path.
+Share the CLI supervisor with the tray. Test on-demand desktop launch, single-instance behavior, responsiveness, drain and preservation of external services. Windows login startup is deferred. Qualify installation, update, rollback and uninstall against unrelated entries, user edits, partial failures and pending native approvals. Repeat catalog and skill verification through the installed path.
 
 ### M6. Qualify a release · W02
 
@@ -79,7 +79,7 @@ Verify a reproducible clean setup, restart and recovery, supported versions and 
 | P07 | Prediction | temporary saved budget 128 after each route reload, actual reasoning evidence; restore 8192; audit sampler/threads/output/reasoning, report unknowns |
 | D01 | Service ownership | managed startup/stop, external attach/exit preservation, stale identity and unknown busy state safe |
 | D02 | Tray | responsive state/errors, single instance, start/stop/restart/drain, no auto weight loading |
-| D03 | Windows startup | manual/companion/always-ready, correct logon registration and uninstall, restart policy verified |
+| D03 | Windows startup (deferred) | manual/companion/always-ready, correct logon registration and uninstall, restart policy verified |
 | I01 | Install | generated provider and skill registration correct, unrelated data preserved, repeat no-op |
 | I02 | Update | ownership/hashes, drift and stale plan conflicts, safe migration, no mid-batch changes |
 | I03 | Rollback/uninstall | partial recovery, pending native approvals, preserve user modifications and history/models |

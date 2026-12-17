@@ -139,3 +139,9 @@ The Architect owns baseline and independent acceptance. After skill verification
 Use Win32 through the cached windows-sys binding. A hidden window receives shell callbacks and timers. A worker performs discovery, confirmation and operator changes while the UI pumps messages. A native prototype delivered five timer ticks in 157 ms during a 300 ms worker delay. No GUI framework is required for this menu.
 
 The console-free launcher delegates to its adjacent CLI so the authenticated control path and executable identity stay the same. A session mutex prevents duplicate icons. Recheck the run ID after consent, keep restart on its verified port and require fresh start consent. Closing the monitor leaves the operator and external service independent. Managed backend ownership is a separate gate.
+
+## 2026-12-17 - Desktop launch is an explicit operator action
+
+Defer Windows login startup. A local package may pin a desktop executable separately from its backend plugin. Only authenticated operator startup after consent and endpoint reservation may launch it. Check the listener process, user, path and generation before plugin startup. The plugin retains all native residency and model decisions. Desktop verification is a startup observation, not continuous service ownership.
+
+The installed LM Studio CLI reports server running state and port. Its stop command accepts no server identity. A desktop can host successive HTTP listeners with the same PID. No conditional shutdown or server-wide idle proof was established. Preserve the HTTP server until both are available, even after a verified cold launch. Never substitute daemon shutdown or process termination.

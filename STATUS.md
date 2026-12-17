@@ -4,7 +4,11 @@ Reviewed 2026-12-17 after the Windows tray test. The [background operator](docs/
 
 ## Current goal
 
-**Portable tray deployed and live-tested.** On 2026-12-17 the [installed companion](docs/operator-cli.md#live-tray-acceptance) passed both T3 routes, one profile transition, restart with verified cleanup and stop. The external LM Studio listener stayed up with zero residents. Managed backend startup and actual Explorer restart remain untested.
+**On-demand LM Studio launch deployed, 2026-12-17.** [Start](docs/operator-cli.md#on-demand-desktop-startup) passed both attachment to the running desktop and launch from zero processes and free ports. Closing the main window exited this idle desktop during the authorized test. The new process served loopback port 1234. Both operators started without a resident and stopped with matching history receipts. The existing session survived attachment. Both tests left the backend running after Stop. No inference was requested in these lifecycle checks. All 29 isolated Windows tests passed after fixing the synthetic forwarder's inherited nonblocking socket mode.
+
+Windows login startup is deferred. No reliable generation-targeted HTTP shutdown or server-wide idle proof is available in the installed CLI. Preserve the listener.
+
+**Portable tray deployed and live-tested.** On 2026-12-17 the [installed companion](docs/operator-cli.md#live-tray-acceptance) passed both T3 routes, one profile transition, restart with verified cleanup and stop. The external LM Studio listener stayed up with zero residents. Actual Explorer restart remains untested.
 
 **Offline acceptance.** The [native companion](docs/operator-cli.md#windows-tray) passed 25 isolated CLI tests and one interactive desktop scenario using a disposable operator and mock backend. The test exercised both entry points, duplicate launch, cancellation, same-port restart, monitor-only exit, reattachment and a responsive stop during a held stream. The stream finished before the single owned unload. Menu acceptance caught a text encoding regression, corrected before the passing rerun. Release builds and GUI subsystem checks passed.
 
@@ -59,7 +63,8 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | P05, P06 | Isolated fault tests passed, including [process interruption](docs/m3-process-recovery.md) and session loss. No live restart. Live metrics reconciled with both histories. |
 | P07 | Temporary 128 verified on both routes, reasoning counts observed and saved 8192 restored. [Prediction audit](docs/m3-live-routing.md#prediction-audit) records configuration and unknown effects. |
 | D02 | Partial. [Portable tray](docs/desktop-installation.md) passed interactive mock and live Windows acceptance. Actual Explorer restart pending. |
-| D01, D03 | NOT RUN. Managed service ownership and login startup remain design work. |
+| D01 | Partial. Live attach and cold launch passed. HTTP server shutdown remains gated on ownership and idle proof. |
+| D03 | Deferred by operator preference. |
 | I01, I02, I03 | Partial. [Project skills](tests/skills_cli.py) passed install, simulated upgrade, rollback, removal and drift checks. General setup, service ownership and provider integration remain open. |
 | I04 | Both routes served live T3 OpenCode reads through the Rust proxy. Catalog and configured limits were checked separately in [standalone OpenCode](docs/m4-opencode.md). |
 | I05 | [Standalone skill delivery](docs/m4-role-delivery.md) passed. Nested role delivery failed despite matching receipts. T3 child skill discovery remains open. |

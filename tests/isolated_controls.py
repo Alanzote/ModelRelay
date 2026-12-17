@@ -35,7 +35,7 @@ def main():
         control.write_bytes(source.replace(prefix, isolated))
         subprocess.run(["cargo", "build", "--locked", "--offline", "--target-dir", "target"],
                        check=True, cwd=root, timeout=240)
-        suites = ["operator_cli.py", "live_cli.py"]
+        suites = ["operator_cli.py", "live_cli.py", "desktop_windows.py"]
         if args.tray:
             suites.append("tray_windows.py")
         for suite in suites:

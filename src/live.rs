@@ -4,6 +4,7 @@ use crate::{
     config::{child, pin_image, read},
     executable_hash, proxy,
 };
+mod desktop;
 use serde::Deserialize;
 use std::{
     fs::{self, File},
@@ -169,6 +170,8 @@ fn preset(base: &Path) -> Result<(File, String, Pins, Preset)> {
 struct Pins {
     relay_sha256: String,
     manifest_sha256: String,
+    #[serde(default, deserialize_with = "desktop::present")]
+    desktop: Option<desktop::Desktop>,
 }
 
 fn checked(parent: &Path, name: &str) -> Result<PathBuf> {
@@ -346,6 +349,16 @@ pub async fn run_with_consent(
         history(base).inspect_err(|_| eprintln!("Active, blocked, interrupted or unverifiable run under runs/. Check modelrelay status. Preserve history and independently resolve any outstanding work before archiving the affected run outside runs/."))
     };
     check_runs()?;
+    let _desktop = pins
+        .desktop
+        .as_ref()
+        .map(desktop::Desktop::pin)
+        .transpose()
+        .inspect_err(|_| {
+            eprintln!(
+                "Check the absolute desktop executable path and reviewed SHA-256 in live/pins.json."
+            )
+        })?;
     if doctor {
         println!(
             "Live preset and port {address} verified offline. Backend was not contacted.\nNext, ensure the backend is idle and empty, then run modelrelay start."
@@ -361,6 +374,9 @@ pub async fn run_with_consent(
         pins.relay_sha256,
         pins.manifest_sha256
     );
+    if let Some(d) = &pins.desktop {
+        preview.push_str(&format!("\nDesktop {}\nSHA-256 {}\nAttach or launch on demand if absent. Leave open on failure and after Stop. Enable the loopback listener in the desktop before retrying if unavailable.",d.image.display(),d.sha256));
+    }
     for route in &preset.host.config.routes {
         preview.push_str(&format!(
             "\nRoute {} -> profile {}",
@@ -375,7 +391,9 @@ pub async fn run_with_consent(
     }
     check_runs()?;
     drop(socket);
-    launch(address, &digest).await
+    launch(address, &digest).await.inspect_err(|_| {
+        if pins.desktop.is_some(){eprintln!("Verify the pinned desktop and its exclusive loopback listener at {}. An already running desktop must enable its listener. The desktop is left open.",backend.endpoint);}
+    })
 }
 
 // The private verb conveys no authority. Only a matching same-image launch
@@ -416,6 +434,10 @@ pub async fn background(parent: &str) -> Result<()> {
         )
     })?;
     history(base)?;
+    if let Some(d) = &pins.desktop {
+        let _image = d.pin()?;
+        d.ensure(backend.endpoint.port()).await?;
+    }
     let listener = socket.listen(128).map_err(|_| Error::Endpoint)?;
     let runs = base.join("runs");
     match fs::create_dir(&runs) {
