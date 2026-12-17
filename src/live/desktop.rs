@@ -27,10 +27,30 @@ pub(super) struct Desktop {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Close {
-    window_class: String,
+    #[serde(default, deserialize_with = "present")]
+    window_class: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    service: Option<Service>,
     probe_image: PathBuf,
     probe_sha256: String,
     probe_args: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Service {
+    status_args: Vec<String>,
+    start_args: Vec<String>,
+    #[serde(default, deserialize_with = "present")]
+    stop_args: Option<Vec<String>>,
+}
+
+fn invalid_command(args: &[String]) -> bool {
+    args.is_empty()
+        || args.len() > 32
+        || args
+            .iter()
+            .any(|a| a.trim().is_empty() || a.len() > 256 || a.chars().any(char::is_control))
 }
 
 pub(crate) struct DesktopRun {
@@ -67,9 +87,18 @@ impl Desktop {
             return Err(Error::Config);
         }
         let probe = if let Some(c) = &self.close {
-            if c.window_class.is_empty()
-                || c.window_class.encode_utf16().count() > 255
-                || c.window_class.chars().any(char::is_control)
+            if (c.service.is_none() && c.window_class.is_none())
+                || c.window_class.as_ref().is_some_and(|w| {
+                    w.is_empty()
+                        || w.encode_utf16().count() > 255
+                        || w.chars().any(char::is_control)
+                })
+                || c.service.as_ref().is_some_and(|v| {
+                    invalid_command(&v.status_args)
+                        || invalid_command(&v.start_args)
+                        || v.stop_args.as_ref().is_some_and(|a| invalid_command(a))
+                        || invalid_command(&c.probe_args)
+                })
                 || c.probe_args.iter().any(|a| a.chars().any(char::is_control))
             {
                 return Err(Error::Config);
@@ -91,9 +120,26 @@ impl Desktop {
     pub fn policy(&self) -> String {
         let close: String = match &self.close {
             None => "Leave open after Stop.".into(),
+            Some(c) if c.service.is_some() => {
+                let v = c.service.as_ref().unwrap();
+                format!(
+                    "Controller {} SHA-256 {} status {:?} start {:?} idle probe {:?}. {} Attached listeners stay open. The runtime stays open. Exclusive use required because another client or runtime could race the final checks.",
+                    c.probe_image.display(),
+                    c.probe_sha256,
+                    v.status_args,
+                    v.start_args,
+                    c.probe_args,
+                    v.stop_args.as_ref().map_or_else(
+                        || "Leave listener open.".to_string(),
+                        |a| format!(
+                            "Stop only a listener started by this run after idle checks with {a:?}."
+                        )
+                    )
+                )
+            }
             Some(c) => format!(
                 "Stop and Restart request graceful close only for a desktop launched by this run after idle checks. Attached desktops stay open. Window class {:?}\nProbe {} SHA-256 {} args {:?}",
-                c.window_class,
+                c.window_class.as_deref().unwrap_or_default(),
                 c.probe_image.display(),
                 c.probe_sha256,
                 c.probe_args
@@ -151,6 +197,9 @@ impl Desktop {
 
     pub async fn ensure(self, port: u16) -> Result<DesktopRun> {
         let pins = self.pin()?;
+        if self.close.as_ref().is_some_and(|c| c.service.is_some()) {
+            return self.ensure_service(port, pins).await;
+        }
         let pid = match listener(port)? {
             Some(pid) => Some(pid),
             None => self.running()?,
@@ -230,6 +279,7 @@ impl Desktop {
                     .to_lowercase()
                     == name.to_lowercase()
                     && found.replace(entry.th32ProcessID).is_some()
+                    && self.close.as_ref().is_none_or(|c| c.service.is_none())
                 {
                     return Err(Error::Busy);
                 }
@@ -341,13 +391,35 @@ use windows_sys::Win32::{
 
 impl Close {
     fn probe(&self) -> Result<()> {
+        let bytes = self.command(&self.probe_args)?;
+        if !serde_json::from_slice::<Vec<serde_json::Value>>(&bytes)
+            .is_ok_and(|items| items.is_empty())
+        {
+            return Err(Error::Unverified);
+        }
+        Ok(())
+    }
+    fn status(&self, v: &Service) -> Result<u32> {
+        #[derive(Deserialize)]
+        struct Status {
+            status: String,
+            pid: u32,
+        }
+        let state: Status = serde_json::from_slice(&self.command(&v.status_args)?)
+            .map_err(|_| Error::Unverified)?;
+        if state.status != "running" || state.pid == 0 {
+            return Err(Error::Unverified);
+        }
+        Ok(state.pid)
+    }
+    fn command(&self, args: &[String]) -> Result<Vec<u8>> {
         use std::{
             os::windows::process::CommandExt,
             process::{Command, Stdio},
             sync::mpsc,
         };
         let mut child = Command::new(&self.probe_image)
-            .args(&self.probe_args)
+            .args(args)
             .current_dir(self.probe_image.parent().ok_or(Error::Path)?)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
@@ -362,20 +434,18 @@ impl Close {
             .spawn(move || {
                 let mut bytes = Vec::new();
                 let bounded = out.take(4097).read_to_end(&mut bytes).is_ok() && bytes.len() <= 4096;
-                let empty = bounded
-                    && serde_json::from_slice::<Vec<serde_json::Value>>(&bytes)
-                        .is_ok_and(|items| items.is_empty());
-                let _ = tx.send(empty);
+                let _ = tx.send(bounded.then_some(bytes));
             })
             .map_err(|_| Error::Launch)?;
         let limit = Duration::from_secs(5);
         let start = std::time::Instant::now();
-        if rx.recv_timeout(limit) != Ok(true) {
-            return Err(Error::Unverified);
-        }
+        let bytes = rx
+            .recv_timeout(limit)
+            .map_err(|_| Error::Timeout)?
+            .ok_or(Error::Unverified)?;
         while start.elapsed() < limit {
             if let Some(status) = child.try_wait().map_err(|_| Error::Unverified)? {
-                return status.success().then_some(()).ok_or(Error::Unverified);
+                return status.success().then_some(bytes).ok_or(Error::Unverified);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -410,10 +480,20 @@ unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> i32 {
 }
 impl DesktopRun {
     pub fn eligible(&self) -> bool {
-        self.launched && self.desktop.close.is_some()
+        self.launched
+            && self
+                .desktop
+                .close
+                .as_ref()
+                .is_some_and(|c| c.service.as_ref().is_none_or(|v| v.stop_args.is_some()))
     }
     fn window(&self, c: &Close) -> Result<HWND> {
-        let class = c.window_class.encode_utf16().collect::<Vec<_>>();
+        let class = c
+            .window_class
+            .as_ref()
+            .ok_or(Error::Config)?
+            .encode_utf16()
+            .collect::<Vec<_>>();
         let mut search = Search {
             pid: self.pid,
             class: &class,
@@ -436,6 +516,9 @@ impl DesktopRun {
             return Ok(());
         }
         let c = self.desktop.close.as_ref().ok_or(Error::Config)?;
+        if let Some(v) = &c.service {
+            return self.stop_service(c, v, control);
+        }
         let hwnd = self.window(c)?;
         c.probe()?;
         std::thread::sleep(Duration::from_millis(300));
@@ -459,5 +542,138 @@ impl DesktopRun {
             }
         }
         Ok(())
+    }
+}
+
+impl Desktop {
+    async fn ensure_service(self, port: u16, pins: (File, Option<File>)) -> Result<DesktopRun> {
+        let c = self.close.as_ref().ok_or(Error::Config)?;
+        let v = c.service.as_ref().ok_or(Error::Config)?;
+        let initial = listener(port)?;
+        let cold = initial.is_none() && self.running()?.is_none();
+        let (handle, id, pid) = if cold {
+            if listener(port)?.is_some() || self.running()?.is_some() {
+                return Err(Error::Busy);
+            }
+            let (handle, pid) = self.launch()?;
+            let id = generation(handle.as_raw_handle(), pid)?;
+            (handle, id, pid)
+        } else {
+            let pid = c.status(v)?;
+            if initial.is_some_and(|p| p != pid) {
+                return Err(Error::Unverified);
+            }
+            let (handle, id) = crate::control::verified_process(pid, &self.image)?;
+            (handle, id, pid)
+        };
+        let mut run = DesktopRun {
+            handle,
+            id,
+            pid,
+            port,
+            launched: false,
+            desktop: self,
+            _pins: pins,
+        };
+        let c = run.desktop.close.as_ref().ok_or(Error::Config)?;
+        let v = c.service.as_ref().ok_or(Error::Config)?;
+        let start = std::time::Instant::now();
+        let mut ready = !cold;
+        loop {
+            if start.elapsed() >= Duration::from_secs(20) {
+                return Err(Error::Timeout);
+            }
+            run.verify_runtime()?;
+            let owner = listener(port)?;
+            if owner.is_some_and(|p| p != pid) || (initial.is_some() && owner.is_none()) {
+                return Err(Error::Unverified);
+            }
+            if !ready || owner.is_some() {
+                match c.status(v) {
+                    Ok(p) if p == pid => ready = true,
+                    Err(_) if !ready => {}
+                    _ => return Err(Error::Unverified),
+                }
+            }
+            if ready && owner.is_some() {
+                run.verify_runtime()?;
+                if listener(port)? != Some(pid) {
+                    return Err(Error::Unverified);
+                }
+                // A listener restored by the exact process we launched also belongs to this run.
+                run.launched |= cold;
+                return Ok(run);
+            }
+            // Give a cold runtime time to restore its own listener.
+            if ready && !run.launched && (!cold || start.elapsed() >= Duration::from_secs(3)) {
+                if c.status(v)? != pid {
+                    return Err(Error::Unverified);
+                }
+                run.verify_runtime()?;
+                let current = listener(port)?;
+                if current.is_some_and(|p| p != pid) {
+                    return Err(Error::Unverified);
+                }
+                if current.is_none() {
+                    if crate::control::interrupted() {
+                        return Err(Error::Unverified);
+                    }
+                    c.command(&v.start_args)?;
+                    run.launched = true;
+                    if c.status(v)? != pid {
+                        return Err(Error::Unverified);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+}
+
+impl DesktopRun {
+    fn verify_runtime(&self) -> Result<()> {
+        // SAFETY: the retained process handle belongs to this run.
+        if crate::control::verified_process(self.pid, &self.desktop.image)?.1 != self.id
+            || unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) } != WAIT_TIMEOUT
+        {
+            return Err(Error::Unverified);
+        }
+        Ok(())
+    }
+    fn stop_service(
+        &self,
+        c: &Close,
+        v: &Service,
+        control: tokio::task::AbortHandle,
+    ) -> Result<()> {
+        let check = || {
+            self.verify_runtime()?;
+            if tcp(self.port, true)? != Some(self.pid)
+                || control.is_finished()
+                || crate::control::interrupted()
+            {
+                return Err(Error::Unverified);
+            }
+            Ok(())
+        };
+        check()?;
+        c.probe()?;
+        std::thread::sleep(Duration::from_millis(300));
+        check()?;
+        c.probe()?;
+        if c.status(v)? != self.pid {
+            return Err(Error::Unverified);
+        }
+        check()?;
+        c.command(v.stop_args.as_ref().ok_or(Error::Config)?)?;
+        for _ in 0..50 {
+            self.verify_runtime()?;
+            match tcp(self.port, true)? {
+                None => return Ok(()),
+                Some(pid) if pid == self.pid => std::thread::sleep(Duration::from_millis(100)),
+                _ => return Err(Error::Unverified),
+            }
+        }
+        Err(Error::Timeout)
     }
 }

@@ -112,6 +112,76 @@ class Desktop(unittest.TestCase):
                     invoke(cli, "doctor", "--port", "0")
             self.assertEqual(peer.sessions, 0)
 
+    def test_controlled_listener(self):
+        for mode in ("cold", "restored", "changed", "preserve", "external"):
+            with self.subTest(mode=mode), package() as (peer, cli, live):
+                root = cli.parent
+                image = root / "Background.exe"
+                probe = root / "Manager.exe"
+                for path in (image, probe):
+                    shutil.copyfile(self.fixture, path)
+                with socket.socket() as sock:
+                    sock.bind(("127.0.0.1", 0))
+                    addr = sock.getsockname()
+                endpoint = "%s:%d" % addr
+                configure(live, image, endpoint)
+                file = live / "pins.json"
+                pins = json.loads(file.read_bytes())
+                service = dict(status_args=["status"], start_args=["enable"])
+                if mode != "preserve":
+                    service["stop_args"] = ["disable"]
+                pins["desktop"].update(launch_args=["--run-as-service"], close=dict(
+                    window_class="NoSuchWindow", probe_image=str(probe),
+                    probe_sha256=hashlib.sha256(probe.read_bytes()).hexdigest(),
+                    probe_args=["probe"], service=service))
+                file.write_text(json.dumps(pins))
+                (root / "ports").write_text(endpoint + " 127.0.0.1:%d" % peer.server_address[1])
+                (root / "reply").write_text("[]")
+                (root / "require-service").touch()
+                if mode not in ("restored", "external"):
+                    (root / "offline").touch()
+                commands = root / "commands"
+                external = None
+                try:
+                    if mode == "external":
+                        external = subprocess.Popen([image, "--run-as-service"], cwd=root,
+                                         creationflags=subprocess.CREATE_NO_WINDOW)
+                        for _ in range(100):
+                            if (root / "runtime").exists():
+                                break
+                            time.sleep(.04)
+                        self.assertTrue((root / "runtime").exists())
+                    rounds = 2 if mode == "cold" else 1
+                    for i in range(rounds):
+                        with started(cli) as (client, _):
+                            if mode == "changed":
+                                (root / "wrong").write_text("1")
+                            invoke(cli, "stop", "--run", client.run_id, success=mode != "changed")
+                        self.assertEqual((root / "launched").read_bytes(), b"x")
+                        self.assertFalse((root / "closed").exists())
+                        self.assertFalse((root / "done").exists())
+                        if mode in ("cold", "restored"):
+                            self.assertEqual(commands.read_text(),
+                                "enabledisable" * (i + 1) if mode == "cold" else "disable")
+                            with self.assertRaises(OSError):
+                                socket.create_connection(addr, timeout=.2)
+                        else:
+                            if mode == "external":
+                                self.assertFalse(commands.exists())
+                            else:
+                                self.assertEqual(commands.read_text(), "enable")
+                            with socket.create_connection(addr, timeout=2):
+                                pass
+                finally:
+                    (root / "exit").touch()
+                    if external:
+                        external.wait(timeout=6)
+                    for _ in range(120):
+                        if not (root / "launched").exists() or (root / "done").exists():
+                            break
+                        time.sleep(.04)
+                    time.sleep(.1)
+
     def test_service_launch(self):
         self.close_case("clean", service=True)
 

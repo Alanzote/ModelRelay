@@ -95,7 +95,7 @@ async fn change(action: u32, id: Option<String>, mut port: u16) -> Result<()> {
     if matches!(action, STOP | RESTART) {
         let id = id.ok_or(Error::Unverified)?;
         if !confirm(&format!(
-            "Stop run {id}? This drains requests and may unload its verified owned model. Attached desktops stay open. A configured desktop launched by this run may close after idle checks.{}",
+            "Stop run {id}? This drains requests and may unload its verified owned model. Attached desktops stay open. An owned desktop or listener may stop after idle checks. Service mode leaves the runtime open.{}",
             if action == RESTART {
                 " A separate start confirmation follows successful shutdown."
             } else {
@@ -168,7 +168,7 @@ fn describe(view: &Snapshot) -> (&'static str, u32, String) {
                     s.listener,
                     s.backend,
                     if s.desktop_close {
-                        "Owned desktop closes on Stop if idle"
+                        "Owned desktop or listener stops if idle"
                     } else {
                         "External backend stays open"
                     },
@@ -296,7 +296,7 @@ impl Tray {
             {
                 if e == Error::DesktopClose {
                     dialog(
-                        "Relay stopped. Owned desktop close skipped or exit unverified. Check the desktop and listener before restarting.",
+                        "Relay stopped. Owned desktop or listener shutdown skipped or unverified. Check the desktop and listener before restarting.",
                         MB_ICONWARNING,
                     );
                 } else {

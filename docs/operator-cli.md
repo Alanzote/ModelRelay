@@ -6,11 +6,19 @@ Choose **Start** in the tray or run `modelrelay start`. With a desktop pin, the 
 
 The optional `desktop` object in `live/pins.json` contains `image`, an absolute local Windows executable path, and `sha256`, its lowercase digest. Keep the existing relay and manifest pins. A desktop update needs a reviewed new digest. For background startup with the reviewed Windows LM Studio package, add `"launch_args": ["--run-as-service"]` inside `desktop`. The confirmation lists the launch flags. Omitting the field preserves ordinary desktop startup. There is no Windows service registration or login task.
 
-The installed LM Studio CLI uses this flag to start its desktop runtime in the background. ModelRelay starts the pinned executable directly so it retains the process handle for shutdown. LM Studio background processes and a notification icon can still appear. This mode relies on LM Studio restoring its loopback listener. If the listener is disabled, enable it once with `lms server start --bind 127.0.0.1 --port 1234`. A failed launch does not retry with a visible GUI. An already open session is left as it is.
+The installed LM Studio CLI uses this flag to start its desktop runtime in the background. ModelRelay starts the pinned executable directly so it retains the process handle for shutdown. LM Studio background processes and a notification icon can still appear. The service preset also handles an existing runtime with the listener turned off. It verifies the runtime identity before asking the pinned CLI to start the loopback server. A listener already running before Start stays open after Stop. A failed launch does not retry with a visible GUI. An already open session is left as it is.
+
+### Background server control
+
+The optional `desktop.close.service` policy uses the pinned inventory executable for status and listener control. The Windows LM Studio preset uses `daemon status --json` to identify the runtime and `server start --bind 127.0.0.1 --port 1234` to enable the listener when needed. Service mode never sends a window-close request. The background runtime can remain after the HTTP server stops. This is separate from the standalone llmster daemon.
+
+The deployed policy enables `stop_args` with `["server", "stop"]`. Stop drains the relay, verifies model cleanup and checks the runtime identity, listener owner, active connections and two empty inventories before issuing one command. It verifies listener release afterward. A pre-existing listener stays open. Omitting `stop_args` keeps even a newly started listener open. The status field `desktop_close` indicates eligibility for managed shutdown, which applies only to the listener in this mode.
+
+Keep clients idle throughout shutdown. The CLI stop command cannot target a PID. Another client can race the final checks. On a warning, inspect `lms server status` before retrying. If you want the GUI, open LM Studio separately.
 
 ### Graceful desktop shutdown
 
-The installed package enables graceful shutdown. If LM Studio was already open, Stop preserves it. If ModelRelay launched it, Stop drains the relay and verifies model cleanup before checking the desktop. Restart follows the same shutdown policy. Quit tray only closes the monitor.
+For desktop packages without a service policy, graceful shutdown works as follows. If LM Studio was already open, Stop preserves it. If ModelRelay launched it, Stop drains the relay and verifies model cleanup before checking the desktop. Restart follows the same shutdown policy. Quit tray only closes the monitor.
 
 The optional `desktop.close` object in `live/pins.json` specifies `window_class`, `probe_image`, `probe_sha256` and `probe_args`. The reviewed Windows setup uses `Chrome_WidgetWin_1` and a pinned absolute path to `lms.exe` with arguments `["ps", "--json"]`. These are trusted executable inputs. Review the probe path and hash on updates. Packages without this object keep the desktop open.
 

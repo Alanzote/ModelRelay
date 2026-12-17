@@ -4,7 +4,11 @@ Reviewed 2026-12-17 after the Windows tray test. The [background operator](docs/
 
 ## Current goal
 
-**Background launch staged.** The operator reported that a cold Start displayed the LM Studio GUI. Inspection of the installed CLI (commit f2451dc) confirmed its desktop launch uses `--run-as-service`. The [background preset](docs/operator-cli.md#on-demand-desktop-startup) passes the same flag directly to the verified executable. All 32 isolated tests passed, including exact flag delivery to a synthetic listener, graceful closure and malformed option rejection. Offline doctor and cancelled preview passed on the staged release. Live background launch and shutdown pending.
+**Server-only preset deployed, 2026-12-17.** A cold `lms server start` on the installed desktop package created a background runtime with `--run-as-service`, no visible main window and a loopback listener. CLI Stop released the port and left that runtime open. The [deployed tray](docs/operator-cli.md#background-server-control) then started and stopped its HTTP listener twice on that runtime. A third run attached to an independently started listener and preserved it. No visible LM Studio window was observed during tray operation. Cleanup left both ports free and the runtime and tray open.
+
+All 34 isolated tests passed. Exact cold flag delivery, restored and disabled listeners, changed runtime identity and repeat launch were tested with fixtures. A fully cold launch through the deployed tray was not independently repeated because the CLI-created service survived normal window close. No inference was run in this server-only trial. A direct OpenCode connection initially prevented the old operator from closing the desktop. The connection cleared before the approved manual shutdown.
+
+## Previous desktop policy
 
 **Owned desktop shutdown enabled and deployed, 2026-12-17.** The [installed policy](docs/operator-cli.md#graceful-desktop-shutdown) preserved the existing LM Studio process and listener on Stop. After a separate authorized desktop exit, Start launched LM Studio from zero processes. One Developer request returned HTTP 200 with one completion and no failures. Stop unloaded the resident, recorded empty, closed the original desktop and released both listeners. Both histories matched their completion receipts. The tray remained open. No Windows login startup was added.
 
@@ -71,7 +75,7 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | P05, P06 | Isolated fault tests passed, including [process interruption](docs/m3-process-recovery.md) and session loss. No live restart. Live metrics reconciled with both histories. |
 | P07 | Temporary 128 verified on both routes, reasoning counts observed and saved 8192 restored. [Prediction audit](docs/m3-live-routing.md#prediction-audit) records configuration and unknown effects. |
 | D02 | Partial. [Portable tray](docs/desktop-installation.md) passed interactive mock and live Windows acceptance. Actual Explorer restart pending. |
-| D01 | Live external preservation, cold launch and graceful owned shutdown passed. Independent HTTP stop remains unsupported. |
+| D01 | Live external preservation, cold launch and graceful owned shutdown passed. Server-only listener lifecycle passed with an existing runtime. Cold service launch through the tray has fixture coverage. |
 | D03 | Deferred by operator preference. |
 | I01, I02, I03 | Partial. [Project skills](tests/skills_cli.py) passed install, simulated upgrade, rollback, removal and drift checks. General setup, service ownership and provider integration remain open. |
 | I04 | Both routes served live T3 OpenCode reads through the Rust proxy. Catalog and configured limits were checked separately in [standalone OpenCode](docs/m4-opencode.md). |

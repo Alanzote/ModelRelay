@@ -21,6 +21,42 @@ unsafe extern "system" {
 }
 
 fn main() {
+    if let Some(arg) = std::env::args().nth(1) {
+        let base = std::env::current_exe().unwrap();
+        match arg.as_str() {
+            "status" => {
+                let file = if base.with_file_name("wrong").exists() {
+                    "wrong"
+                } else {
+                    "runtime"
+                };
+                if let Ok(id) = fs::read_to_string(base.with_file_name(file)) {
+                    println!(r#"{{"status":"running","pid":{id},"isDaemon":false}}"#);
+                } else {
+                    println!(r#"{{"status":"not-running"}}"#);
+                }
+                return;
+            }
+            "enable" | "disable" => {
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(base.with_file_name("commands"))
+                    .unwrap()
+                    .write_all(arg.as_bytes())
+                    .unwrap();
+                fs::write(base.with_file_name("action"), arg).unwrap();
+                for _ in 0..100 {
+                    if !base.with_file_name("action").exists() {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                std::process::exit(1);
+            }
+            _ => {}
+        }
+    }
     if std::env::args().nth(1).as_deref() == Some("probe") {
         let base = std::env::current_exe().unwrap();
         let mut log = fs::OpenOptions::new()
@@ -81,8 +117,13 @@ fn main() {
     let bind = ports.next().unwrap();
     let peer = ports.next().unwrap();
     thread::sleep(Duration::from_millis(350));
-    let listener = TcpListener::bind(bind).unwrap();
-    listener.set_nonblocking(true).unwrap();
+    let listen = || {
+        let socket = TcpListener::bind(bind).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        socket
+    };
+    let mut listener = (!Path::new("offline").exists()).then(listen);
+    fs::write("runtime", std::process::id().to_string()).unwrap();
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(50) && !Path::new("exit").exists() {
         let mut msg = [0usize; 16];
@@ -99,7 +140,17 @@ fn main() {
                 break;
             }
         }
-        if let Ok((mut a, _)) = listener.accept() {
+        if let Ok(action) = fs::read_to_string("action") {
+            match action.as_str() {
+                "enable" => listener = Some(listen()),
+                "disable" => listener = None,
+                _ => continue,
+            }
+            fs::remove_file("action").unwrap();
+        }
+        if let Some(socket) = &listener
+            && let Ok((mut a, _)) = socket.accept()
+        {
             thread::spawn(move || {
                 a.set_nonblocking(false).unwrap();
                 if a.peek(&mut [0]).unwrap_or(0) == 0 {

@@ -155,3 +155,7 @@ Seal model cleanup separately from desktop exit. Require an unchanged listener a
 ## Background service launch with retained process identity
 
 Use the installed CLI's desktop service flag as a reviewed package option. Launch the pinned runtime directly so ModelRelay keeps the original process handle. A short-lived launcher cannot prove ownership of the later listener. Never claim ownership by observing a matching process after a command returns. An existing listener gets no launch arguments. Preserve configurations without flags. No Windows login registration, daemon installation or fallback to a second GUI launch.
+
+## Server-only lifecycle for the Windows preset
+
+The service-mode trial showed no main window for the previous close mechanism. Stopping the HTTP listener leaves the runtime alive. The operator approved a single controller stop under exclusive use with fresh ownership, connection and inventory checks. This supersedes the earlier restriction on the global CLI stop only for a verified run-owned listener with explicit stop arguments. The CLI cannot close the race after the final check. Never stop a listener present before Start or send WM_CLOSE in service mode. Preserve the attached desktop and background runtime.
