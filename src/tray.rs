@@ -95,7 +95,7 @@ async fn change(action: u32, id: Option<String>, mut port: u16) -> Result<()> {
     if matches!(action, STOP | RESTART) {
         let id = id.ok_or(Error::Unverified)?;
         if !confirm(&format!(
-            "Stop run {id}? This drains requests and may unload its verified owned model. The external backend stays running.{}",
+            "Stop run {id}? This drains requests and may unload its verified owned model. Attached desktops stay open. A configured desktop launched by this run may close after idle checks.{}",
             if action == RESTART {
                 " A separate start confirmation follows successful shutdown."
             } else {
@@ -163,10 +163,15 @@ fn describe(view: &Snapshot) -> (&'static str, u32, String) {
                 name,
                 color,
                 format!(
-                    "Run {}\nListener http://{}\nExternal backend http://{}\nLast verified profile {} (current residency unknown)\nActive {} • queued {} • blocked {} • draining {}",
+                    "Run {}\nListener http://{}\nBackend http://{} | {}\nLast verified profile {} (current residency unknown)\nActive {} • queued {} • blocked {} • draining {}",
                     s.run_id,
                     s.listener,
                     s.backend,
+                    if s.desktop_close {
+                        "Owned desktop closes on Stop if idle"
+                    } else {
+                        "External backend stays open"
+                    },
                     s.last_verified_profile.as_deref().unwrap_or("none"),
                     s.active,
                     s.queued,
@@ -289,12 +294,19 @@ impl Tray {
             if let Err(e) = rt.block_on(change(action, id, port))
                 && e != Error::Cancelled
             {
-                dialog(
-                    &format!(
-                        "Operation failed ({e:?}). Check modelrelay status and modelrelay doctor --port {port}. Preserve run history and verify backend state before retrying. If a desktop is pinned, check its image and enable its exclusive loopback listener. It stays open."
-                    ),
-                    MB_ICONERROR,
-                );
+                if e == Error::DesktopClose {
+                    dialog(
+                        "Relay stopped. Owned desktop close skipped or exit unverified. Check the desktop and listener before restarting.",
+                        MB_ICONWARNING,
+                    );
+                } else {
+                    dialog(
+                        &format!(
+                            "Operation failed ({e:?}). Check modelrelay status and modelrelay doctor --port {port}. Preserve run history and verify backend state before retrying. If a desktop is pinned, check its image and enable its exclusive loopback listener."
+                        ),
+                        MB_ICONERROR,
+                    );
+                }
             }
             rt.block_on(inspect())
         }));

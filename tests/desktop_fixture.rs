@@ -1,7 +1,64 @@
 //! Short-lived loopback-only forwarding fixture. The peer owns the protocol.
 use std::{fs, io, io::Write, net::TcpListener, net::TcpStream, path::Path, thread, time::*};
 
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn CreateWindowExW(
+        ex: u32,
+        class: *const u16,
+        title: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: usize,
+        menu: usize,
+        instance: usize,
+        param: usize,
+    ) -> usize;
+    fn PeekMessageW(msg: *mut usize, window: usize, low: u32, high: u32, remove: u32) -> i32;
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("probe") {
+        let base = std::env::current_exe().unwrap();
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(base.with_file_name("probed"))
+            .unwrap();
+        log.write_all(b"p").unwrap();
+        if base.with_file_name("late").exists() && log.metadata().unwrap().len() > 1 {
+            println!("[1]");
+            return;
+        }
+        print!(
+            "{}",
+            fs::read_to_string(base.with_file_name("reply")).unwrap()
+        );
+        return;
+    }
+    let class: Vec<_> = "Static".encode_utf16().chain([0]).collect();
+    // Hidden top-level system control with the fixture's own message queue.
+    let window = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            class.as_ptr(),
+            0x80000000,
+            0,
+            0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            0,
+        )
+    };
+    assert_ne!(window, 0);
+
     let mut marker = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -21,6 +78,20 @@ fn main() {
     listener.set_nonblocking(true).unwrap();
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(50) && !Path::new("exit").exists() {
+        let mut msg = [0usize; 16];
+        // MSG fits in the aligned buffer; accept only WM_CLOSE for our window.
+        if unsafe { PeekMessageW(msg.as_mut_ptr(), window, 0x10, 0x10, 1) } != 0 {
+            fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open("closed")
+                .unwrap()
+                .write_all(b"c")
+                .unwrap();
+            if !Path::new("ignore").exists() {
+                break;
+            }
+        }
         if let Ok((mut a, _)) = listener.accept() {
             thread::spawn(move || {
                 a.set_nonblocking(false).unwrap();

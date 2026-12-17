@@ -6,15 +6,21 @@ Choose **Start** in the tray or run `modelrelay start`. With a desktop pin, the 
 
 The optional `desktop` object in `live/pins.json` contains `image`, an absolute local Windows executable path, and `sha256`, its lowercase digest. Keep the existing relay and manifest pins. A desktop update needs a reviewed new digest. No executable arguments, service registration or Windows login task are used.
 
-Stop drains requests and verifies cleanup of the relay's model. The application and HTTP server stay open, including after a cold start. The installed server CLI cannot target a specific server generation. A listener PID alone cannot establish that the server has remained unchanged or that other clients are idle.
+### Graceful desktop shutdown
+
+The installed package enables graceful shutdown. If LM Studio was already open, Stop preserves it. If ModelRelay launched it, Stop drains the relay and verifies model cleanup before checking the desktop. Restart follows the same shutdown policy. Quit tray only closes the monitor.
+
+The optional `desktop.close` object in `live/pins.json` specifies `window_class`, `probe_image`, `probe_sha256` and `probe_args`. The reviewed Windows setup uses `Chrome_WidgetWin_1` and a pinned absolute path to `lms.exe` with arguments `["ps", "--json"]`. These are trusted executable inputs. Review the probe path and hash on updates. Packages without this object keep the desktop open.
+
+The operator checks the original process and listener, client connections, two empty model lists and a unique matching window before sending one normal window close request. It never force-quits or repeats the request. Keep other clients idle until Stop finishes. These checks cannot lock out another client between the last observation and close, or detect unrelated unsaved work in the desktop. If shutdown is uncertain, check relay status and LM Studio before restarting. Exit code 3 means the relay stopped but desktop closure was skipped or could not be verified. The tray warns and cancels Restart. An inventory probe that times out may continue running.
 
 ## Windows tray
 
 Use a configured portable package with matching `modelrelay.exe` and `modelrelay-tray.exe` in the same directory. Double-click the launcher or run `.\modelrelay.exe tray`. Look for **M** in the notification area, including hidden icons. Only one tray runs per Windows session. Opening it starts monitoring without loading a model.
 
-- **Details** shows a snapshot from the verified operator, including its run ID, listener, external backend, counts and last verified profile. Current residency is unknown. Status refreshes about every two seconds. **Refresh** requests an earlier check.
+- **Details** shows a snapshot from the verified operator, including its run ID, listener, backend, counts and last verified profile. Current residency is unknown. Status refreshes about every two seconds. **Refresh** requests an earlier check.
 - **Start** previews the same pinned configuration and risks as the CLI. Confirm only with exclusive use of an idle, empty backend. The default port is 1236. Use `modelrelay tray --port 0` for a Windows-assigned port on a new start.
-- **Stop** drains the selected run and checks ownership and idle state before unloading. The external backend stays open. **Restart** stops first, then asks separately to start on the same port. Cancelling that second step leaves the relay stopped.
+- **Stop** drains the selected run and checks ownership and idle state before unloading. An attached backend stays open. **Restart** stops first, then asks separately to start on the same port. Cancelling that second step leaves the relay stopped.
 - **Quit tray** removes the icon and leaves the operator running. Reopen the tray or use `modelrelay status` and `modelrelay stop` from the same package.
 
 If status is unknown, run `modelrelay status` from the original executable. Multiple runs, simulations and unverifiable operators disable tray control. Resolve ambiguity before retrying. Use `modelrelay doctor` with the relay stopped to check the package and port.
@@ -55,7 +61,7 @@ Try “Read the README and summarize how to run the tests. Do not edit files or 
 | `.\modelrelay.exe watch` | Show status changes. **Ctrl+C** closes only the monitor. |
 | `.\modelrelay.exe stop` | Drain, verify and unload the owned resident, verify empty, then exit. |
 
-Use the same executable from any terminal. With several runs, add `--run ID` to target one. Plain `start` has no session duration or request count cap. Operations still have deadlines, including a ten-second drain for an active response. Wait for a turn to finish before stopping. Verification and unloading take additional time. A successful stop confirms an empty snapshot and leaves LM Studio running.
+Use the same executable from any terminal. With several runs, add `--run ID` to target one. Plain `start` has no session duration or request count cap. Operations still have deadlines, including a ten-second drain for an active response. Wait for a turn to finish before stopping. Verification and unloading take additional time. A successful stop confirms an empty snapshot. [Desktop shutdown](#graceful-desktop-shutdown) depends on launch ownership.
 
 Keep the unauthenticated loopback listener exclusive to trusted clients. Idle checking is experimental. Identifier-only unload can race another client. Lost responses, changes to identity or settings, queued external work and ambiguous cancellation can prevent cleanup. On a failed stop, check status, preserve history and resolve outstanding work independently. Never unload a model solely because its name looks familiar.
 

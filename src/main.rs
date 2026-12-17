@@ -74,8 +74,13 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
     if stop {
         if rows[0].mode == "operator" {
             println!(
-                "Stopped run {}. Verified empty at shutdown. External backend left running.",
-                rows[0].run_id
+                "Stopped run {}. Verified empty at shutdown. {}",
+                rows[0].run_id,
+                if rows[0].desktop_close {
+                    "Owned desktop exited."
+                } else {
+                    "External backend left running."
+                }
             );
         } else {
             println!(
@@ -92,12 +97,13 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
     } else {
         for s in rows {
             println!(
-                "Run {} (PID {}) | {}\nListener http://{} | backend http://{}\nLast verified profile: {} (current residency unknown)\nActive {} | queued {} | blocked {} | draining {}",
+                "Run {} (PID {}) | {}\nListener http://{} | backend http://{} | close owned desktop on Stop: {}\nLast verified profile: {} (current residency unknown)\nActive {} | queued {} | blocked {} | draining {}",
                 s.run_id,
                 s.pid,
                 s.mode,
                 s.listener,
                 s.backend,
+                s.desktop_close,
                 s.last_verified_profile.as_deref().unwrap_or("none"),
                 s.active,
                 s.queued,
@@ -200,6 +206,12 @@ fn main() -> ExitCode {
     };
     match run(command) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(Error::DesktopClose) => {
+            eprintln!(
+                "Relay stopped. Owned desktop close skipped or exit unverified. Check the desktop and listener before restarting."
+            );
+            ExitCode::from(3)
+        }
         Err(Error::Cancelled) => ExitCode::FAILURE,
         Err(reason) => {
             eprintln!("blocked ({reason:?})");

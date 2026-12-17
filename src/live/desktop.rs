@@ -3,7 +3,8 @@ use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt, ptr::null};
 use windows_sys::Win32::{
     Foundation::{ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE, WAIT_TIMEOUT},
     NetworkManagement::IpHelper::{
-        GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+        GetExtendedTcpTable, MIB_TCP_STATE_LISTEN, MIB_TCP_STATE_TIME_WAIT, MIB_TCPROW_OWNER_PID,
+        TCP_TABLE_OWNER_PID_ALL,
     },
     Networking::WinSock::AF_INET,
     System::Diagnostics::ToolHelp::{
@@ -17,17 +18,72 @@ use windows_sys::Win32::{
 pub(super) struct Desktop {
     pub image: PathBuf,
     pub sha256: String,
+    #[serde(default, deserialize_with = "present")]
+    close: Option<Close>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Close {
+    window_class: String,
+    probe_image: PathBuf,
+    probe_sha256: String,
+    probe_args: Vec<String>,
+}
+
+pub(crate) struct DesktopRun {
+    handle: OwnedHandle,
+    id: String,
+    pid: u32,
+    port: u16,
+    launched: bool,
+    desktop: Desktop,
+    _pins: (File, Option<File>),
 }
 
 // Omission preserves existing packages. Explicit null is invalid.
-pub(super) fn present<'de, D: serde::Deserializer<'de>>(
+pub(super) fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     d: D,
-) -> std::result::Result<Option<Desktop>, D::Error> {
-    Desktop::deserialize(d).map(Some)
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 impl Desktop {
-    pub fn pin(&self) -> Result<File> {
+    pub fn pin(&self) -> Result<(File, Option<File>)> {
+        let probe = if let Some(c) = &self.close {
+            if c.window_class.is_empty()
+                || c.window_class.encode_utf16().count() > 255
+                || c.window_class.chars().any(char::is_control)
+                || c.probe_args.iter().any(|a| a.chars().any(char::is_control))
+            {
+                return Err(Error::Config);
+            }
+            Some(
+                Desktop {
+                    image: c.probe_image.clone(),
+                    sha256: c.probe_sha256.clone(),
+                    close: None,
+                }
+                .pin_image()?,
+            )
+        } else {
+            None
+        };
+        Ok((self.pin_image()?, probe))
+    }
+    pub fn policy(&self) -> String {
+        match &self.close {
+            None => "Leave open after Stop.".into(),
+            Some(c) => format!(
+                "Stop and Restart request graceful close only for a desktop launched by this run after idle checks. Attached desktops stay open. Window class {:?}\nProbe {} SHA-256 {} args {:?}",
+                c.window_class,
+                c.probe_image.display(),
+                c.probe_sha256,
+                c.probe_args
+            ),
+        }
+    }
+    fn pin_image(&self) -> Result<File> {
         let path = &self.image;
         let s = path.to_str().ok_or(Error::Path)?;
         if !path.is_absolute()
@@ -68,11 +124,13 @@ impl Desktop {
         Ok(file)
     }
 
-    pub async fn ensure(&self, port: u16) -> Result<OwnedHandle> {
+    pub async fn ensure(self, port: u16) -> Result<DesktopRun> {
+        let pins = self.pin()?;
         let pid = match listener(port)? {
             Some(pid) => Some(pid),
             None => self.running()?,
         };
+        let launched = pid.is_none();
         let (handle, id, pid) = if let Some(pid) = pid {
             let (handle, id) = crate::control::verified_process(pid, &self.image)?;
             (handle, id, pid)
@@ -98,7 +156,15 @@ impl Desktop {
                     {
                         return Err(Error::Unverified);
                     }
-                    return Ok(handle);
+                    return Ok(DesktopRun {
+                        handle,
+                        id,
+                        pid,
+                        port,
+                        launched,
+                        desktop: self,
+                        _pins: pins,
+                    });
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
@@ -192,6 +258,9 @@ impl Desktop {
 }
 
 fn listener(port: u16) -> Result<Option<u32>> {
+    tcp(port, false)
+}
+fn tcp(port: u16, idle: bool) -> Result<Option<u32>> {
     // A DWORD count followed by DWORD-aligned owner rows. Fail on overflow or API error.
     let mut table = vec![0u32; 256 * 1024];
     let mut size = (table.len() * 4) as u32;
@@ -202,7 +271,7 @@ fn listener(port: u16) -> Result<Option<u32>> {
             &mut size,
             0,
             AF_INET.into(),
-            TCP_TABLE_OWNER_PID_LISTENER,
+            TCP_TABLE_OWNER_PID_ALL,
             0,
         )
     } != 0
@@ -219,13 +288,148 @@ fn listener(port: u16) -> Result<Option<u32>> {
     };
     let mut found = None;
     for row in rows {
-        if u16::from_be(row.dwLocalPort as u16) == port
-            && (row.dwLocalAddr.to_ne_bytes() != [127, 0, 0, 1]
-                || row.dwOwningPid == 0
-                || found.replace(row.dwOwningPid).is_some())
+        if u16::from_be(row.dwLocalPort as u16) != port {
+            continue;
+        }
+        if row.dwState != MIB_TCP_STATE_LISTEN as u32 {
+            if idle && row.dwState != MIB_TCP_STATE_TIME_WAIT as u32 {
+                return Err(Error::Busy);
+            }
+            continue;
+        }
+        if row.dwLocalAddr.to_ne_bytes() != [127, 0, 0, 1]
+            || row.dwOwningPid == 0
+            || found.replace(row.dwOwningPid).is_some()
         {
             return Err(Error::Unverified);
         }
     }
     Ok(found)
+}
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, WAIT_OBJECT_0},
+    UI::WindowsAndMessaging::*,
+};
+
+impl Close {
+    fn probe(&self) -> Result<()> {
+        use std::{
+            os::windows::process::CommandExt,
+            process::{Command, Stdio},
+            sync::mpsc,
+        };
+        let mut child = Command::new(&self.probe_image)
+            .args(&self.probe_args)
+            .current_dir(self.probe_image.parent().ok_or(Error::Path)?)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|_| Error::Launch)?;
+        let out = child.stdout.take().ok_or(Error::Disconnected)?;
+        let (tx, rx) = mpsc::channel();
+        // A descendant may inherit stdout. Never block shutdown waiting for EOF.
+        std::thread::Builder::new()
+            .spawn(move || {
+                let mut bytes = Vec::new();
+                let bounded = out.take(4097).read_to_end(&mut bytes).is_ok() && bytes.len() <= 4096;
+                let empty = bounded
+                    && serde_json::from_slice::<Vec<serde_json::Value>>(&bytes)
+                        .is_ok_and(|items| items.is_empty());
+                let _ = tx.send(empty);
+            })
+            .map_err(|_| Error::Launch)?;
+        let limit = Duration::from_secs(5);
+        let start = std::time::Instant::now();
+        if rx.recv_timeout(limit) != Ok(true) {
+            return Err(Error::Unverified);
+        }
+        while start.elapsed() < limit {
+            if let Some(status) = child.try_wait().map_err(|_| Error::Unverified)? {
+                return status.success().then_some(()).ok_or(Error::Unverified);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err(Error::Timeout)
+    }
+}
+
+struct Search<'a> {
+    pid: u32,
+    class: &'a [u16],
+    found: Option<HWND>,
+}
+unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> i32 {
+    // SAFETY: EnumWindows calls synchronously with the live Search pointer.
+    unsafe {
+        let search = &mut *(param as *mut Search<'_>);
+        let mut pid = 0;
+        if GetWindowThreadProcessId(hwnd, &mut pid) == 0 {
+            return 0;
+        }
+        if search.pid == pid {
+            let mut class = [0u16; 257];
+            let n = GetClassNameW(hwnd, class.as_mut_ptr(), 257);
+            if n <= 0
+                || (&class[..n as usize] == search.class && search.found.replace(hwnd).is_some())
+            {
+                return 0;
+            }
+        }
+    }
+    1
+}
+impl DesktopRun {
+    pub fn eligible(&self) -> bool {
+        self.launched && self.desktop.close.is_some()
+    }
+    fn window(&self, c: &Close) -> Result<HWND> {
+        let class = c.window_class.encode_utf16().collect::<Vec<_>>();
+        let mut search = Search {
+            pid: self.pid,
+            class: &class,
+            found: None,
+        };
+        // SAFETY: retained generation handle and synchronous callback. Include hidden windows.
+        unsafe {
+            if WaitForSingleObject(self.handle.as_raw_handle(), 0) != WAIT_TIMEOUT
+                || crate::control::verified_process(self.pid, &self.desktop.image)?.1 != self.id
+                || tcp(self.port, true)? != Some(self.pid)
+                || EnumWindows(Some(visit), std::ptr::addr_of_mut!(search) as LPARAM) == 0
+            {
+                return Err(Error::Unverified);
+            }
+        }
+        search.found.ok_or(Error::Unverified)
+    }
+    pub fn close(self, control: tokio::task::AbortHandle) -> Result<()> {
+        if !self.eligible() {
+            return Ok(());
+        }
+        let c = self.desktop.close.as_ref().ok_or(Error::Config)?;
+        let hwnd = self.window(c)?;
+        c.probe()?;
+        std::thread::sleep(Duration::from_millis(300));
+        if self.window(c)? != hwnd {
+            return Err(Error::Unverified);
+        }
+        c.probe()?;
+        if self.window(c)? != hwnd || control.is_finished() || crate::control::interrupted() {
+            return Err(Error::Unverified);
+        }
+        let mut pid = 0;
+        // SAFETY: recheck HWND ownership immediately before the one asynchronous request.
+        unsafe {
+            if GetWindowThreadProcessId(hwnd, &mut pid) == 0
+                || pid != self.pid
+                || PostMessageW(hwnd, WM_CLOSE, 0, 0) == 0
+                || WaitForSingleObject(self.handle.as_raw_handle(), 10000) != WAIT_OBJECT_0
+                || listener(self.port)?.is_some()
+            {
+                return Err(Error::Unverified);
+            }
+        }
+        Ok(())
+    }
 }

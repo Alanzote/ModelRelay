@@ -1,6 +1,6 @@
 # ModelRelay
 
-**Windows tray companion** ? Double-click `modelrelay-tray.exe` beside the matching CLI or run `modelrelay tray`. Click the M icon to inspect, start, stop or restart the operator. Opening the tray leaves the relay state unchanged. With a [pinned desktop](docs/operator-cli.md#on-demand-desktop-startup), Start can open LM Studio on demand. Stop leaves the desktop and its server running. [Controls and setup](docs/operator-cli.md#windows-tray)
+**Windows tray companion** ? Double-click `modelrelay-tray.exe` beside the matching CLI or run `modelrelay tray`. Click the M icon to inspect, start, stop or restart the operator. Opening the tray leaves the relay state unchanged. With a [pinned desktop](docs/operator-cli.md#on-demand-desktop-startup), Start can open LM Studio on demand. With graceful shutdown enabled, Stop closes an idle LM Studio launched by that run. Existing sessions stay open. [Controls and setup](docs/operator-cli.md#windows-tray)
 
 ModelRelay is a Windows companion for running local coding agents. The goal is to open T3 Code, select Architect or Developer and start working. ModelRelay will attach to an existing backend or start an authorized one, load the requested hardware profile on demand and keep concurrent requests in order. OpenCode and T3 Code retain control of conversations, tools and delegation.
 

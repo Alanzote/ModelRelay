@@ -14,6 +14,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub(crate) struct Approval {
     pub digest: String,
     pub limits: Option<Limits>,
+    pub desktop_close: bool,
     pub _endpoint_guard: std::os::windows::io::OwnedHandle,
 }
 pub(crate) struct Limits {
@@ -78,7 +79,7 @@ struct Endpoint {
 
 struct Backend {
     journal: Journal,
-    session: Session,
+    session: Option<Session>,
     epoch: u64,
     owned: Value,
     next: u64,
@@ -87,7 +88,11 @@ struct Backend {
 
 impl Backend {
     fn verify(&mut self, expected: &Value) -> Result<()> {
-        let s: Snapshot = self.session.call("snapshot", json!({}))?;
+        let s: Snapshot = self
+            .session
+            .as_mut()
+            .ok_or(Error::Disconnected)?
+            .call("snapshot", json!({}))?;
         if !s.idle || s.epoch != self.epoch || s.resident != *expected {
             return Err(Error::Unverified);
         }
@@ -97,7 +102,11 @@ impl Backend {
         self.verify(&self.owned.clone())
     }
     fn change(&mut self, method: &str, params: Value) -> Result<()> {
-        let applied: Applied = self.session.call(method, params)?;
+        let applied: Applied = self
+            .session
+            .as_mut()
+            .ok_or(Error::Disconnected)?
+            .call(method, params)?;
         if !applied.applied {
             return Err(Error::Unverified);
         }
@@ -308,9 +317,10 @@ impl Scheduler {
             blocked: journal.stage() != Stage::Empty || !first.resident.is_null(),
             ..Metrics::default()
         };
+        let closing = session.closing.clone();
         let backend = Backend {
             journal,
-            session,
+            session: Some(session),
             epoch: first.epoch,
             owned: Value::Null,
             next: 0,
@@ -323,7 +333,7 @@ impl Scheduler {
             stats: Mutex::new(stats),
             // Active + eight FIFO waiters + one reader to reach queue-full handling.
             body_slots: Semaphore::new(10),
-            closing: backend.session.closing.clone(),
+            closing,
             backend: Arc::new(Mutex::new(backend)),
             gate: Arc::new(Semaphore::new(1)),
         }))
@@ -359,7 +369,9 @@ impl Scheduler {
         if !backend.owned.is_null() {
             backend.unload(&self.stats)?;
         }
-        backend.journal.completion_hash()
+        let digest = backend.journal.completion_hash()?;
+        drop(backend.session.take());
+        Ok(digest)
     }
     pub fn drain(&self) {
         self.stats.lock().unwrap().draining = true;

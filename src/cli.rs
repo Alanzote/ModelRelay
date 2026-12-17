@@ -71,7 +71,7 @@ Review the preview and type APPLY to confirm. Keep this installation for rollbac
   modelrelay start .\simulation --port 8080
 
 Without DIRECTORY, type START only with exclusive access to an idle, empty backend.
-If configured, Start may launch the reviewed desktop on demand and leave it open.
+If configured, Start may launch the reviewed desktop on demand and close it on Stop or Restart after configured idle checks. Attached desktops stay open.
 The relay may load and unload models. Once ready it runs in the background.
 Use modelrelay status and modelrelay stop --run ID. Ctrl+C stops foreground simulation.")]
     Start {
@@ -108,7 +108,7 @@ Press Ctrl+C to stop simulation.")]
     },
     /// Drain and stop a run, unloading verified operator models
     #[command(
-        after_help = "Examples:\n  modelrelay status\n  modelrelay stop --run ID\n\nOperator runs verify and unload only their owned resident. Qualification leaves residents intact. External services stay running."
+        after_help = "Examples:\n  modelrelay status\n  modelrelay stop --run ID\n\nOperator runs verify and unload only their owned resident. Qualification leaves residents intact. External services stay running. A pinned desktop launched by this run may close after idle checks. Exit 3 means desktop shutdown was skipped or unverified."
     )]
     Stop {
         /// Required when multiple runs exist

@@ -145,3 +145,9 @@ The console-free launcher delegates to its adjacent CLI so the authenticated con
 Defer Windows login startup. A local package may pin a desktop executable separately from its backend plugin. Only authenticated operator startup after consent and endpoint reservation may launch it. Check the listener process, user, path and generation before plugin startup. The plugin retains all native residency and model decisions. Desktop verification is a startup observation, not continuous service ownership.
 
 The installed LM Studio CLI reports server running state and port. Its stop command accepts no server identity. A desktop can host successive HTTP listeners with the same PID. No conditional shutdown or server-wide idle proof was established. Preserve the HTTP server until both are available, even after a verified cold launch. Never substitute daemon shutdown or process termination.
+
+## 2026-12-17 - Graceful shutdown of the launched desktop
+
+The operator approved a single normal window close under exclusive use. This supersedes leaving every cold launch running. It does not authorize an untargeted server-stop command. Single-instance behavior is insufficient proof. Retain the exact process handle and generation only for the run that launched the verified listener. Never adopt a pre-existing desktop or reconstruct authority from a journal.
+
+Seal model cleanup separately from desktop exit. Require an unchanged listener and process, no active backend TCP clients, two empty results from the reviewed inventory command and one matching top-level window. Check again before posting WM_CLOSE once. Require process exit and listener release. Report skipped or unverified closure separately and prevent automatic restart. The checks cannot exclude new work racing the final observation. Graceful shutdown depends on desktop close settings and exclusive use.

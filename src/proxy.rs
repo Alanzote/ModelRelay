@@ -215,6 +215,9 @@ pub(crate) async fn serve_qualification(
     let approval = Approval {
         digest: digest.to_owned(),
         limits,
+        desktop_close: operator
+            .as_ref()
+            .is_some_and(|(_, launch)| launch.1.as_ref().is_some_and(|d| d.eligible())),
         _endpoint_guard: guard,
     };
     let scheduler = tokio::task::spawn_blocking(move || Scheduler::start(host, Some(approval)))
@@ -309,9 +312,9 @@ impl Simulation {
         use crate::control::{Control, DRAIN, interrupted};
         let address = self.address()?;
         let control = Control::start(self.scheduler.clone(), address)?;
-        let root = if let Some((root, launch)) = operator {
+        let root = if let Some((root, mut launch)) = operator {
             launch.ready().await?;
-            Some(root)
+            Some((root, launch.1))
         } else {
             println!("{} http://{address}", self.scheduler.mode());
             eprintln!(
@@ -343,7 +346,7 @@ impl Simulation {
                 if control.failed() || self.scheduler.stats.lock().unwrap().drain_failed {
                     return Err(Error::Blocked);
                 }
-                if let Some(root) = root {
+                if let Some((root, desktop)) = root {
                     if interrupted() {
                         return Err(Error::Blocked);
                     }
@@ -355,6 +358,16 @@ impl Simulation {
                         return Err(Error::Blocked);
                     }
                     crate::live::complete(root, &digest)?;
+                    if interrupted() || control.failed() {
+                        return Err(Error::Blocked);
+                    }
+                    if let Some(d) = desktop {
+                        let monitor = control.monitor();
+                        tokio::task::spawn_blocking(move || d.close(monitor))
+                            .await
+                            .map_err(|_| Error::DesktopClose)?
+                            .map_err(|_| Error::DesktopClose)?;
+                    }
                 }
                 return Ok(());
             }

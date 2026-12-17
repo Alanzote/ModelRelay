@@ -33,9 +33,9 @@ fn launch_name(id: &str) -> String {
     format!(r"\\.\pipe\ModelRelay-launch-{id}")
 }
 
-pub(crate) struct Launch(NamedPipeClient);
+pub(crate) struct Launch(NamedPipeClient, pub(crate) Option<desktop::DesktopRun>);
 impl Launch {
-    pub(crate) async fn ready(mut self) -> Result<()> {
+    pub(crate) async fn ready(&mut self) -> Result<()> {
         timeout(Duration::from_secs(8), async {
             self.0.write_u8(1).await.map_err(|_| Error::Disconnected)?;
             if self.0.read_u8().await.map_err(|_| Error::Disconnected)? != 1 {
@@ -356,7 +356,7 @@ pub async fn run_with_consent(
         .transpose()
         .inspect_err(|_| {
             eprintln!(
-                "Check the absolute desktop executable path and reviewed SHA-256 in live/pins.json."
+                "Check the absolute desktop and optional probe executable path and reviewed SHA-256 in live/pins.json."
             )
         })?;
     if doctor {
@@ -375,7 +375,7 @@ pub async fn run_with_consent(
         pins.manifest_sha256
     );
     if let Some(d) = &pins.desktop {
-        preview.push_str(&format!("\nDesktop {}\nSHA-256 {}\nAttach or launch on demand if absent. Leave open on failure and after Stop. Enable the loopback listener in the desktop before retrying if unavailable.",d.image.display(),d.sha256));
+        preview.push_str(&format!("\nDesktop {}\nSHA-256 {}\nAttach or launch on demand if absent. {} Enable the loopback listener in the desktop before retrying if unavailable.",d.image.display(),d.sha256,d.policy()));
     }
     for route in &preset.host.config.routes {
         preview.push_str(&format!(
@@ -422,7 +422,7 @@ pub async fn background(parent: &str) -> Result<()> {
         .and_then(fs::canonicalize)
         .map_err(|_| Error::Path)?;
     let base = exe.parent().ok_or(Error::Path)?;
-    let (_guard, digest, pins, preset) = preset(base)?;
+    let (_guard, digest, mut pins, preset) = preset(base)?;
     if digest.as_bytes() != expected {
         return Err(Error::Integrity);
     }
@@ -434,10 +434,11 @@ pub async fn background(parent: &str) -> Result<()> {
         )
     })?;
     history(base)?;
-    if let Some(d) = &pins.desktop {
-        let _image = d.pin()?;
-        d.ensure(backend.endpoint.port()).await?;
-    }
+    let desktop = if let Some(d) = pins.desktop.take() {
+        Some(d.ensure(backend.endpoint.port()).await?)
+    } else {
+        None
+    };
     let listener = socket.listen(128).map_err(|_| Error::Endpoint)?;
     let runs = base.join("runs");
     match fs::create_dir(&runs) {
@@ -458,7 +459,7 @@ pub async fn background(parent: &str) -> Result<()> {
         None,
         guard,
         listener,
-        Some((&root, Launch(pipe))),
+        Some((&root, Launch(pipe, desktop))),
     )
     .await
 }

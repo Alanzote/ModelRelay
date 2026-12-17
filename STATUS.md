@@ -4,9 +4,15 @@ Reviewed 2026-12-17 after the Windows tray test. The [background operator](docs/
 
 ## Current goal
 
+**Owned desktop shutdown enabled and deployed, 2026-12-17.** The [installed policy](docs/operator-cli.md#graceful-desktop-shutdown) preserved the existing LM Studio process and listener on Stop. After a separate authorized desktop exit, Start launched LM Studio from zero processes. One Developer request returned HTTP 200 with one completion and no failures. Stop unloaded the resident, recorded empty, closed the original desktop and released both listeners. Both histories matched their completion receipts. The tray remained open. No Windows login startup was added.
+
+All 31 isolated tests passed, including an interactive tray scenario and eight owned-shutdown cases. Replacement, active-client, late-resident and ignored-close scenarios used fixtures only. The final check and window close are separate operations, so exclusive use remains required.
+
+## Earlier desktop evidence
+
 **On-demand LM Studio launch deployed, 2026-12-17.** [Start](docs/operator-cli.md#on-demand-desktop-startup) passed both attachment to the running desktop and launch from zero processes and free ports. Closing the main window exited this idle desktop during the authorized test. The new process served loopback port 1234. Both operators started without a resident and stopped with matching history receipts. The existing session survived attachment. Both tests left the backend running after Stop. No inference was requested in these lifecycle checks. All 29 isolated Windows tests passed after fixing the synthetic forwarder's inherited nonblocking socket mode.
 
-Windows login startup is deferred. No reliable generation-targeted HTTP shutdown or server-wide idle proof is available in the installed CLI. Preserve the listener.
+This earlier release left every listener open. The current release targets only its own desktop window and never invokes an untargeted HTTP stop.
 
 **Portable tray deployed and live-tested.** On 2026-12-17 the [installed companion](docs/operator-cli.md#live-tray-acceptance) passed both T3 routes, one profile transition, restart with verified cleanup and stop. The external LM Studio listener stayed up with zero residents. Actual Explorer restart remains untested.
 
@@ -63,7 +69,7 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | P05, P06 | Isolated fault tests passed, including [process interruption](docs/m3-process-recovery.md) and session loss. No live restart. Live metrics reconciled with both histories. |
 | P07 | Temporary 128 verified on both routes, reasoning counts observed and saved 8192 restored. [Prediction audit](docs/m3-live-routing.md#prediction-audit) records configuration and unknown effects. |
 | D02 | Partial. [Portable tray](docs/desktop-installation.md) passed interactive mock and live Windows acceptance. Actual Explorer restart pending. |
-| D01 | Partial. Live attach and cold launch passed. HTTP server shutdown remains gated on ownership and idle proof. |
+| D01 | Live external preservation, cold launch and graceful owned shutdown passed. Independent HTTP stop remains unsupported. |
 | D03 | Deferred by operator preference. |
 | I01, I02, I03 | Partial. [Project skills](tests/skills_cli.py) passed install, simulated upgrade, rollback, removal and drift checks. General setup, service ownership and provider integration remain open. |
 | I04 | Both routes served live T3 OpenCode reads through the Rust proxy. Catalog and configured limits were checked separately in [standalone OpenCode](docs/m4-opencode.md). |

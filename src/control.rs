@@ -140,6 +140,7 @@ pub struct Status {
     pub mode: String,
     pub listener: SocketAddr,
     pub backend: SocketAddr,
+    pub desktop_close: bool,
     pub last_verified_profile: Option<String>,
     pub active: usize,
     pub queued: usize,
@@ -162,6 +163,9 @@ impl Drop for Control {
     }
 }
 impl Control {
+    pub fn monitor(&self) -> tokio::task::AbortHandle {
+        self.task.abort_handle()
+    }
     pub fn failed(&self) -> bool {
         self.task.is_finished()
     }
@@ -237,6 +241,7 @@ async fn exchange(
             mode: s.mode().into(),
             listener,
             backend: s.endpoint,
+            desktop_close: s.approval.as_ref().is_some_and(|a| a.desktop_close),
             last_verified_profile: m.last_loaded_profile.clone(),
             active: m.active,
             queued: m.queued,
@@ -307,7 +312,7 @@ pub async fn request(id: &str, stop: bool) -> Result<Status> {
     drop(pipe);
     if stop {
         let wait_ms = if status.mode == "operator" {
-            90_000
+            115_000
         } else {
             (DRAIN.as_millis() + 3000) as u32
         };
@@ -318,7 +323,13 @@ pub async fn request(id: &str, stop: bool) -> Result<Status> {
                 if WaitForSingleObject(process.as_raw_handle(), wait_ms) != WAIT_OBJECT_0 {
                     return Err(Error::Timeout);
                 }
-                if GetExitCodeProcess(process.as_raw_handle(), &mut code) == 0 || code != 0 {
+                if GetExitCodeProcess(process.as_raw_handle(), &mut code) == 0 {
+                    return Err(Error::Blocked);
+                }
+                if code == 3 && status.desktop_close {
+                    return Err(Error::DesktopClose);
+                }
+                if code != 0 {
                     return Err(Error::Blocked);
                 }
             }

@@ -15,6 +15,7 @@ use std::{net::SocketAddr, path::Path, time::Duration};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    DesktopClose,
     Cancelled,
     Busy,
     File,

@@ -99,5 +99,102 @@ class Desktop(unittest.TestCase):
                 time.sleep(.1)
 
 
+    def close_case(self, mode):
+        with package() as (peer, cli, live):
+            root = cli.parent
+            image = root / "Managed Fixture.exe"
+            probe = root / "Probe.exe"
+            for dest in (image, probe):
+                shutil.copyfile(self.fixture, dest)
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                addr = sock.getsockname()
+            endpoint = "%s:%d" % addr
+            configure(live, image, endpoint)
+            file = live / "pins.json"
+            pins = json.loads(file.read_bytes())
+            pins["desktop"]["close"] = dict(window_class="Static", probe_image=str(probe),
+                probe_sha256=hashlib.sha256(probe.read_bytes()).hexdigest(), probe_args=["probe"])
+            file.write_text(json.dumps(pins))
+            (root / "ports").write_text(endpoint + " 127.0.0.1:%d" % peer.server_address[1])
+            (root / "reply").write_text({"resident": "[{}]", "malformed": "[] trailing"}.get(mode, "[]\n"))
+            if mode == "late":
+                (root / "late").touch()
+            if mode == "ignore":
+                (root / "ignore").touch()
+            done = root / "done"
+            closed = root / "closed"
+            probed = root / "probed"
+            exit_file = root / "exit"
+            def wait_file(path):
+                for _ in range(120):
+                    if path.exists():
+                        return
+                    time.sleep(.04)
+                self.fail("missing fixture marker " + path.name)
+            def external():
+                process = subprocess.Popen([image], cwd=root, creationflags=subprocess.CREATE_NO_WINDOW)
+                for _ in range(100):
+                    try:
+                        with socket.create_connection(addr, timeout=.1):
+                            return process
+                    except OSError:
+                        time.sleep(.04)
+                self.fail("fixture listener not ready")
+            conn = other = None
+            try:
+                if mode == "attached":
+                    other = external()
+                with started(cli) as (client, _):
+                    if mode == "replacement":
+                        exit_file.touch()
+                        wait_file(done)
+                        time.sleep(.15)
+                        exit_file.unlink()
+                        done.unlink()
+                        other = external()
+                    if mode == "connected":
+                        conn = socket.create_connection(addr, timeout=2)
+                    result = subprocess.run([cli, "stop", "--run", client.run_id],
+                                            text=True, capture_output=True, timeout=40)
+                    if mode in ("clean", "attached"):
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        if mode == "replacement":
+                            self.assertNotEqual(result.returncode, 0)
+                        else:
+                            self.assertEqual(result.returncode, 3, result.stderr)
+                            self.assertIn("desktop", result.stderr.lower())
+                if mode == "clean":
+                    self.assertEqual(probed.read_bytes(), b"pp")
+                    wait_file(done)
+                else:
+                    self.assertFalse(done.exists())
+                    with socket.create_connection(addr, timeout=2):
+                        pass
+                if mode in ("clean", "ignore"):
+                    self.assertEqual(closed.read_bytes(), b"c")
+                else:
+                    self.assertFalse(closed.exists())
+                if mode == "attached":
+                    self.assertFalse(probed.exists())
+                if mode == "late":
+                    self.assertEqual(probed.read_bytes(), b"pp")
+            finally:
+                if conn:
+                    conn.close()
+                exit_file.touch()
+                if other:
+                    other.wait(timeout=6)
+                if (root / "launched").exists():
+                    wait_file(done)
+                time.sleep(.12)
+
+    def test_owned_shutdown(self):
+        for mode in ("clean", "attached", "replacement", "resident", "late", "malformed", "connected", "ignore"):
+            with self.subTest(mode=mode):
+                self.close_case(mode)
+
+
 if __name__ == "__main__":
     unittest.main()
