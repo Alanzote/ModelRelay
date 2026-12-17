@@ -151,3 +151,7 @@ The installed LM Studio CLI reports server running state and port. Its stop comm
 The operator approved a single normal window close under exclusive use. This supersedes leaving every cold launch running. It does not authorize an untargeted server-stop command. Single-instance behavior is insufficient proof. Retain the exact process handle and generation only for the run that launched the verified listener. Never adopt a pre-existing desktop or reconstruct authority from a journal.
 
 Seal model cleanup separately from desktop exit. Require an unchanged listener and process, no active backend TCP clients, two empty results from the reviewed inventory command and one matching top-level window. Check again before posting WM_CLOSE once. Require process exit and listener release. Report skipped or unverified closure separately and prevent automatic restart. The checks cannot exclude new work racing the final observation. Graceful shutdown depends on desktop close settings and exclusive use.
+
+## Background service launch with retained process identity
+
+Use the installed CLI's desktop service flag as a reviewed package option. Launch the pinned runtime directly so ModelRelay keeps the original process handle. A short-lived launcher cannot prove ownership of the later listener. Never claim ownership by observing a matching process after a command returns. An existing listener gets no launch arguments. Preserve configurations without flags. No Windows login registration, daemon installation or fallback to a second GUI launch.

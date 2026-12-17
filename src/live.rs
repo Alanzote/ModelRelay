@@ -334,7 +334,7 @@ pub async fn run_with_consent(
         .map_err(|_| Error::Path)?;
     let base = exe.parent().ok_or(Error::Path)?;
     let _image = pin_image(&exe, &executable_hash(&exe)?)?;
-    let (_guard,digest,pins,preset) = preset(base).inspect_err(|_| eprintln!("Missing or invalid live preset, unsafe path or hash mismatch. Restore the reviewed live/ folder beside modelrelay.exe with pins.json, relay.json and exactly one pinned qualification plugin."))?;
+    let (_guard,digest,pins,preset) = preset(base).inspect_err(|_| eprintln!("Missing or invalid live preset, unsafe path or hash mismatch. Restore the reviewed live/ folder beside modelrelay.exe with pins.json, relay.json and exactly one pinned qualification plugin. Omit desktop.launch_args or supply an array of long flags."))?;
     let backend = &preset.host.config.backends[0];
     if port == backend.endpoint.port() {
         eprintln!("Listener and backend must use different ports. Choose another --port.");
@@ -356,7 +356,7 @@ pub async fn run_with_consent(
         .transpose()
         .inspect_err(|_| {
             eprintln!(
-                "Check the absolute desktop and optional probe executable path and reviewed SHA-256 in live/pins.json."
+                "Check the absolute desktop and optional probe executable path and reviewed SHA-256 in live/pins.json. desktop.launch_args accepts up to 8 simple ASCII --flags (64 bytes each), without values or secrets."
             )
         })?;
     if doctor {
@@ -392,7 +392,7 @@ pub async fn run_with_consent(
     check_runs()?;
     drop(socket);
     launch(address, &digest).await.inspect_err(|_| {
-        if pins.desktop.is_some(){eprintln!("Verify the pinned desktop and its exclusive loopback listener at {}. An already running desktop must enable its listener. The desktop is left open.",backend.endpoint);}
+        if pins.desktop.is_some(){eprintln!("Verify the pinned desktop and its exclusive loopback listener at {}. Check desktop.launch_args for cold starts. The same process must own the listener, even in background mode. A desktop may still be running.",backend.endpoint);}
     })
 }
 

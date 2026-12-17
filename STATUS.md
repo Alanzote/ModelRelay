@@ -4,6 +4,8 @@ Reviewed 2026-12-17 after the Windows tray test. The [background operator](docs/
 
 ## Current goal
 
+**Background launch staged.** The operator reported that a cold Start displayed the LM Studio GUI. Inspection of the installed CLI (commit f2451dc) confirmed its desktop launch uses `--run-as-service`. The [background preset](docs/operator-cli.md#on-demand-desktop-startup) passes the same flag directly to the verified executable. All 32 isolated tests passed, including exact flag delivery to a synthetic listener, graceful closure and malformed option rejection. Offline doctor and cancelled preview passed on the staged release. Live background launch and shutdown pending.
+
 **Owned desktop shutdown enabled and deployed, 2026-12-17.** The [installed policy](docs/operator-cli.md#graceful-desktop-shutdown) preserved the existing LM Studio process and listener on Stop. After a separate authorized desktop exit, Start launched LM Studio from zero processes. One Developer request returned HTTP 200 with one completion and no failures. Stop unloaded the resident, recorded empty, closed the original desktop and released both listeners. Both histories matched their completion receipts. The tray remained open. No Windows login startup was added.
 
 All 31 isolated tests passed, including an interactive tray scenario and eight owned-shutdown cases. Replacement, active-client, late-resident and ignored-close scenarios used fixtures only. The final check and window close are separate operations, so exclusive use remains required.

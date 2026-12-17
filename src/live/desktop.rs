@@ -18,6 +18,8 @@ use windows_sys::Win32::{
 pub(super) struct Desktop {
     pub image: PathBuf,
     pub sha256: String,
+    #[serde(default)]
+    launch_args: Vec<String>,
     #[serde(default, deserialize_with = "present")]
     close: Option<Close>,
 }
@@ -50,6 +52,20 @@ pub(super) fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 
 impl Desktop {
     pub fn pin(&self) -> Result<(File, Option<File>)> {
+        // Each flag is one unquoted Windows argument. Never accept values.
+        if self.launch_args.len() > 8
+            || self.launch_args.iter().any(|arg| {
+                arg.len() > 64
+                    || !arg.strip_prefix("--").is_some_and(|name| {
+                        name.starts_with(|c: char| c.is_ascii_alphabetic())
+                            && name.split('-').all(|part| {
+                                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())
+                            })
+                    })
+            })
+        {
+            return Err(Error::Config);
+        }
         let probe = if let Some(c) = &self.close {
             if c.window_class.is_empty()
                 || c.window_class.encode_utf16().count() > 255
@@ -62,6 +78,7 @@ impl Desktop {
                 Desktop {
                     image: c.probe_image.clone(),
                     sha256: c.probe_sha256.clone(),
+                    launch_args: Vec::new(),
                     close: None,
                 }
                 .pin_image()?,
@@ -72,7 +89,7 @@ impl Desktop {
         Ok((self.pin_image()?, probe))
     }
     pub fn policy(&self) -> String {
-        match &self.close {
+        let close: String = match &self.close {
             None => "Leave open after Stop.".into(),
             Some(c) => format!(
                 "Stop and Restart request graceful close only for a desktop launched by this run after idle checks. Attached desktops stay open. Window class {:?}\nProbe {} SHA-256 {} args {:?}",
@@ -81,6 +98,14 @@ impl Desktop {
                 c.probe_sha256,
                 c.probe_args
             ),
+        };
+        if self.launch_args.is_empty() {
+            close
+        } else {
+            format!(
+                "Cold launch only: {}. The desktop may start in the background without a window. Existing sessions receive no flags. {close}",
+                self.launch_args.join(" ")
+            )
         }
     }
     fn pin_image(&self) -> Result<File> {
@@ -222,9 +247,12 @@ impl Desktop {
         let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
         let image = wide(&self.image);
         let cwd = wide(self.image.parent().ok_or(Error::Path)?);
-        let mut command = format!("\"{}\"\0", self.image.display())
-            .encode_utf16()
-            .collect::<Vec<_>>();
+        let mut command = format!("\"{}\"", self.image.display());
+        for flag in &self.launch_args {
+            command.push(' ');
+            command.push_str(flag);
+        }
+        let mut command = command.encode_utf16().chain([0]).collect::<Vec<_>>();
         let startup = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,
             dwFlags: windows_sys::Win32::System::Threading::STARTF_USESTDHANDLES,

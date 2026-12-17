@@ -99,7 +99,23 @@ class Desktop(unittest.TestCase):
                 time.sleep(.1)
 
 
-    def close_case(self, mode):
+    def test_invalid_launch_flags(self):
+        with package() as (peer, cli, live):
+            configure(live, self.fixture)
+            file = live / "pins.json"
+            pins = json.loads(file.read_bytes())
+            for flags in (None, "bad", ["--a --b"], ["--a&b"], ["--a=1"],
+                          ["--a\n"], ["--"], ["--a"] * 100):
+                with self.subTest(flags=flags):
+                    pins["desktop"]["launch_args"] = flags
+                    file.write_text(json.dumps(pins))
+                    invoke(cli, "doctor", "--port", "0")
+            self.assertEqual(peer.sessions, 0)
+
+    def test_service_launch(self):
+        self.close_case("clean", service=True)
+
+    def close_case(self, mode, service=False):
         with package() as (peer, cli, live):
             root = cli.parent
             image = root / "Managed Fixture.exe"
@@ -113,6 +129,9 @@ class Desktop(unittest.TestCase):
             configure(live, image, endpoint)
             file = live / "pins.json"
             pins = json.loads(file.read_bytes())
+            if service:
+                pins["desktop"]["launch_args"] = ["--run-as-service"]
+                (root / "require-service").touch()
             pins["desktop"]["close"] = dict(window_class="Static", probe_image=str(probe),
                 probe_sha256=hashlib.sha256(probe.read_bytes()).hexdigest(), probe_args=["probe"])
             file.write_text(json.dumps(pins))
@@ -122,6 +141,11 @@ class Desktop(unittest.TestCase):
                 (root / "late").touch()
             if mode == "ignore":
                 (root / "ignore").touch()
+            if service:
+                invoke(cli, "doctor", "--port", "0", success=True)
+                preview = invoke(cli, "start", "--port", "0")
+                self.assertIn("--run-as-service", preview)
+                self.assertFalse((root / "service").exists())
             done = root / "done"
             closed = root / "closed"
             probed = root / "probed"
@@ -146,6 +170,8 @@ class Desktop(unittest.TestCase):
                 if mode == "attached":
                     other = external()
                 with started(cli) as (client, _):
+                    if service:
+                        self.assertEqual((root / "service").read_bytes(), b"verified")
                     if mode == "replacement":
                         exit_file.touch()
                         wait_file(done)

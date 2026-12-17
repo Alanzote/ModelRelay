@@ -39,6 +39,13 @@ fn main() {
         );
         return;
     }
+    if Path::new("require-service").exists() {
+        assert_eq!(
+            std::env::args().skip(1).collect::<Vec<_>>(),
+            ["--run-as-service"]
+        );
+        fs::write("service", b"verified").unwrap();
+    }
     let class: Vec<_> = "Static".encode_utf16().chain([0]).collect();
     // Hidden top-level system control with the fixture's own message queue.
     let window = unsafe {

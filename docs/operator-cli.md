@@ -4,7 +4,9 @@
 
 Choose **Start** in the tray or run `modelrelay start`. With a desktop pin, the confirmation names the application and its SHA-256. ModelRelay attaches to an existing verified listener or launches the desktop once and waits up to 20 seconds for its configured IPv4 loopback server. Enable the local server in LM Studio if it does not resume on launch. An ambiguous running app or unexpected listener blocks startup. Check the desktop and run `modelrelay doctor` before retrying. Opening the tray, cancelling, and running doctor do not start the application.
 
-The optional `desktop` object in `live/pins.json` contains `image`, an absolute local Windows executable path, and `sha256`, its lowercase digest. Keep the existing relay and manifest pins. A desktop update needs a reviewed new digest. No executable arguments, service registration or Windows login task are used.
+The optional `desktop` object in `live/pins.json` contains `image`, an absolute local Windows executable path, and `sha256`, its lowercase digest. Keep the existing relay and manifest pins. A desktop update needs a reviewed new digest. For background startup with the reviewed Windows LM Studio package, add `"launch_args": ["--run-as-service"]` inside `desktop`. The confirmation lists the launch flags. Omitting the field preserves ordinary desktop startup. There is no Windows service registration or login task.
+
+The installed LM Studio CLI uses this flag to start its desktop runtime in the background. ModelRelay starts the pinned executable directly so it retains the process handle for shutdown. LM Studio background processes and a notification icon can still appear. This mode relies on LM Studio restoring its loopback listener. If the listener is disabled, enable it once with `lms server start --bind 127.0.0.1 --port 1234`. A failed launch does not retry with a visible GUI. An already open session is left as it is.
 
 ### Graceful desktop shutdown
 

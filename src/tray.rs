@@ -302,7 +302,7 @@ impl Tray {
                 } else {
                     dialog(
                         &format!(
-                            "Operation failed ({e:?}). Check modelrelay status and modelrelay doctor --port {port}. Preserve run history and verify backend state before retrying. If a desktop is pinned, check its image and enable its exclusive loopback listener."
+                            "Operation failed ({e:?}). Check modelrelay status and modelrelay doctor --port {port}. Preserve run history and verify backend state before retrying. If a desktop is pinned, check its image and launch_args. The same process must own the exclusive loopback listener, even in background mode."
                         ),
                         MB_ICONERROR,
                     );
