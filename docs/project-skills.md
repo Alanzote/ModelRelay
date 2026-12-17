@@ -66,6 +66,16 @@ Check the initial receipt against the native assignment and actual route on wake
 
 A successful Coordinator should have zero shell calls after its own hash. Native activity reads for receipt reconciliation still cost time. Measure them separately. These instructions do not change the relay scheduler or enforce agent behavior at runtime.
 
+## Live v2.4 pilot
+
+On 2026-12-17 the second local deployment completed 25 requests with one startup load, 24 reuses, zero profile transitions, zero reloads and zero failures. The parent selected the research paths. Temporary project skills were verified and removed. pilot project's three installed files matched the release. Its existing conversation was not reloaded.
+
+- Direct research used four requests. The Architect loaded the expected skill body, verified its hash, sent READY, read the assigned source and returned DONE with correct citations in one turn.
+- Two overlapping live SSE requests produced one active and one queued request. Queue time increased by 6.458 seconds. Both streams terminated normally. No live deadline was deliberately exhausted.
+- Coordinated research used 19 requests. The Coordinator and both researchers loaded the expected skill bodies on the Architect route. Both leaves continued after READY and cited the correct rules. The second dispatch followed the first terminal result. No duplicate attempts or pending background tasks remained. The reported WAIT_TOKEN difference is expected. The renderer substitutes the role's wait token.
+
+Strict reporting was partial. The Coordinator used a phase-specific role label and added commentary to the receipt. Both leaves used lowercase role names. The Coordinator consulted native completion records, but those checks did not establish explicit inspection of pending background tasks before advancement. No calculation outlived its turn in this pilot. A controlled late completion remains untested.
+
 ## Live v2.3 pilot
 
 On 2026-12-17 the portable operator and pilot project were upgraded with manifest `3a3281fc587c41062bb1b4631b9709eff044b3b1185558a4d0281e3e94f29015`. All three installed hashes matched. The pilot used temporary project skills in the ModelRelay checkout. Those skills were uninstalled afterward. The existing pilot project conversation was not reloaded or tested.

@@ -1,14 +1,20 @@
 # ModelRelay status
 
-Reviewed 2026-12-17 after the interrupted v2.4 deployment. The portable operator is offline. The regular inspection plugin remains read-only and legacy qualification retains its limits.
+Reviewed 2026-12-17 after the second v2.4 deployment. The local operator and tray were running on the rebuilt release, with the operator idle on loopback port 1236. The regular inspection plugin remains read-only and legacy qualification retains its limits.
 
 ## Current goal
+
+**[Local v2.4 pilot](docs/project-skills.md#live-v24-pilot)** completed 25 requests without failures. pilot project's installed skills matched v2.4. The existing conversation was left untouched. Confirm actual pending background work is recognized before treating replacement prevention as proven.
+
+The operator authorized a local trial with the unchanged-source rebuild, SHA-256 `7e14a7e7ae80ff5134eed0151b0cb61f85e3d2198f0f0adfeed4f813b8398a84`. Defender completed scans of both rebuild paths and the installed copy. Real-time protection remained on, with no new ModelRelay detections through 18:51 local time. The original files remain quarantined. The original verdict is unresolved and wider release remains on hold.
 
 **[Independent source review](docs/v24-defender-investigation.md#independent-review-and-advisory-check)** found no suspicious change in the v2.4 source delta. Three RustSec advisory ranges include the existing `serde_json` 1.0.154 pin. Address these separately before release. The review did not establish a cause for the Defender detection.
 
 **[Defender investigation](docs/v24-defender-investigation.md)** confirmed the detection on the release output and staged files without launching them. Defender quarantined all four affected CLI paths and reported the threat inactive. Dependency and Rust toolchain comparisons found no mismatches. The binary classification remains unresolved. Keep the release on hold.
 
-**v2.4 deployment blocked by Windows Defender.** pilot project's three [skills](docs/project-skills.md#choose-the-v24-path) were upgraded and independently verified against manifest `62ef46abf332c0466e0bbcdf742cb4481e15ff40e609cf5f71651625370ac952`. The operator started and the tray window was present. Defender recorded detection `Trojan:Win32/Bearfoos.B!ml` for the deployed `modelrelay.exe` at 15:27:10 local time and successful quarantine at 15:27:38. The cause is unresolved. Keep the build on hold pending investigation. No exclusion, restore or alternate launch was attempted after detection.
+## First v2.4 deployment
+
+**Windows Defender blocked the original build.** pilot project's three [skills](docs/project-skills.md#choose-the-v24-path) were upgraded and independently verified against manifest `62ef46abf332c0466e0bbcdf742cb4481e15ff40e609cf5f71651625370ac952`. The operator started and the tray window was present. Defender recorded detection `Trojan:Win32/Bearfoos.B!ml` for the deployed `modelrelay.exe` at 15:27:10 local time and successful quarantine at 15:27:38. No exclusion or restore was used.
 
 The direct research pilot was cancelled. Coordinated research and live deadline validation were NOT RUN. The relay, plugin and tray exited. Both interrupted run directories were archived intact after separate cancellation, slot release, identity and idle checks, targeted unload and repeated empty inventories. Temporary pilot skills were removed. The pilot project conversation was not reloaded.
 
