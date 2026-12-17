@@ -130,7 +130,7 @@ credentials and consent tokens. Keep local journals and review artifacts private
 
 ## Windows operator controls
 
-For an offline v2.2 migration check use `cargo build --locked --offline` and `python -B tests/skills_cli.py`. It renders all four pinned releases and checks the three stable names, downstream hashes, role separation, v1, v2 and v2.1 upgrades and one-step rollback. The v1 receipt and handoff tools remain historical and cannot establish v2.2 skill delivery. Use the [separate comparison plan](docs/project-skills.md#pending-live-comparison) for the approval-gated live trial.
+For an offline v2.3 migration check use `cargo build --locked --offline` and `python -B tests/skills_cli.py`. It renders all five pinned releases and checks the three stable names, downstream hashes, role separation, v1, v2, v2.1 and v2.2 upgrades and one-step rollback. The v1 receipt and handoff tools remain historical and cannot establish v2.3 skill delivery. Use the [separate comparison plan](docs/project-skills.md#pending-live-comparison) for the approval-gated live trial.
 
 Run `python -B tests/skills_cli.py -v` after building the debug CLI. The [installer suite](tests/skills_cli.py) uses isolated copies and synthetic project files. It covers preview, cancellation, scope, duplicate names, drift during consent, hard links, junctions, interrupted state, partial failure, simulated prior release upgrade and rollback. The [OpenCode role test](tests/opencode_roles.py) installs through the CLI, checks exact bytes, exercises both routes and all three role bodies through a private peer, and uninstalls. See the [manual trial](docs/project-skills.md) for the separate T3 workflow.
 
@@ -260,3 +260,6 @@ For a separately authorized live run, verify attachment preserves the original p
 For background launch, the desktop fixture requires the exact service flag, checks the offline doctor preview, and verifies graceful shutdown. The negative cases reject malformed flag lists. For an approved Windows cold trial, check whether any top-level application window becomes visible during startup as well as after listener readiness. Verify process ownership and shutdown separately. A running backend process alone does not indicate an open GUI.
 
 The controller fixture separately checks a disabled listener over two cycles, automatic restoration, changed status PID, omitted stop arguments and an external listener. The live server-only trial should distinguish a cold CLI launch from ModelRelay startup on a running runtime. Verify visible windows, listener identity, ownership status and port release separately.
+
+
+For Skills v2.3 run `python -B tests/opencode_roles.py` against the isolated synthetic backend. The research case explicitly requests Architect, Coordinator, Architect and Architect on the Architect route. It checks the exact returned skill bodies, eight requests, one initial load, seven reuses and zero profile transitions. This exercises delivery and routing. A separately approved native T3 pilot must establish whether the model chooses the intended route, avoids recursion, follows receipt order and produces grounded findings without writes.

@@ -4,6 +4,12 @@ Reviewed 2026-12-17 after the Windows tray test. The [background operator](docs/
 
 ## Current goal
 
+**[Skills v2.3](docs/project-skills.md#choose-the-v23-path) staged, not installed.** One research question goes to a read-only Architect. Multiple assignments use a Coordinator on the Architect route and serial Architect researchers. Implementation routing is unchanged. The isolated OpenCode research sequence delivered all four requested skill bodies with one startup load, seven reuses and zero transitions over eight mock requests. This measured explicit routing and delivery. Native T3 delegation and model compliance remain untested for v2.3.
+
+All 19 skill management tests, six isolated OpenCode tests and four historical role checks passed. A disposable installation created by the released v2.2 CLI upgraded, rolled back byte-for-byte and upgraded again. No live project or relay configuration changed.
+
+## Installed operator
+
 **Direct operator actions deployed, 2026-12-17.** CLI Start completed with stdin open and no input. Tray Restart changed the run ID on port 1236, Stop released the owned HTTP listener and Start restored the running relay without a confirmation dialog. The original and both test runs had matching completion receipts. The final run was idle with no resident. These checks exercised lifecycle only, with no inference. All 34 isolated checks passed, including draining a held stream. Use [doctor](docs/operator-cli.md) for the offline startup plan. Skill changes still require APPLY.
 
 **Server-only preset deployed, 2026-12-17.** A cold `lms server start` on the installed desktop package created a background runtime with `--run-as-service`, no visible main window and a loopback listener. CLI Stop released the port and left that runtime open. The [deployed tray](docs/operator-cli.md#background-server-control) then started and stopped its HTTP listener twice on that runtime. A third run attached to an independently started listener and preserved it. No visible LM Studio window was observed during tray operation. Cleanup left both ports free and the runtime and tray open.

@@ -163,3 +163,9 @@ The service-mode trial showed no main window for the previous close mechanism. S
 ## Direct operator actions
 
 Choosing Start, Stop or Restart in the tray authorizes that operation. CLI start proceeds without reading stdin. The offline doctor command displays the plan and risks. Keep the same verification gates, including a fresh check of the selected run before stop and of the tray run list before launch. Restart requires successful shutdown. Preserve error and warning dialogs, explicit Details, skill installation consent and qualification restrictions. Opening or quitting the tray does not change relay state.
+
+## Skills v2.3 - research uses the Architect profile
+
+Choose dispatch by phase and task count. A single research assignment goes directly to a read-only Architect. A research batch uses a Coordinator on the Architect route and serial Architect researchers, keeping the larger context available throughout. The Coordinator retains its own skill and cannot accept the result. A delegated Architect must receive an explicit research assignment and cannot dispatch children. Implementation keeps the existing Developer mapping. Review research evidence before authorizing writes.
+
+The root passes its verified installed skill digest down through the frozen brief. This avoids a circular reference between the Architect and Coordinator skill hashes. The route table records phase-specific bindings separately from generic role instructions. No scheduler, provider or model settings change.

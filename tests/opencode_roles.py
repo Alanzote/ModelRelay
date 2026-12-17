@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+from pathlib import Path
 import subprocess
 import unittest
 
@@ -160,6 +161,15 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
         self.assertFalse(_matching_result([valid, dict(role="user")], expected))
 
     def test_skill_bodies_through_proxy(self):
+        self.deliver(ROLES, ("architect", "coordinator", "developer", "architect"), 2)
+
+    def test_research_skill_delivery_stays_on_architect(self):
+        mapping = json.loads(Path("roles/v2.3/routes.json").read_bytes())["research"]
+        self.assertEqual(mapping, dict.fromkeys(("architect", "coordinator"), "modelrelay/architect"))
+        self.deliver({role: route.split("/")[1] for role, route in mapping.items()},
+                     ("architect", "coordinator", "architect", "architect"), 0)
+
+    def deliver(self, routes, sequence, transitions):
         directory = self.repo / ".opencode" / "skills"
         cli, bundle = skills_cli.package(self.repo.parent / "operator")
         skills_cli.command(cli, "install", self.repo, "APPLY\n")
@@ -172,9 +182,9 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
                 catalog = {name for name in self.cli("models").splitlines()
                            if name.startswith("modelrelay/")}
                 self.assertEqual(catalog, {"modelrelay/architect", "modelrelay/developer"})
-                for i, role in enumerate(("architect", "coordinator", "developer", "architect")):
+                for i, role in enumerate(sequence):
                     name = "modelrelay-" + role
-                    route = ROLES[role]
+                    route = routes[role]
                     document = (directory / name / "SKILL.md").read_text(encoding="utf8")
                     header, body = document.split("\n---\n", 1)
                     self.assertIn("name: " + name, header)
@@ -212,11 +222,11 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
                                         e["part"]["text"].strip() == "MODELRELAY_OK"
                                         for e in events))
                     client.until(active=0, queued=0, completed=2*(i+1), failed=0)
-                client.until(startup=1, transitions=2, reused=5, reloads=0,
+                client.until(startup=1, transitions=transitions, reused=7-transitions, reloads=0,
                              attempts=8, admitted=8, completed=8, blocked=True)
                 self.assertEqual(backend.sessions, 1)
-                self.assertEqual(backend.calls.count("loadModel"), 3)
-                self.assertEqual(backend.calls.count("unloadModel"), 2)
+                self.assertEqual(backend.calls.count("loadModel"), 1 + transitions)
+                self.assertEqual(backend.calls.count("unloadModel"), transitions)
         skills_cli.command(cli, "uninstall", self.repo, "APPLY\n")
         for path in skills_cli.FILES:
             self.assertFalse((directory / path).exists())

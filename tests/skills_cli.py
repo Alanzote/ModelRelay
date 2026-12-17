@@ -14,27 +14,30 @@ import unittest
 V1_PIN = "bf4f9c47990e01670d3437ed7770fe3d68d995edbb0d44aec4c45f0977642194"
 V2_PIN = "62a3c54a4c392c82f9e9667587e6d6ec3d86aacef6a54e6c16562dc942e7b61b"
 V21_PIN = "39aa80710691904feed7709ccf4a6c31832ed8166cd8825a10e472e31206c3b4"
-PIN = "115ae400aed18d79a7d75d563a2b1f1570d1e6351307d7c2357c6b2d8b77c2df"
+PIN = "3a3281fc587c41062bb1b4631b9709eff044b3b1185558a4d0281e3e94f29015"
+V22_PIN = "115ae400aed18d79a7d75d563a2b1f1570d1e6351307d7c2357c6b2d8b77c2df"
 ROLES = ("architect", "coordinator", "developer")
 FILES = tuple(Path("modelrelay-" + role) / "SKILL.md" for role in ROLES)
 
 
-def package(directory, binary=Path("target/debug/modelrelay.exe"), *, historical=False):
+def package(directory, binary=Path("target/debug/modelrelay.exe"), *, version="v2.3"):
     directory.mkdir()
     cli = directory / "modelrelay.exe"
     shutil.copyfile(binary, cli)
-    version = "v2.1" if historical else "v2.2"
     renderer = "tools/render_roles_" + version.replace(".", "_") + ".py"
     bundle = directory / ("skills-" + version)
     subprocess.run([sys.executable, "-B", renderer, bundle],
                    check=True, capture_output=True, timeout=10)
     raw = (bundle / "manifest.json").read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == (V21_PIN if historical else PIN)
+    assert hashlib.sha256(raw).hexdigest() == {"v2.1": V21_PIN, "v2.2": V22_PIN, "v2.3": PIN}[version]
     manifest = json.loads(raw)
     assert manifest["version"] == version
-    assert manifest["routes"] == dict(architect="modelrelay/architect",
-                                      developer="modelrelay/developer",
-                                      coordinator="modelrelay/developer")
+    routes = dict(architect="modelrelay/architect", developer="modelrelay/developer",
+                  coordinator="modelrelay/developer")
+    if version == "v2.3":
+        routes["research"] = dict(architect="modelrelay/architect",
+                                  coordinator="modelrelay/architect")
+    assert manifest["routes"] == routes
     assert manifest["outputs"] == {
         f.as_posix(): hashlib.sha256((bundle / f).read_bytes()).hexdigest() for f in FILES}
     return cli, bundle
@@ -73,17 +76,36 @@ class Skills(unittest.TestCase):
         return command(self.cli, action, self.project, *args, **kwargs)
 
     def test_v21_standalone_roles(self):
-        _, old = package(self.root / "historical", historical=True)
+        _, old = package(self.root / "historical", version="v2.1")
         self.check_standalone_roles(old, "v2.1")
 
     def test_v22_standalone_roles(self):
-        self.check_standalone_roles(self.bundle, "v2.2")
+        _, old = package(self.root / "historical", version="v2.2")
+        self.check_standalone_roles(old, "v2.2")
+
+    def test_v23_standalone_roles(self):
+        self.check_standalone_roles(self.bundle, "v2.3")
+        architect, coord, dev = [(self.bundle / path).read_text(encoding="utf8") for path in FILES]
+        leaf, root = architect.split("## Root only")
+        self.assertIn("No edits, delegation", leaf)
+        self.assertIn("uncertainty", leaf)
+        self.assertIn("directly to a read-only Architect", root)
+        self.assertIn("one Coordinator", root)
+        self.assertIn("Developer directly", root)
+        self.assertIn("research leaf", coord)
+        self.assertIn("Reject mixed phases", coord)
+        self.assertNotIn("## Root only", dev)
+        for doc in (architect, coord):
+            for role in ("Architect", "Coordinator"):
+                self.assertIn("Research " + role + ": modelrelay/architect", doc)
+            self.assertIn("Coordinator: modelrelay/developer", doc)
+            self.assertIn("explicit research leaf mode", doc)
 
     def check_standalone_roles(self, bundle, version):
         historical = version == "v2.1"
         source = Path("roles") / version
         renderer = "tools/render_roles_" + version.replace(".", "_") + ".py"
-        _, other = package(self.root / "second", historical=historical)
+        _, other = package(self.root / "second", version=version)
         self.assertEqual(snapshot(bundle), snapshot(other))
         manifest = json.loads((bundle / "manifest.json").read_bytes())
         self.assertEqual(set(manifest["inputs"]), {
@@ -106,7 +128,7 @@ class Skills(unittest.TestCase):
                 if role == "coordinator":
                     self.assertIn("Never rerun worker tests", doc)
             else:
-                self.assertIn("READY v2.2 batch/task/attempt role actualRoute hash8", doc)
+                self.assertIn(f"READY {version} batch/task/attempt role actualRoute hash8", doc)
                 self.assertNotIn("assignedRef", doc)
                 self.assertNotIn("Quote that exact READY", doc)
                 self.assertIn("full SHA-256 match against assigned 64 hex", doc)
@@ -230,6 +252,9 @@ class Skills(unittest.TestCase):
     def test_v21_update_and_rollback(self):
         self.previous_release("v2.1", "tools/render_roles_v2_1.py", V21_PIN)
 
+    def test_v22_update_and_rollback(self):
+        self.previous_release("v2.2", "tools/render_roles_v2_2.py", V22_PIN)
+
     def previous_release(self, version, renderer, pin):
         self.cmd("install", "APPLY\n")
         # Use the actual previous role bytes and manifest in a disposable receipt.
@@ -254,7 +279,7 @@ class Skills(unittest.TestCase):
         self.assertEqual(snapshot(self.skills), previous)
         self.cmd("update", "APPLY\n")
         self.check_installed()
-        self.assertIn("Installed v2.2  " + PIN, self.cmd("status"))
+        self.assertIn("Installed v2.3  " + PIN, self.cmd("status"))
         # A forged backup with a self-consistent digest must still fail release verification.
         saved = path.read_bytes()
         modified = json.loads(saved)

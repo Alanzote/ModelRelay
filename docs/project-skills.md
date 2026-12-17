@@ -2,40 +2,50 @@
 
 The CLI installs three OpenCode skills into one project. Selecting a model controls hardware routing. Loading a skill gives that conversation its operating instructions. A child needs an explicit handoff from the parent.
 
-| Skill | OpenCode route | Responsibility |
-| --- | --- | --- |
-| `modelrelay-architect` | `modelrelay/architect` | Plan, delegate and independently decide acceptance |
-| `modelrelay-coordinator` | `modelrelay/developer` | Dispatch eligible workers and verify their results |
-| `modelrelay-developer` | `modelrelay/developer` | Perform one scoped assignment |
+## Choose the v2.3 path
 
-## Move an existing project to v2.2
+| Requested work | Dispatch by the root Architect | OpenCode route for descendants |
+| --- | --- | --- |
+| Advice without an investigation | Answer directly | None |
+| One research question | One read-only Architect | `modelrelay/architect` |
+| Multiple research assignments | One Coordinator, then serial read-only Architects | `modelrelay/architect` throughout |
+| One implementation assignment | One Developer | `modelrelay/developer` |
+| Multiple implementation assignments | One Coordinator, then serial Developers | `modelrelay/developer` throughout |
+
+A research Coordinator loads `modelrelay-coordinator` on the Architect route. Each researcher loads `modelrelay-architect` with an explicit read-only assignment. It cannot delegate again, change files or accept the batch. This gives each investigation its own larger context without mixing in implementation work. The actual context limit comes from the configured profile.
+
+For a direct investigation, ask ?Research how startup failures are reported. Cite the relevant files and lines. Make no edits.? For a batch, ask ?Research two questions separately. Where is listener ownership established? How is it checked at shutdown? Return evidence and unknowns for each. Make no edits.?
+
+For mixed work, the root reviews the findings before preparing a separate authorized implementation phase. Keep the research results compact and forward the evidence needed for implementation.
+
+## Move an existing project to v2.3
 
 Keep the running release unchanged until all batches, child tasks and outstanding requests finish. Obtain the operator's go-ahead before live testing or deployment. Use the original portable directory and retain its `skill-state` directory. A separately staged candidate has no authority over an existing installation.
 
-After stopping the idle relay, back up the CLI and place the reviewed v2.2 CLI and its adjacent `skills-v2.2` bundle in that same portable directory. Keep all previous bundles. Run `skills plan PROJECT` and review the three replacements, then `skills update PROJECT` and confirm with `APPLY`. Check `skills status PROJECT` for **Installed v2.2**. The label **Available release v2.2** alone does not establish activation. No project manifest, journal rewrite or provider change is required.
+After stopping the idle relay, back up the CLI and place the reviewed v2.3 CLI and its adjacent `skills-v2.3` bundle in that same portable directory. Keep all previous bundles. Run `skills plan PROJECT` and review the three replacements, then `skills update PROJECT` and confirm with `APPLY`. Check `skills status PROJECT` for **Installed v2.3**. The label **Available release v2.3** alone does not establish activation. No project manifest, journal rewrite or provider change is required.
 
 After restarting the relay, send this to the existing idle Architect conversation.
 
-> Reload modelrelay-architect using the native skill tool. Confirm the loaded body says ModelRelay v2.2. Preserve project decisions. Reply READY Architect v2.2 and stop, or report that the skill is stale. Do not dispatch anything.
+> Reload modelrelay-architect using the native skill tool. Confirm the loaded body says ModelRelay v2.3. Preserve project decisions. Reply READY Architect v2.3 and stop, or report that the skill is stale. Do not dispatch anything.
 
-Check the actual skill tool result for the v2.2 marker. A reply alone cannot prove reload. If the thread retains an earlier version, start a fresh Architect conversation and repeat the check before continuing. Never combine versions within a batch. To revert the update, use the v2.2 CLI's `skills rollback PROJECT` before any further transaction, verify the previously installed version, then reload the previous instructions. Preserve the receipt and the bundles.
+Check the actual skill tool result for the v2.3 marker. A reply alone cannot prove reload. If the thread retains an earlier version, start a fresh Architect conversation and repeat the check before continuing. Never combine versions within a batch. To revert the update, use the v2.3 CLI's `skills rollback PROJECT` before any further transaction, verify the previously installed version, then reload the previous instructions. Preserve the receipt and the bundles.
 
-## How v2.2 delegates
+## How v2.3 delegates
 
-The Architect inspects the baseline once, checks the two child files against their hashes in its installed skill and owns final acceptance. One task goes directly to a Developer. Multiple tasks go to one Coordinator who serializes ready workers. Each child loads its own named skill, verifies the supplied hash, acknowledges its assigned identity and checks only its scope. Drift or ambiguous evidence stops work.
+The root Architect inspects the baseline once and owns final acceptance. For research it hashes its installed Architect file once and passes that full digest down unchanged. It checks the other required skills against their release hashes. A Coordinator dispatches only ready workers in order. Each child loads its own named skill, verifies the supplied hash, acknowledges its assigned identity and checks only its scope. Drift or ambiguous evidence stops work.
 
 The parent uses a deterministic request ID and the native T3 registry for dispatch history. After dispatch the only response is the wait token. The parent reconciles returned IDs on native wake. Project milestone notes may still be written between batches. No post-dispatch journal write, status summary or pasted role body is required.
 
-Each child verifies its installed file once against the full assigned SHA-256 digest. Report only the first eight lowercase hex digits. The prefix alone cannot verify an installation. The single reference is also the deterministic client request ID. For example, a Developer whose verified digest starts with `a7b32c91` sends one initial line.
+Each child verifies its installed file once against the full assigned SHA-256 digest. Report only the first eight lowercase hex digits. The prefix alone cannot verify an installation. The single reference is also the deterministic client request ID. For example, a Developer whose verified digest starts with `e78ae4de` sends one initial line.
 
 ```text
-READY v2.2 pilot22/state/a1 Developer modelrelay/developer a7b32c91
+READY v2.3 pilot23/state/a1 Developer modelrelay/developer e78ae4de
 ```
 
 A successful Developer can finish with four short lines.
 
 ```text
-DONE pilot22/state/a1
+DONE pilot23/state/a1
 Changed status.py
 Checks verify.py passed 32/32, exit 0
 Issues none
@@ -47,6 +57,7 @@ Check the initial receipt against the native assignment and actual route on wake
 |---|---|
 | Architect | Freeze baseline, existing edits, child hashes and protected inputs. Review the final integrated diff, protected hashes and acceptance tests. |
 | Coordinator | After its own skill hash use the frozen plan and native evidence only. Check task readiness, receipts, scope and terminal results. Escalate drift. |
+| Research Architect | Verify only its own skill, investigate the assigned question and return sources and uncertainty. |
 | Developer | Check conflicts in assigned paths, run task-specific tests and inspect the scoped diff. |
 
 A successful Coordinator should have zero shell calls after its own hash. Native activity reads for receipt reconciliation still cost time. Measure them separately. These instructions do not change the relay scheduler or enforce agent behavior at runtime.
@@ -169,7 +180,7 @@ Unrelated skills are preserved. Existing names without a receipt, changed files,
 
 ## Packaging and recovery
 
-For a fresh portable build, put a standalone `modelrelay.exe` in a trusted writable directory outside the project. Run `python -B tools/render_roles_v2_2.py OUTPUT` from the repository with the new adjacent `skills-v2.2` directory as OUTPUT. The CLI pins the release manifest and verifies the three role files. No Python runtime is needed to install this packaged bundle.
+For a fresh portable build, put a standalone `modelrelay.exe` in a trusted writable directory outside the project. Run `python -B tools/render_roles_v2_3.py OUTPUT` from the repository with the new adjacent `skills-v2.3` directory as OUTPUT. The CLI pins the release manifest and verifies the three role files. No Python runtime is needed to install this packaged bundle.
 
 Keep `skill-state` beside the executable across updates. Each project receipt binds its canonical path and Windows directory identity to the current and previous content. A project move, directory replacement or lost receipt requires manual reconciliation. Backups cover file bytes. Custom ACLs are not restored. Empty shared parent directories can remain after removal.
 
