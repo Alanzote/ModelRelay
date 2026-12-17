@@ -62,6 +62,14 @@ Check the initial receipt against the native assignment and actual route on wake
 
 A successful Coordinator should have zero shell calls after its own hash. Native activity reads for receipt reconciliation still cost time. Measure them separately. These instructions do not change the relay scheduler or enforce agent behavior at runtime.
 
+## Live v2.3 pilot
+
+On 2026-12-17 the portable operator and pilot project were upgraded with manifest `3a3281fc587c41062bb1b4631b9709eff044b3b1185558a4d0281e3e94f29015`. All three installed hashes matched. The pilot used temporary project skills in the ModelRelay checkout. Those skills were uninstalled afterward. The existing pilot project conversation was not reloaded or tested.
+
+The operator explicitly selected the direct and coordinated paths. One direct Architect researched route mappings in four relay requests. One Coordinator dispatched two serial Architect researchers in another 17 requests. All four native skill results contained the full expected bodies. Each participant hashed its own installed skill once before its initial receipt. The Coordinator used native tools afterward. Each researcher read only the assigned source after verification. No tracked changes occurred. The fresh run recorded one startup load, 20 reuses, zero transitions, zero reloads and zero failed requests. This tests the selected paths, not autonomous task classification by a root model.
+
+**Strict coordinated acceptance failed.** The Coordinator and first nested researcher included commentary in their initial receipt messages. Both nested researchers repeated receipts at completion and used noncanonical role labels. The retry answer identified the correct rule but omitted its requested numeric citation (dispatch.md line 3). The Coordinator flagged that omission yet reported success. The reporting answer correctly cited developer.md line 5. The direct answer correctly mapped the routes but contradicted itself about Developer, which has no research assignment. Keep independent review of citations and receipts. An automated acceptance verdict based solely on the Coordinator report would be unreliable.
+
 ## Live v2.2 pilot
 
 On 2026-12-17 UTC the previous operator drained and verified empty. Backups covered the CLI, project receipt and installed files. All three project files matched v2.2 manifest `115ae400aed18d79a7d75d563a2b1f1570d1e6351307d7c2357c6b2d8b77c2df`. The project Git revision, clean state, journal and OpenCode configuration were preserved. In a separate disposable OpenCode session, native skill calls returned the exact v2.1 and then v2.2 Architect bodies across an in-place upgrade. These four requests account for the initial Architect load and three reuses. The original project conversation was left alone.

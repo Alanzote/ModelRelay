@@ -1,12 +1,12 @@
 # ModelRelay status
 
-Reviewed 2026-12-17 after the Windows tray test. The [background operator](docs/operator-cli.md#background-operator-acceptance) runs independently until stopped. The regular inspection plugin remains read-only and legacy qualification retains its limits.
+Reviewed 2026-12-17 after the v2.3 research pilot. The [background operator](docs/operator-cli.md#background-operator-acceptance) runs independently until stopped. The regular inspection plugin remains read-only and legacy qualification retains its limits.
 
 ## Current goal
 
-**[Skills v2.3](docs/project-skills.md#choose-the-v23-path) staged, not installed.** One research question goes to a read-only Architect. Multiple assignments use a Coordinator on the Architect route and serial Architect researchers. Implementation routing is unchanged. The isolated OpenCode research sequence delivered all four requested skill bodies with one startup load, seven reuses and zero transitions over eight mock requests. This measured explicit routing and delivery. Native T3 delegation and model compliance remain untested for v2.3.
+**[Skills v2.3](docs/project-skills.md#live-v23-pilot) deployed to pilot project.** One research question goes to a read-only Architect. Multiple assignments use a Coordinator on the Architect route and serial Architect researchers. Implementation routing is unchanged. The isolated OpenCode research sequence delivered all four requested skill bodies with one startup load, seven reuses and zero transitions over eight mock requests. This measured explicit routing and delivery. The live T3 pilot verified delivery and serial research routing over 21 requests with zero transitions. Strict coordinated reporting failed.
 
-All 19 skill management tests, six isolated OpenCode tests and four historical role checks passed. A disposable installation created by the released v2.2 CLI upgraded, rolled back byte-for-byte and upgraded again. No live project or relay configuration changed.
+All 19 skill management tests, six isolated OpenCode tests and four historical role checks passed. A disposable installation created by the released v2.2 CLI upgraded, rolled back byte-for-byte and upgraded again. The portable operator and three pilot project skill files were subsequently upgraded and verified. Temporary pilot skills were removed.
 
 ## Installed operator
 
