@@ -13,22 +13,25 @@ import unittest
 
 V1_PIN = "bf4f9c47990e01670d3437ed7770fe3d68d995edbb0d44aec4c45f0977642194"
 V2_PIN = "62a3c54a4c392c82f9e9667587e6d6ec3d86aacef6a54e6c16562dc942e7b61b"
-PIN = "39aa80710691904feed7709ccf4a6c31832ed8166cd8825a10e472e31206c3b4"
+V21_PIN = "39aa80710691904feed7709ccf4a6c31832ed8166cd8825a10e472e31206c3b4"
+PIN = "115ae400aed18d79a7d75d563a2b1f1570d1e6351307d7c2357c6b2d8b77c2df"
 ROLES = ("architect", "coordinator", "developer")
 FILES = tuple(Path("modelrelay-" + role) / "SKILL.md" for role in ROLES)
 
 
-def package(directory, binary=Path("target/debug/modelrelay.exe")):
+def package(directory, binary=Path("target/debug/modelrelay.exe"), *, historical=False):
     directory.mkdir()
     cli = directory / "modelrelay.exe"
     shutil.copyfile(binary, cli)
-    bundle = directory / "skills-v2.1"
-    subprocess.run([sys.executable, "-B", "tools/render_roles_v2_1.py", bundle],
+    version = "v2.1" if historical else "v2.2"
+    renderer = "tools/render_roles_" + version.replace(".", "_") + ".py"
+    bundle = directory / ("skills-" + version)
+    subprocess.run([sys.executable, "-B", renderer, bundle],
                    check=True, capture_output=True, timeout=10)
     raw = (bundle / "manifest.json").read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == PIN
+    assert hashlib.sha256(raw).hexdigest() == (V21_PIN if historical else PIN)
     manifest = json.loads(raw)
-    assert manifest["version"] == "v2.1"
+    assert manifest["version"] == version
     assert manifest["routes"] == dict(architect="modelrelay/architect",
                                       developer="modelrelay/developer",
                                       coordinator="modelrelay/developer")
@@ -70,27 +73,53 @@ class Skills(unittest.TestCase):
         return command(self.cli, action, self.project, *args, **kwargs)
 
     def test_v21_standalone_roles(self):
-        _, other = package(self.root / "second")
-        self.assertEqual(snapshot(self.bundle), snapshot(other))
-        manifest = json.loads((self.bundle / "manifest.json").read_bytes())
+        _, old = package(self.root / "historical", historical=True)
+        self.check_standalone_roles(old, "v2.1")
+
+    def test_v22_standalone_roles(self):
+        self.check_standalone_roles(self.bundle, "v2.2")
+
+    def check_standalone_roles(self, bundle, version):
+        historical = version == "v2.1"
+        source = Path("roles") / version
+        renderer = "tools/render_roles_" + version.replace(".", "_") + ".py"
+        _, other = package(self.root / "second", historical=historical)
+        self.assertEqual(snapshot(bundle), snapshot(other))
+        manifest = json.loads((bundle / "manifest.json").read_bytes())
         self.assertEqual(set(manifest["inputs"]), {
-            "tools/render_roles_v2_1.py", *(f.as_posix() for f in Path("roles/v2.1").iterdir())})
-        architect = (self.bundle / FILES[0]).read_text(encoding="utf8")
+            renderer, *(f.as_posix() for f in source.iterdir())})
+        architect = (bundle / FILES[0]).read_text(encoding="utf8")
         for child in FILES[1:]:
             self.assertIn(child.as_posix() + " " + manifest["outputs"][child.as_posix()], architect)
         for name, digest in manifest["inputs"].items():
             self.assertEqual(hashlib.sha256(Path(name).read_bytes()).hexdigest(), digest)
         for role, path in zip(ROLES, FILES):
-            doc = (self.bundle / path).read_text(encoding="utf8")
+            doc = (bundle / path).read_text(encoding="utf8")
             self.assertTrue(doc.startswith("---\nname: modelrelay-" + role + "\n"))
-            self.assertIn("ModelRelay v2.1 | Active role: " + role.title(), doc)
-            self.assertIn("READY v2.1 batch/task/attempt assignedRef role actualRoute verifiedHash", doc)
-            self.assertIn("Quote that exact READY line", doc)
-            self.assertIn("Never repeat HEAD, git status", doc)
-            if role == "architect":
-                self.assertIn("Missing or wrong receipt means BATCH_REJECTED", doc)
-            if role == "coordinator":
-                self.assertIn("Never rerun worker tests", doc)
+            self.assertIn("ModelRelay " + version + " | Active role: " + role.title(), doc)
+            if historical:
+                self.assertIn("READY v2.1 batch/task/attempt assignedRef role actualRoute verifiedHash", doc)
+                self.assertIn("Quote that exact READY line", doc)
+                self.assertIn("Never repeat HEAD, git status", doc)
+                if role == "architect":
+                    self.assertIn("Missing or wrong receipt means BATCH_REJECTED", doc)
+                if role == "coordinator":
+                    self.assertIn("Never rerun worker tests", doc)
+            else:
+                self.assertIn("READY v2.2 batch/task/attempt role actualRoute hash8", doc)
+                self.assertNotIn("assignedRef", doc)
+                self.assertNotIn("Quote that exact READY", doc)
+                self.assertIn("full SHA-256 match against assigned 64 hex", doc)
+                self.assertIn("first 8 lowercase hex for reporting only", doc)
+                self.assertIn("Never repeat READY at completion", doc)
+                if role == "coordinator":
+                    self.assertIn("After your skill hash use native records only", doc)
+                    self.assertIn("No shell, files, baseline checks", doc)
+                if role == "developer":
+                    self.assertIn("DONE ref or FAILED ref", doc)
+                    self.assertIn("inspect scoped diff", doc)
+                if role == "architect":
+                    self.assertIn("Independently verify integrated diff", doc)
             self.assertIn("skill", doc)
             self.assertNotIn("WAIT_TOKEN", doc)
             if role == "developer":
@@ -98,11 +127,15 @@ class Skills(unittest.TestCase):
             else:
                 token = "AWAITING_BATCH_RESULT" if role == "architect" else "AWAITING_REMAINING_TASKS"
                 self.assertIn(token, doc)
-                self.assertIn("No more tools", doc)
+                if historical:
+                    self.assertIn("No more tools", doc)
+                else:
+                    self.assertIn("No tools or summaries until native wake", doc)
+                    self.assertIn("wrong evidence fails batch even if tests pass", doc)
             for candidate in ROLES:
                 self.assertEqual("\n# " + candidate.title() + "\n" in doc, candidate == role)
             self.assertNotIn("modelrelay/qwen-", doc)
-        for path in Path("roles/v2.1").glob("*.md"):
+        for path in source.glob("*.md"):
             if path.name != "t3-opencode.md":
                 for vendor in ("OpenCode", "T3 Code", "LM Studio", "qwen-"):
                     self.assertNotIn(vendor, path.read_text(encoding="utf8"))
@@ -194,6 +227,9 @@ class Skills(unittest.TestCase):
     def test_v2_update_and_rollback(self):
         self.previous_release("v2", "tools/render_roles_v2.py", V2_PIN)
 
+    def test_v21_update_and_rollback(self):
+        self.previous_release("v2.1", "tools/render_roles_v2_1.py", V21_PIN)
+
     def previous_release(self, version, renderer, pin):
         self.cmd("install", "APPLY\n")
         # Use the actual previous role bytes and manifest in a disposable receipt.
@@ -218,7 +254,18 @@ class Skills(unittest.TestCase):
         self.assertEqual(snapshot(self.skills), previous)
         self.cmd("update", "APPLY\n")
         self.check_installed()
-        self.assertIn("Installed v2.1  " + PIN, self.cmd("status"))
+        self.assertIn("Installed v2.2  " + PIN, self.cmd("status"))
+        # A forged backup with a self-consistent digest must still fail release verification.
+        saved = path.read_bytes()
+        modified = json.loads(saved)
+        item = modified["previous"]["files"][0]
+        item["text"] += " "
+        item["sha256"] = hashlib.sha256(item["text"].encode()).hexdigest()
+        path.write_bytes(json.dumps(modified).encode())
+        baseline = snapshot(self.root)
+        self.cmd("rollback", "APPLY\n", ok=False)
+        self.assertEqual(snapshot(self.root), baseline)
+        path.write_bytes(saved)
         self.cmd("rollback", "APPLY\n")
         self.assertEqual(snapshot(self.skills), previous)
         self.assertIn("Installed " + version + "  " + pin, self.cmd("status"))

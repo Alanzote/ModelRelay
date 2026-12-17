@@ -127,3 +127,9 @@ Publish a separately pinned v2.1 skill bundle under the same names and routes. R
 ## 2026-12-16 - Image input belongs to the OpenCode preset
 
 Declare image input only for routes bound to a reviewed multimodal model. Keep tool support, output type, reasoning compatibility and numeric limits unchanged. The role skills and generic relay do not determine vision capability. Existing installations require an explicit, separately reviewed provider update.
+
+## Skills v2.2 - one assignment reference and one acknowledgement
+
+The v2.1 pilot supplied one identifier where the contract expected two identical values. Use batch/task/attempt once as the native client request ID and receipt reference. Each child checks the full installed SHA-256 against the assigned digest before work. Its eight-character prefix is for reporting only. Reconcile initial evidence on native wake. A successful terminal report cannot repair a missing receipt.
+
+The Architect owns baseline and independent acceptance. After skill verification the Coordinator uses the frozen plan and native records only. Developers inspect assigned conflicts and diffs and run their own checks. Escalate drift. No new runtime enforcement or project journal. Compare completed batches separately by delivered version.

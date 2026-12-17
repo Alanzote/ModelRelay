@@ -8,25 +8,48 @@ The CLI installs three OpenCode skills into one project. Selecting a model contr
 | `modelrelay-coordinator` | `modelrelay/developer` | Dispatch eligible workers and verify their results |
 | `modelrelay-developer` | `modelrelay/developer` | Perform one scoped assignment |
 
-## Move an existing project to v2.1
+## Move an existing project to v2.2
 
 Keep the running release unchanged until all batches, child tasks and outstanding requests finish. Obtain the operator's go-ahead before live testing or deployment. Use the original portable directory and retain its `skill-state` directory. A separately staged candidate has no authority over an existing installation.
 
-After stopping the idle relay, back up the CLI and place the reviewed v2.1 CLI and its adjacent `skills-v2.1` bundle in that same portable directory. Keep all previous bundles. Run `skills plan PROJECT` and review the three replacements, then `skills update PROJECT` and confirm with `APPLY`. Check `skills status PROJECT` for **Installed v2.1**. The label **Available release v2.1** alone does not establish activation. No project manifest, journal rewrite or provider change is required.
+After stopping the idle relay, back up the CLI and place the reviewed v2.2 CLI and its adjacent `skills-v2.2` bundle in that same portable directory. Keep all previous bundles. Run `skills plan PROJECT` and review the three replacements, then `skills update PROJECT` and confirm with `APPLY`. Check `skills status PROJECT` for **Installed v2.2**. The label **Available release v2.2** alone does not establish activation. No project manifest, journal rewrite or provider change is required.
 
 After restarting the relay, send this to the existing idle Architect conversation.
 
-> Reload modelrelay-architect using the native skill tool. Confirm the loaded body says ModelRelay v2.1. Preserve project decisions. Reply READY Architect v2.1 and stop, or report that the skill is stale. Do not dispatch anything.
+> Reload modelrelay-architect using the native skill tool. Confirm the loaded body says ModelRelay v2.2. Preserve project decisions. Reply READY Architect v2.2 and stop, or report that the skill is stale. Do not dispatch anything.
 
-Check the actual skill tool result for the v2.1 marker. A reply alone cannot prove reload. If the thread retains an earlier version, start a fresh Architect conversation and repeat the check before continuing. Never combine versions within a batch. To revert the update, use the v2.1 CLI's `skills rollback PROJECT` before any further transaction, verify the previously installed version, then reload the previous instructions. Preserve the receipt and the bundles.
+Check the actual skill tool result for the v2.2 marker. A reply alone cannot prove reload. If the thread retains an earlier version, start a fresh Architect conversation and repeat the check before continuing. Never combine versions within a batch. To revert the update, use the v2.2 CLI's `skills rollback PROJECT` before any further transaction, verify the previously installed version, then reload the previous instructions. Preserve the receipt and the bundles.
 
-## How v2.1 delegates
+## How v2.2 delegates
 
 The Architect inspects the baseline once, checks the two child files against their hashes in its installed skill and owns final acceptance. One task goes directly to a Developer. Multiple tasks go to one Coordinator who serializes ready workers. Each child loads its own named skill, verifies the supplied hash, acknowledges its assigned identity and checks only its scope. Drift or ambiguous evidence stops work.
 
 The parent uses a deterministic request ID and the native T3 registry for dispatch history. After dispatch the only response is the wait token. The parent reconciles returned IDs on native wake. Project milestone notes may still be written between batches. No post-dispatch journal write, status summary or pasted role body is required.
 
-Both children must load their assigned skill and verify its hash once. Each emits the assigned READY v2.1 line before any other work and quotes it in the terminal result. The Coordinator checks dependencies and worker evidence without repeating HEAD, repository status or worker tests. Missing, late or incorrect receipts require rejection even if all tests pass. These are instructions to the agents. Runtime enforcement and live compliance remain unverified.
+Each child verifies its installed file once against the full assigned SHA-256 digest. Report only the first eight lowercase hex digits. The prefix alone cannot verify an installation. The single reference is also the deterministic client request ID. For example, a Developer whose verified digest starts with `a7b32c91` sends one initial line.
+
+```text
+READY v2.2 pilot22/state/a1 Developer modelrelay/developer a7b32c91
+```
+
+A successful Developer can finish with four short lines.
+
+```text
+DONE pilot22/state/a1
+Changed status.py
+Checks verify.py passed 32/32, exit 0
+Issues none
+```
+
+Check the initial receipt against the native assignment and actual route on wake. Do not ask the worker to repeat it. A missing, late or mismatched receipt fails the batch.
+
+| Owner | Routine checks |
+|---|---|
+| Architect | Freeze baseline, existing edits, child hashes and protected inputs. Review the final integrated diff, protected hashes and acceptance tests. |
+| Coordinator | After its own skill hash use the frozen plan and native evidence only. Check task readiness, receipts, scope and terminal results. Escalate drift. |
+| Developer | Check conflicts in assigned paths, run task-specific tests and inspect the scoped diff. |
+
+A successful Coordinator should have zero shell calls after its own hash. Native activity reads for receipt reconciliation still cost time. Measure them separately. These instructions do not change the relay scheduler or enforce agent behavior at runtime.
 
 ## Live v2.1 pilot
 
@@ -48,9 +71,19 @@ A fresh T3 project ran one coordinated batch with two serial Developers. All fou
 
 ## Pending live comparison
 
-With fresh approval, use separate clean copies of one baseline and the same two dependent edits, protected checks, permissions and deadlines for v1 and v2. A suitable pair is implementing the classifier and then a formatter that calls it. Use a fresh batch ID per run. Exercise a direct single-task dispatch separately. Require matching native identities, complete skill tool results, correct edits, unchanged protected files and terminal descendants. A missing tool, stale role or mismatched reference fails the trial.
+With fresh approval, use separate clean copies of one baseline and the same two dependent edits, protected checks, permissions and deadlines for v2.1 and v2.2. A suitable pair is implementing the classifier and then a formatter that calls it. Use a fresh batch ID per run. Exercise a direct single-task dispatch separately. Require matching native identities, complete skill tool results, correct edits, unchanged protected files and terminal descendants. A missing tool, stale role or mismatched reference fails the trial.
 
-Record elapsed time, handoff sizes, tool calls, repeated Git checks, parent actions between dispatch and wake, interventions and acceptance. Compare relay metric deltas with other clients idle. Target zero post-dispatch calls and two profile transitions for a coordinated run starting on Architect. Count startup separately. Gather measurements from outside the agent turns. Never infer per-batch switches from shared cumulative counters.
+For an existing project, compare only settled batches. Confirm actual delivery from the version marker in each role's native skill result. Keep mixed or unknown versions separate. Pair comparable task types and dependency counts. Separate direct dispatch, coordinated work, retries and blocked attempts. Count failed batches too. Do not change the project or insert a journal step for measurement.
+
+| Measure | Read-only method |
+|---|---|
+| Role overhead | Count shell calls after skill verification, repository-wide Git probes including those in combined commands, duplicate test runs and native activity reads per role and per attempt. |
+| Messaging | Count UTF-8 bytes of dispatch briefs, initial acknowledgements, progress messages and terminal reports separately. Exclude reasoning, tool outputs and system notifications. Do not store message text, prompts or tool arguments. |
+| Handoffs | Compare the initial receipt to the version-specific format. Count calls after dispatch and before native wake, interventions, retries, outcomes and independent acceptance. |
+| Latency | Use elapsed time from the first dispatch to Architect verdict. Report sample sizes and medians for comparable batches. Do not attribute changes to skills alone across different workloads. |
+| Hardware | Take relay metric deltas only for isolated same-run windows. Separate startup, transitions and same-profile reloads. Mark unavailable historical deltas unknown. |
+
+The coordinated target is no post-dispatch work before wake, no descendant repository-wide preflight, no Coordinator shell work after hashing, complete evidence and two profile transitions starting warm on Architect. Compare like-for-like native activity outside the agent turns. A decrease in message bytes does not establish a speedup.
 
 ## Historical v1 trial
 
@@ -101,7 +134,7 @@ Unrelated skills are preserved. Existing names without a receipt, changed files,
 
 ## Packaging and recovery
 
-For a fresh portable build, put a standalone `modelrelay.exe` in a trusted writable directory outside the project. Run `python -B tools/render_roles_v2_1.py OUTPUT` from the repository with the new adjacent `skills-v2.1` directory as OUTPUT. The CLI pins the release manifest and verifies the three role files. No Python runtime is needed to install this packaged bundle.
+For a fresh portable build, put a standalone `modelrelay.exe` in a trusted writable directory outside the project. Run `python -B tools/render_roles_v2_2.py OUTPUT` from the repository with the new adjacent `skills-v2.2` directory as OUTPUT. The CLI pins the release manifest and verifies the three role files. No Python runtime is needed to install this packaged bundle.
 
 Keep `skill-state` beside the executable across updates. Each project receipt binds its canonical path and Windows directory identity to the current and previous content. A project move, directory replacement or lost receipt requires manual reconciliation. Backups cover file bytes. Custom ACLs are not restored. Empty shared parent directories can remain after removal.
 
