@@ -36,6 +36,7 @@ try {
         }
     }
     Invoke-RelayCargo @('build', '--offline', '--locked', '--target-dir', 'target')
+    & ./tests/windows_resources.ps1
     & python -B tests/simulation.py
     if ($LASTEXITCODE -ne 0) { throw 'Simulation acceptance failed' }
     Invoke-RelayCargo @('build', '--offline', '--locked', '--manifest-path',

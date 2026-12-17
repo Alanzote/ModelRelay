@@ -57,6 +57,13 @@ Share the CLI supervisor with the tray. Test on-demand desktop launch, single-in
 
 #### Windows application identity
 
+**D04 offline acceptance passed 2026-12-17.** The [resource check](../tests/windows_resources.ps1) verified both debug and release builds. Shell images were visually inspected at 16, 32 and 256 pixels. The original installed files served as a negative control. The release test used a target directory containing a space. Defender completed both on-demand scans without a new detection. Interactive Explorer and live deployment were not run.
+
+| Tested release file | SHA-256 |
+| --- | --- |
+| `modelrelay.exe` | `29efd6e358de28bf25ff2ff20dc24fcfb5f4a82ade31a5e68bb52f55a440e44b` |
+| `modelrelay-tray.exe` | `60693c0b34f31f567f5868321d9ec143b5508e9c2cddcd3908493891f77009b4` |
+
 Give the CLI and tray launcher a recognizable ModelRelay icon in File Explorer and accurate Details properties. Use a static version of the M mark for the application files. Preserve the changing colors of the live notification icon so a file never implies a running service.
 
 | Executable | Product name | File description |

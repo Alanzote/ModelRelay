@@ -10,7 +10,7 @@ Reviewed 2026-12-17 after the second v2.4 deployment. The local operator and tra
 
 **[Independent source review](docs/v24-defender-investigation.md#independent-review-and-advisory-check)** found no suspicious change in the v2.4 source delta. Three RustSec advisory ranges include the existing `serde_json` 1.0.154 pin. Address these separately before release. The review did not establish a cause for the Defender detection.
 
-**[Windows application identity](docs/roadmap.md#windows-application-identity)** is planned. The CLI and launcher still lack embedded application icons and version details. The tray draws its own state-aware M icon.
+**[Windows application identity](docs/roadmap.md#windows-application-identity)** passed offline packaging checks on 2026-12-17. Both MSVC binaries carry version 0.1.0, distinct descriptions and the M artwork. Windows shell extraction passed at all nine sizes on debug and release builds. The current installation has not been replaced. The dynamic notification icon is unchanged.
 
 ## First v2.4 deployment
 

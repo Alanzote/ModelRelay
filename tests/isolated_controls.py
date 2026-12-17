@@ -8,6 +8,14 @@ import tempfile
 import uuid
 
 
+def copy_operator_sources(root):
+    """Keep disposable builds on the same Windows packaging path as the CLI."""
+    for name in ("Cargo.toml", "Cargo.lock", "build.rs"):
+        shutil.copyfile(name, root / name)
+    for name in ("src", "resources/windows"):
+        shutil.copytree(name, root / name)
+
+
 def isolate_control(root):
     # Keep path, account and generation checks intact. A separate namespace
     # also covers CLI subprocesses launched from the private console tests.
@@ -27,15 +35,16 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir="local") as temp:
         root = Path(temp).resolve()
-        for name in ("Cargo.toml", "Cargo.lock", "plugins/lmstudio-backend/live.json",
+        copy_operator_sources(root)
+        for name in ("plugins/lmstudio-backend/live.json",
                      "local/lmstudio-plugin/debug/examples/native-live.exe",
                      "local/mock-build/debug/mock-backend.exe",
                      "fixtures/mock-backend/plugin.json", "fixtures/mock-backend/relay.example.json"):
             dest = root / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(name, dest)
-        for folder in ("src", "spikes/lmstudio-readonly/tests/fixtures"):
-            shutil.copytree(folder, root / folder)
+        fixtures = "spikes/lmstudio-readonly/tests/fixtures"
+        shutil.copytree(fixtures, root / fixtures)
         isolate_control(root)
         subprocess.run(["cargo", "build", "--locked", "--offline", "--target-dir", "target"],
                        check=True, cwd=root, timeout=240)

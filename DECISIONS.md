@@ -1,5 +1,9 @@
 # Architecture decisions
 
+## Windows executable identity
+
+Use the installed Windows SDK resource compiler on MSVC builds. The CLI and console-free launcher share a checked-in, multi-size application icon and use distinct file descriptions. Cargo supplies the application version. Project skills have their own version. Keep the notification-area icon dynamic and independent of the static file artwork. These resources make the files identifiable in Explorer. Publisher verification and release security checks remain separate.
+
 These choices guide development as of 2026-12-12. [Status](STATUS.md) records what has been demonstrated. When a decision changes, preserve its rationale and link the new evidence.
 
 ## 1. Use Rust for the core, HTTP transport and first backend plugin

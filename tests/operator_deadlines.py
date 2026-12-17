@@ -2,22 +2,19 @@
 import http.client
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import supervised
-from isolated_controls import isolate_control
+from isolated_controls import copy_operator_sources, isolate_control
 from live_cli import package, started, invoke
 from supervised_peer import EVENTS
 
 
 def scaled_binary(root):
-    shutil.copytree("src", root / "src")
-    for name in ("Cargo.toml", "Cargo.lock"):
-        shutil.copyfile(name, root / name)
+    copy_operator_sources(root)
     isolate_control(root)
     source = root / "src/proxy.rs"
     text, marker, tests = source.read_text(encoding="utf8").partition("#[cfg(test)]")

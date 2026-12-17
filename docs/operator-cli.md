@@ -26,6 +26,8 @@ The operator checks the original process and listener, client connections, two e
 
 ## Windows tray
 
+Windows builds with application resources show a white and cyan M on a blue tile in File Explorer. Both files use the same artwork. **Properties > Details** distinguishes the ModelRelay command-line interface from the ModelRelay tray launcher. Product and file versions follow the application package. Use `modelrelay skills status PROJECT` to check the separate skills release. The notification-area M changes color with operator state.
+
 Use a configured portable package with matching `modelrelay.exe` and `modelrelay-tray.exe` in the same directory. Double-click the launcher or run `.\modelrelay.exe tray`. Look for **M** in the notification area, including hidden icons. Only one tray runs per Windows session. Opening it starts monitoring without loading a model.
 
 - **Details** shows a snapshot from the verified operator, including its run ID, listener, backend, counts and last verified profile. Current residency is unknown. Status refreshes about every two seconds. **Refresh** requests an earlier check.
@@ -94,7 +96,7 @@ For a text-only model keep the input list text-only. Image bytes encoded as base
 
 ## Build for offline development
 
-Open PowerShell at the repository root. Build the CLI and the disposable backend from the approved Cargo cache.
+Open PowerShell at the repository root. Windows MSVC builds require the Windows SDK resource compiler (`rc.exe`). The build checks the selected SDK, versioned Windows Kits directories and then PATH. Build the CLI and the disposable backend from the approved Cargo cache.
 
 ```powershell
 cargo build --locked --offline

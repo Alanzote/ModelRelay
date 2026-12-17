@@ -1,0 +1,26 @@
+LANGUAGE 9, 1
+1 ICON "modelrelay.ico"
+
+1 VERSIONINFO
+FILEVERSION @NUMERIC@
+PRODUCTVERSION @NUMERIC@
+FILEOS 0x40004L
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "@DESCRIPTION@\0"
+            VALUE "FileVersion", "@VERSION@\0"
+            VALUE "InternalName", "@STEM@\0"
+            VALUE "OriginalFilename", "@STEM@.exe\0"
+            VALUE "ProductName", "ModelRelay\0"
+            VALUE "ProductVersion", "@VERSION@\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
