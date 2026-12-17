@@ -1,5 +1,16 @@
 # Run and stop the Windows CLI
 
+## Windows tray
+
+Use a configured portable package with matching `modelrelay.exe` and `modelrelay-tray.exe` in the same directory. Double-click the launcher or run `.\modelrelay.exe tray`. Look for **M** in the notification area, including hidden icons. Only one tray runs per Windows session. Opening it starts monitoring without loading a model.
+
+- **Details** shows a snapshot from the verified operator, including its run ID, listener, external backend, counts and last verified profile. Current residency is unknown. Status refreshes about every two seconds. **Refresh** requests an earlier check.
+- **Start** previews the same pinned configuration and risks as the CLI. Confirm only with exclusive use of an idle, empty backend. The default port is 1236. Use `modelrelay tray --port 0` for a Windows-assigned port on a new start.
+- **Stop** drains the selected run and checks ownership and idle state before unloading. The external backend stays open. **Restart** stops first, then asks separately to start on the same port. Cancelling that second step leaves the relay stopped.
+- **Quit tray** removes the icon and leaves the operator running. Reopen the tray or use `modelrelay status` and `modelrelay stop` from the same package.
+
+If status is unknown, run `modelrelay status` from the original executable. Multiple runs, simulations and unverifiable operators disable tray control. Resolve ambiguity before retrying. Use `modelrelay doctor` with the relay stopped to check the package and port.
+
 ## Find a command
 
 Use [project skills](project-skills.md) to install or inspect the three roles with `modelrelay skills --help`. Skill management works with the relay stopped.

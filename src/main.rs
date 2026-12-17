@@ -1,5 +1,6 @@
 mod cli;
 mod skills;
+mod tray;
 
 use clap::{CommandFactory, Parser};
 use cli::{Cli, Command};
@@ -119,6 +120,8 @@ fn simulate(root: &Path, port: u16) -> Result<(), Error> {
 
 fn run(command: Command) -> Result<(), Error> {
     let summary = match command {
+        Command::Tray { port } => return tray::launch(port),
+        Command::TrayHost { port } => return tray::host(port),
         Command::Skills { action } => {
             return skills::run(action).map_err(|error| {
                 eprintln!("Skills blocked: {error}");

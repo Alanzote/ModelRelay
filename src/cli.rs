@@ -8,6 +8,7 @@ use std::path::PathBuf;
     about = "ModelRelay - local Windows proxy",
     after_long_help = r"Examples:
   modelrelay doctor
+  modelrelay tray
   modelrelay start
   modelrelay status
   modelrelay watch
@@ -34,6 +35,17 @@ fn parse_port(value: &str) -> Result<u16, &'static str> {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Open the Windows notification icon without starting a relay
+    #[command(
+        after_help = "Click the M icon to inspect or control the relay. Start and Stop require confirmation. Restart reuses the current port. Quit tray leaves the relay running."
+    )]
+    Tray {
+        /// Listener port for future starts (0 chooses an available port)
+        #[arg(long, default_value = "1236", value_parser = parse_port)]
+        port: u16,
+    },
+    #[command(hide = true)]
+    TrayHost { port: u16 },
     /// Manage project-local OpenCode skills
     #[command(after_long_help = r"Examples:
   modelrelay skills plan C:\Projects\Example

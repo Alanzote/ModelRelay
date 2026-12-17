@@ -50,13 +50,21 @@ impl Launch {
 // Even with redirected stdio, inheriting the caller's other pipe handles
 // keeps PowerShell and captured CLI invocations waiting for the server to exit.
 fn spawn_operator(parent: &str) -> Result<(OwnedHandle, u32)> {
+    spawn_detached(&format!("__operator {parent}"))
+}
+
+pub fn spawn_tray(port: u16) -> Result<(OwnedHandle, u32)> {
+    spawn_detached(&format!("tray-host {port}"))
+}
+
+fn spawn_detached(arguments: &str) -> Result<(OwnedHandle, u32)> {
     let image: Vec<u16> = std::env::current_exe()
         .map_err(|_| Error::Path)?
         .as_os_str()
         .encode_wide()
         .chain([0])
         .collect();
-    let mut args: Vec<u16> = format!("modelrelay.exe __operator {parent}\0")
+    let mut args: Vec<u16> = format!("modelrelay.exe {arguments}\0")
         .encode_utf16()
         .collect();
     let startup = STARTUPINFOW {
@@ -298,6 +306,26 @@ fn write_receipt(path: &Path, digest: &str) -> Result<()> {
 }
 
 pub async fn run(port: u16, doctor: bool) -> Result<()> {
+    run_with_consent(port, doctor, |preview| {
+        eprintln!(
+            "{preview}\nType START to accept these risks and begin, or press Enter to cancel."
+        );
+        let mut answer = Vec::new();
+        std::io::stdin()
+            .lock()
+            .take(8)
+            .read_until(b'\n', &mut answer)
+            .is_ok()
+            && matches!(answer.as_slice(), b"START\n" | b"START\r\n")
+    })
+    .await
+}
+
+pub async fn run_with_consent(
+    port: u16,
+    doctor: bool,
+    consent: impl FnOnce(&str) -> bool,
+) -> Result<()> {
     let exe = std::env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|_| Error::Path)?;
@@ -324,7 +352,7 @@ pub async fn run(port: u16, doctor: bool) -> Result<()> {
         );
         return Ok(());
     }
-    eprintln!(
+    let mut preview = format!(
         "Supervised live listener http://{address} | backend {} at {}\nPlugin {} SHA-256 {}\nRelay SHA-256 {} | manifest SHA-256 {}",
         backend.id,
         backend.endpoint,
@@ -334,19 +362,14 @@ pub async fn run(port: u16, doctor: bool) -> Result<()> {
         pins.manifest_sha256
     );
     for route in &preset.host.config.routes {
-        eprintln!("Route {} -> profile {}", route.id, route.profile);
+        preview.push_str(&format!(
+            "\nRoute {} -> profile {}",
+            route.id, route.profile
+        ));
     }
-    eprintln!(
-        "Runs in the background until modelrelay stop. No session time or request limit. Requires exclusive use of an idle, empty backend throughout startup and exclusive use for the entire run. Requests may load and unload models. Idle detection is experimental. Identifier-only unload can race with replacement. Stop drains and unloads only a verified owned resident. Failures can leave residents in place.\nType START to accept these risks and begin, or press Enter to cancel."
-    );
-    let mut answer = Vec::new();
-    if std::io::stdin()
-        .lock()
-        .take(8)
-        .read_until(b'\n', &mut answer)
-        .is_err()
-        || !matches!(answer.as_slice(), b"START\n" | b"START\r\n")
-    {
+    preview.push_str(
+        "\nRuns in the background until modelrelay stop. No session time or request limit. Requires exclusive use of an idle, empty backend throughout startup and exclusive use for the entire run. Requests may load and unload models. Idle detection is experimental. Identifier-only unload can race with replacement. Stop drains and unloads only a verified owned resident. Failures can leave residents in place.");
+    if !consent(&preview) {
         eprintln!("Cancelled. No backend access.");
         return Err(Error::Cancelled);
     }

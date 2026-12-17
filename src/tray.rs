@@ -1,0 +1,513 @@
+//! The window owns presentation only. One worker at a time uses the CLI contracts.
+use modelrelay::{
+    Error, Result,
+    control::{self, Status},
+    live,
+};
+use std::{
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr::{null, null_mut},
+    thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        Threading::{CreateMutexW, WaitForSingleObject},
+    },
+    UI::{Shell::*, WindowsAndMessaging::*},
+};
+
+const CLASS: &str = "ModelRelay.Tray.Window";
+const TITLE: &str = "ModelRelay";
+const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+const ICON: u32 = WM_APP + 1;
+const RESTORE: u32 = WM_APP + 2;
+const DETAILS: u32 = 1;
+const REFRESH: u32 = 2;
+const START: u32 = 3;
+const STOP: u32 = 4;
+const RESTART: u32 = 5;
+const QUIT: u32 = 6;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+pub fn launch(port: u16) -> Result<()> {
+    let (child, child_pid) = live::spawn_tray(port)?;
+    let now = Instant::now();
+    while now.elapsed() < Duration::from_secs(8) {
+        let mut pid = 0;
+        // The title is set only after the shell accepts the icon.
+        unsafe {
+            let h = FindWindowW(wide(CLASS).as_ptr(), wide(TITLE).as_ptr());
+            if !h.is_null() {
+                GetWindowThreadProcessId(h, &mut pid);
+            }
+        }
+        if pid == child_pid {
+            println!(
+                "ModelRelay tray is open. Look for the M icon in the notification area or hidden icons."
+            );
+            return Ok(());
+        }
+        // SAFETY: the owned child handle remains valid through this bounded wait.
+        if unsafe { WaitForSingleObject(child.as_raw_handle(), 40) } != WAIT_TIMEOUT {
+            eprintln!("Tray already open or notification icon unavailable.");
+            return Err(Error::Launch);
+        }
+    }
+    Err(Error::Timeout)
+}
+
+type Snapshot = Result<Option<Status>>;
+async fn inspect() -> Snapshot {
+    let ids = control::runs()?;
+    match ids.as_slice() {
+        [] => Ok(None),
+        [id] => {
+            let s = control::request(id, false).await?;
+            if s.mode != "operator" || control::runs()? != ids {
+                return Err(Error::Unverified);
+            }
+            Ok(Some(s))
+        }
+        _ => Err(Error::Busy),
+    }
+}
+fn dialog(text: &str, flags: u32) -> bool {
+    // Worker-owned modal dialogs keep the notification window pumping.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            wide(text).as_ptr(),
+            wide(TITLE).as_ptr(),
+            flags | MB_SETFOREGROUND,
+        ) == IDYES
+    }
+}
+fn confirm(text: &str) -> bool {
+    dialog(text, MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING)
+}
+async fn change(action: u32, id: Option<String>, mut port: u16) -> Result<()> {
+    if matches!(action, STOP | RESTART) {
+        let id = id.ok_or(Error::Unverified)?;
+        if !confirm(&format!(
+            "Stop run {id}? This drains requests and may unload its verified owned model. The external backend stays running.{}",
+            if action == RESTART {
+                " A separate start confirmation follows successful shutdown."
+            } else {
+                ""
+            }
+        )) {
+            return Ok(());
+        }
+        let s = inspect().await?.ok_or(Error::Unverified)?;
+        if s.run_id != id || s.draining || (action == RESTART && s.blocked) {
+            return Err(Error::Unverified);
+        }
+        if action == RESTART {
+            port = s.listener.port();
+        }
+        control::request(&id, true).await?;
+    }
+    if matches!(action, START | RESTART) {
+        if !control::runs()?.is_empty() {
+            return Err(Error::Busy);
+        }
+        live::run_with_consent(port, false, |preview| {
+            if !confirm(&format!("{preview}\n\nStart this relay?")) {
+                return false;
+            }
+            if !matches!(control::runs(),Ok(ids) if ids.is_empty()) {
+                dialog(
+                    "Run list changed or unavailable. Start cancelled. Refresh status.",
+                    MB_ICONERROR,
+                );
+                return false;
+            }
+            true
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+fn describe(view: &Snapshot) -> (&'static str, u32, String) {
+    match view {
+        Err(e) => (
+            "Unknown",
+            0xda4545,
+            format!(
+                "Cannot verify a unique operator ({e:?}). Check modelrelay status with the same executable. Simulations and multiple runs cannot be controlled."
+            ),
+        ),
+        Ok(None) => (
+            "Stopped",
+            0x8893a0,
+            "No relay detected. External backend and current residency unknown.".into(),
+        ),
+        Ok(Some(s)) => {
+            let (name, color) = if s.draining {
+                ("Draining", 0xffab30)
+            } else if s.blocked {
+                ("Blocked", 0xda4545)
+            } else if s.active > 0 || s.queued > 0 {
+                ("Busy", 0x398aff)
+            } else {
+                ("Running", 0x21c687)
+            };
+            (
+                name,
+                color,
+                format!(
+                    "Run {}\nListener http://{}\nExternal backend http://{}\nLast verified profile {} (current residency unknown)\nActive {} • queued {} • blocked {} • draining {}",
+                    s.run_id,
+                    s.listener,
+                    s.backend,
+                    s.last_verified_profile.as_deref().unwrap_or("none"),
+                    s.active,
+                    s.queued,
+                    s.blocked,
+                    s.draining
+                ),
+            )
+        }
+    }
+}
+
+// A white M on a state-colored tile. The shell copies the icon synchronously.
+fn notify(hwnd: HWND, op: u32, label: &str, color: u32) -> bool {
+    let mut pixels = [color | 0xff000000; 256];
+    for y in 4..12 {
+        for x in 3..13 {
+            if !(5..11).contains(&x)
+                || (y as i32 - 4 - (x as i32 - 4).min(11 - x as i32)).abs() <= 1
+            {
+                pixels[y * 16 + x] = 0xffffffff;
+            }
+        }
+    }
+    unsafe {
+        let icon = CreateIcon(
+            null_mut(),
+            16,
+            16,
+            1,
+            32,
+            [0u8; 32].as_ptr(),
+            pixels.as_ptr().cast(),
+        );
+        if icon.is_null() {
+            return false;
+        }
+        let mut data = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
+            uCallbackMessage: ICON,
+            hIcon: icon,
+            ..Default::default()
+        };
+        for (slot, c) in data
+            .szTip
+            .iter_mut()
+            .take(127)
+            .zip(format!("ModelRelay — {label}").encode_utf16())
+        {
+            *slot = c
+        }
+        let mut ok = Shell_NotifyIconW(op, &data) != 0;
+        if ok && op == NIM_ADD {
+            data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+            ok = Shell_NotifyIconW(NIM_SETVERSION, &data) != 0;
+            if !ok {
+                Shell_NotifyIconW(NIM_DELETE, &data);
+            }
+        }
+        DestroyIcon(icon);
+        ok
+    }
+}
+
+struct Tray {
+    port: u16,
+    view: Snapshot,
+    details_window: Option<thread::JoinHandle<()>>,
+    job: Option<thread::JoinHandle<Snapshot>>,
+    action: u32,
+    next: Instant,
+    installed: bool,
+}
+impl Tray {
+    fn summary(&self) -> (&'static str, u32, String) {
+        if self.job.is_some() && self.action != REFRESH
+            || matches!(self.view, Err(Error::Cancelled))
+        {
+            return (
+                match self.action {
+                    START => "Start pending",
+                    STOP => "Stop pending",
+                    RESTART => "Restart pending",
+                    _ => "Checking",
+                },
+                0x9274ef,
+                "Operation in progress. Waiting for verified status.".into(),
+            );
+        }
+        describe(&self.view)
+    }
+    fn paint(&mut self, h: HWND) {
+        let (label, color, _) = self.summary();
+        let tip = match &self.view {
+            Ok(Some(s)) if self.job.is_none() || self.action == REFRESH => format!(
+                "{label} · {} active · {} queued · {}",
+                s.active, s.queued, s.listener
+            ),
+            _ => label.to_owned(),
+        };
+        self.installed = (self.installed && notify(h, NIM_MODIFY, &tip, color))
+            || notify(h, NIM_ADD, &tip, color);
+    }
+    fn begin(&mut self, h: HWND, action: u32) {
+        if self.job.is_some() {
+            return;
+        }
+        let id = self
+            .view
+            .as_ref()
+            .ok()
+            .and_then(|v| v.as_ref())
+            .map(|s| s.run_id.clone());
+        let port = self.port;
+        self.action = action;
+        self.job = Some(thread::spawn(move || {
+            let rt = crate::runtime()?;
+            if let Err(e) = rt.block_on(change(action, id, port))
+                && e != Error::Cancelled
+            {
+                dialog(
+                    &format!(
+                        "Operation failed ({e:?}). Check modelrelay status and modelrelay doctor --port {port}. Preserve run history and verify backend state before retrying."
+                    ),
+                    MB_ICONERROR,
+                );
+            }
+            rt.block_on(inspect())
+        }));
+        self.paint(h)
+    }
+    fn tick(&mut self, h: HWND) {
+        if self.job.as_ref().is_some_and(|j| j.is_finished()) {
+            self.view = self
+                .job
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or(Err(Error::Launch));
+            self.next = Instant::now() + Duration::from_secs(2);
+            self.paint(h);
+        } else if self.job.is_none() && Instant::now() >= self.next {
+            self.begin(h, REFRESH)
+        } else if !self.installed {
+            self.paint(h)
+        }
+    }
+    fn menu(&mut self, h: HWND, point: usize) -> bool {
+        let (label, _, details) = self.summary();
+        let idle = self.job.is_none();
+        let can_stop = matches!(&self.view,Ok(Some(s)) if !s.draining);
+        let can_restart = matches!(&self.view,Ok(Some(s)) if !s.blocked);
+        // Only the synchronous return value selects a command. No WM_COMMAND handler.
+        let selected = unsafe {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return true;
+            }
+            if let Ok(Some(s)) = &self.view
+                && (idle || self.action == REFRESH)
+            {
+                let profile = s.last_verified_profile.as_deref().unwrap_or("none");
+                for line in [
+                    format!(
+                        "{}   ·   {} active   ·   {} queued",
+                        s.listener, s.active, s.queued
+                    ),
+                    format!("Last verified: {}", profile.replace('&', "&&")),
+                ] {
+                    AppendMenuW(menu, MF_GRAYED, 0, wide(&line).as_ptr());
+                }
+            }
+            for (id, text, enabled) in [
+                (
+                    DETAILS,
+                    format!("&Details — {label}"),
+                    self.details_window.as_ref().is_none_or(|j| j.is_finished()),
+                ),
+                (REFRESH, "&Refresh".into(), idle),
+                (
+                    START,
+                    "&Start…".into(),
+                    idle && matches!(self.view, Ok(None)),
+                ),
+                (STOP, "S&top…".into(), idle && can_stop),
+                (RESTART, "R&estart…".into(), idle && can_stop && can_restart),
+                (
+                    QUIT,
+                    "&Quit tray (leave relay running)".into(),
+                    idle || self.action == REFRESH,
+                ),
+            ] {
+                if matches!(id, START | QUIT) {
+                    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                }
+                AppendMenuW(
+                    menu,
+                    if enabled { MF_STRING } else { MF_GRAYED },
+                    id as usize,
+                    wide(&text).as_ptr(),
+                );
+            }
+            let mut p = POINT {
+                x: point as i16 as i32,
+                y: (point >> 16) as i16 as i32,
+            };
+            if p.x == -1 && p.y == -1 {
+                GetCursorPos(&mut p);
+            }
+            SetForegroundWindow(h);
+            let choice = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                p.x,
+                p.y,
+                0,
+                h,
+                null(),
+            );
+            DestroyMenu(menu);
+            PostMessageW(h, WM_NULL, 0, 0);
+            choice as u32
+        };
+        match selected {
+            DETAILS => {
+                self.details_window = Some(thread::spawn(move || {
+                    dialog(
+                        &format!("Status snapshot — {label}\n{details}"),
+                        MB_ICONINFORMATION,
+                    );
+                }));
+            }
+            REFRESH | START | STOP | RESTART => self.begin(h, selected),
+            QUIT => return false,
+            _ => {}
+        }
+        true
+    }
+}
+
+static TASKBAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if msg == TASKBAR.load(std::sync::atomic::Ordering::Relaxed) {
+            PostMessageW(h, RESTORE, 0, 0);
+            return 0;
+        }
+        if msg == ICON {
+            if matches!(l as u16 as u32, NIN_SELECT | NIN_KEYSELECT | WM_CONTEXTMENU) {
+                PostMessageW(h, WM_APP + 3, w, 0);
+            }
+            return 0;
+        }
+        if msg == WM_CLOSE {
+            PostMessageW(h, WM_APP + 4, 0, 0);
+            return 0;
+        }
+        DefWindowProcW(h, msg, w, l)
+    }
+}
+
+pub fn host(port: u16) -> Result<()> {
+    // All window handles and shell operations stay on this thread.
+    unsafe {
+        let mutex = CreateMutexW(null(), 0, wide("Local\\ModelRelay.Tray").as_ptr());
+        if mutex.is_null() {
+            return Err(Error::Launch);
+        }
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        let _mutex = OwnedHandle::from_raw_handle(mutex);
+        if exists {
+            return Err(Error::Duplicate);
+        }
+        let taskbar = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+        if taskbar == 0 {
+            return Err(Error::Launch);
+        }
+        TASKBAR.store(taskbar, std::sync::atomic::Ordering::Relaxed);
+        let class = wide(CLASS);
+        let wc = WNDCLASSW {
+            hInstance: GetModuleHandleW(null()),
+            lpfnWndProc: Some(procedure),
+            lpszClassName: class.as_ptr(),
+            ..Default::default()
+        };
+        if RegisterClassW(&wc) == 0 {
+            return Err(Error::Launch);
+        }
+        let h = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            wc.hInstance,
+            null(),
+        );
+        if h.is_null() || SetTimer(h, 1, 150, None) == 0 {
+            return Err(Error::Launch);
+        }
+        let mut tray = Tray {
+            port,
+            view: Err(Error::Cancelled),
+            details_window: None,
+            job: None,
+            action: REFRESH,
+            next: Instant::now(),
+            installed: false,
+        };
+        tray.begin(h, REFRESH);
+        if !tray.installed || SetWindowTextW(h, wide(TITLE).as_ptr()) == 0 {
+            return Err(Error::Launch);
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            match msg.message {
+                WM_TIMER => tray.tick(h),
+                RESTORE => {
+                    tray.paint(h);
+                }
+                m if m == WM_APP + 3 => {
+                    if !tray.menu(h, msg.wParam) {
+                        break;
+                    }
+                }
+                m if m == WM_APP + 4 && (tray.job.is_none() || tray.action == REFRESH) => break,
+                _ => {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+        notify(h, NIM_DELETE, "", 0);
+        DestroyWindow(h);
+        Ok(())
+    }
+}

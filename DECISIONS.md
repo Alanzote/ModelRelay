@@ -133,3 +133,9 @@ Declare image input only for routes bound to a reviewed multimodal model. Keep t
 The v2.1 pilot supplied one identifier where the contract expected two identical values. Use batch/task/attempt once as the native client request ID and receipt reference. Each child checks the full installed SHA-256 against the assigned digest before work. Its eight-character prefix is for reporting only. Reconcile initial evidence on native wake. A successful terminal report cannot repair a missing receipt.
 
 The Architect owns baseline and independent acceptance. After skill verification the Coordinator uses the frozen plan and native records only. Developers inspect assigned conflicts and diffs and run their own checks. Escalate drift. No new runtime enforcement or project journal. Compare completed batches separately by delivered version.
+
+## Windows tray uses the existing operator
+
+Use Win32 through the cached windows-sys binding. A hidden window receives shell callbacks and timers. A worker performs discovery, confirmation and operator changes while the UI pumps messages. A native prototype delivered five timer ticks in 157 ms during a 300 ms worker delay. No GUI framework is required for this menu.
+
+The console-free launcher delegates to its adjacent CLI so the authenticated control path and executable identity stay the same. A session mutex prevents duplicate icons. Recheck the run ID after consent, keep restart on its verified port and require fresh start consent. Closing the monitor leaves the operator and external service independent. Managed backend ownership is a separate gate.

@@ -1,5 +1,7 @@
 # ModelRelay
 
+**Windows tray companion** ? Double-click `modelrelay-tray.exe` beside the matching CLI or run `modelrelay tray`. Click the M icon to inspect, start, stop or restart the operator. Opening the tray leaves the relay state unchanged. [Controls and setup](docs/operator-cli.md#windows-tray)
+
 ModelRelay is a Windows companion for running local coding agents. The goal is to open T3 Code, select Architect or Developer and start working. ModelRelay will attach to an existing backend or start an authorized one, load the requested hardware profile on demand and keep concurrent requests in order. OpenCode and T3 Code retain control of conversations, tools and delegation.
 
 **Development status** — The Windows CLI supports [plugin discovery](docs/m2-contract.md) and [loopback simulation](docs/m3-simulation.md). The regular LM Studio plugin is [read-only](docs/m3-native-inspection.md). A [separate supervised command](docs/m3-supervised-qualification.md) passed [live request-driven routing](docs/m3-live-routing.md) on LM Studio 0.4.31+1. Unattended switching and installation remain open. See [current evidence and blockers](STATUS.md).

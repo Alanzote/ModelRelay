@@ -1,8 +1,12 @@
 # Desktop companion, service ownership and installation
 
-## User experience
+## Portable Windows companion
 
-ModelRelay is the entry point: open from Start menu/tray, automatically start configured backend if authorized, start proxy, verify platform integrations. No terminal windows. Tray menu: current readiness, backend/service ownership, resident model/profile and context, active/queued requests, start/stop/restart managed backend, profiles, plugins, settings, diagnostics/logs, start with Windows, exit. Compact settings tabs Overview, Backends, Profiles, Agentic Platforms, Skill Platforms, Plugins, Settings. Display real measurements only; VRAM/RAM optional later, never use historical estimates as live readings. Native tray via tray-icon/muda with Windows event loop; investigate egui/winit integration or eframe before committing. No web frontend needed. Keep UI responsive; background Tokio operations, typed status/events, disable unsafe controls while draining, errors actionable. Tray and CLI use same running supervisor, not duplicate instances. Distinguish backend unavailable, starting, ready, busy, draining, blocked, failed, external; integration configured vs verified vs pending.
+The [tray controls](operator-cli.md#windows-tray) use the existing operator and external backend. The native shell icon, menu and confirmation dialogs require an interactive Windows session. The application does not register a startup task or install a service. The remaining desktop and installer sections describe planned capabilities.
+
+## Planned user experience
+
+ModelRelay is the entry point: open from Start menu/tray, automatically start configured backend if authorized, start proxy, verify platform integrations. No terminal windows. Tray menu: current readiness, backend/service ownership, resident model/profile and context, active/queued requests, start/stop/restart managed backend, profiles, plugins, settings, diagnostics/logs, start with Windows, exit. Compact settings tabs Overview, Backends, Profiles, Agentic Platforms, Skill Platforms, Plugins, Settings. Display real measurements only; VRAM/RAM optional later, never use historical estimates as live readings. Keep the native Win32 tray. Evaluate settings-window dependencies separately. No web frontend needed. Keep UI responsive; background Tokio operations, typed status/events, disable unsafe controls while draining, errors actionable. Tray and CLI use same running supervisor, not duplicate instances. Distinguish backend unavailable, starting, ready, busy, draining, blocked, failed, external; integration configured vs verified vs pending.
 
 ## Backend lifecycle (LM Studio plugin owns specifics)
 

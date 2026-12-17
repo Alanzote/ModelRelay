@@ -1,8 +1,10 @@
 # ModelRelay status
 
-Reviewed 2026-12-16 after the [manual T3 trial](docs/project-skills.md#trial-result). The [background operator](docs/operator-cli.md#background-operator-acceptance) runs independently until stopped. The regular inspection plugin remains read-only and legacy qualification retains its limits.
+Reviewed 2026-12-17 after the Windows tray test. The [background operator](docs/operator-cli.md#background-operator-acceptance) runs independently until stopped. The regular inspection plugin remains read-only and legacy qualification retains its limits.
 
 ## Current goal
+
+**Portable tray staged, deployment pending.** The [native companion](docs/operator-cli.md#windows-tray) passed 25 isolated CLI tests and one interactive desktop scenario using a disposable operator and mock backend. The test exercised both entry points, duplicate launch, cancellation, same-port restart, monitor-only exit, reattachment and a responsive stop during a held stream. The stream finished before the single owned unload. Menu acceptance caught a text encoding regression, corrected before the passing rerun. Release builds and GUI subsystem checks passed. Live tray operation, actual Explorer restart and managed backend startup remain untested.
 
 **Skills v2.2 deployed.** The [live comparison and baseline](docs/project-skills.md#live-v22-pilot) verified upgrade, same-session OpenCode reload, complete skill delivery, vision, 37 coding assertions and two profile switches. Coordinator shell calls after verification fell from three to zero. The Coordinator still narrated its receipt and repeated both Developer receipts. Strict reporting remains open. The real v2.1 project baseline was a research assignment with no Coordinator, so a matched project comparison is pending.
 
@@ -54,7 +56,8 @@ The [roadmap](docs/roadmap.md) defines acceptance. Update this table when new ev
 | P04 | PASS for live queued cancellation and active blocking. No proof of native completion. |
 | P05, P06 | Isolated fault tests passed, including [process interruption](docs/m3-process-recovery.md) and session loss. No live restart. Live metrics reconciled with both histories. |
 | P07 | Temporary 128 verified on both routes, reasoning counts observed and saved 8192 restored. [Prediction audit](docs/m3-live-routing.md#prediction-audit) records configuration and unknown effects. |
-| D01, D02, D03 | NOT RUN. [Service ownership, tray and startup](docs/desktop-installation.md) remain design work. |
+| D02 | Partial. [Portable tray](docs/desktop-installation.md) passed Windows desktop acceptance with a mock backend. Live acceptance pending. |
+| D01, D03 | NOT RUN. Managed service ownership and login startup remain design work. |
 | I01, I02, I03 | Partial. [Project skills](tests/skills_cli.py) passed install, simulated upgrade, rollback, removal and drift checks. General setup, service ownership and provider integration remain open. |
 | I04 | Both routes served live T3 OpenCode reads through the Rust proxy. Catalog and configured limits were checked separately in [standalone OpenCode](docs/m4-opencode.md). |
 | I05 | [Standalone skill delivery](docs/m4-role-delivery.md) passed. Nested role delivery failed despite matching receipts. T3 child skill discovery remains open. |

@@ -240,3 +240,15 @@ Run `python -B tests/opencode_roles.py RoleDelivery.test_image_attachment_and_na
 Run `tools/test-offline.ps1` to rebuild the relay and synthetic peers and exercise the [request boundary](docs/request-size.md). The simulation sends fixed-length and chunked requests across the old and new limits, tests concurrent slow uploads, checks aggregate rejection counters and verifies recovery without backend work on rejected inputs.
 
 With the pinned Windows OpenCode client already installed, run `python -B tests/opencode_roles.py -v` separately. It uses a private standalone home and synthetic backend. One session crosses 1 MiB, receives a synthetic high usage count and resumes after native compaction with a fixture summary. Escaped synthetic input tests the client-visible 413 diagnostic when no valid summary is available. No live backend is needed. Actual summary quality, T3 display and live agent behavior require separate trials.
+
+## Windows tray acceptance
+
+In an interactive Windows session with no other ModelRelay tray, obtain approval for visible menu and dialog tests. From the repository root run
+
+```powershell
+cargo build --locked --offline --manifest-path fixtures/mock-backend/Cargo.toml --target-dir local/mock-build
+cargo build --locked --offline --manifest-path plugins/lmstudio-backend/Cargo.toml --target-dir local/lmstudio-plugin --example native-live
+python -B tests/isolated_controls.py --tray
+```
+
+Omit `--tray` for just the two CLI suites. The harness builds a temporary source copy with a unique control pipe prefix, keeping authentication checks intact. It uses a disposable operator, loopback peer and temporary presets. The interactive test drives native menus and dialogs by window handle, checks duplicate launch, simulated taskbar recreation, confirmation defaults, cancellation, same-port restart, launcher reattachment, tray-only exit and drain during a held stream. Do not interact with the test windows. This does not restart Explorer or validate a live model.

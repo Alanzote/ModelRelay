@@ -1,0 +1,47 @@
+"""Run Windows operator tests without enumerating production control pipes."""
+import argparse
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tray", action="store_true",
+                        help="Also show native tray menus on the interactive test desktop")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(dir="local") as temp:
+        root = Path(temp).resolve()
+        for name in ("Cargo.toml", "Cargo.lock", "plugins/lmstudio-backend/live.json",
+                     "local/lmstudio-plugin/debug/examples/native-live.exe",
+                     "local/mock-build/debug/mock-backend.exe",
+                     "fixtures/mock-backend/plugin.json", "fixtures/mock-backend/relay.example.json"):
+            dest = root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(name, dest)
+        for folder in ("src", "spikes/lmstudio-readonly/tests/fixtures"):
+            shutil.copytree(folder, root / folder)
+        # Keep path, account and generation checks intact. A separate namespace
+        # also covers CLI subprocesses launched from the private console tests.
+        control = root / "src/control.rs"
+        source = control.read_bytes()
+        prefix = b"ModelRelay-v1-"
+        if source.count(prefix) != 1:
+            raise RuntimeError("Cannot isolate control discovery")
+        isolated = b"ModelRelay-test-" + uuid.uuid4().hex.encode() + b"-"
+        control.write_bytes(source.replace(prefix, isolated))
+        subprocess.run(["cargo", "build", "--locked", "--offline", "--target-dir", "target"],
+                       check=True, cwd=root, timeout=240)
+        suites = ["operator_cli.py", "live_cli.py"]
+        if args.tray:
+            suites.append("tray_windows.py")
+        for suite in suites:
+            subprocess.run([sys.executable, "-B", Path(__file__).resolve().with_name(suite)],
+                           cwd=root, check=True, timeout=200)
+
+
+if __name__ == "__main__":
+    main()
