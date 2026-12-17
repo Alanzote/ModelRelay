@@ -2,9 +2,9 @@
 
 ## On-demand desktop startup
 
-Choose **Start** in the tray or run `modelrelay start`. With a desktop pin, the confirmation names the application and its SHA-256. ModelRelay attaches to an existing verified listener or launches the desktop once and waits up to 20 seconds for its configured IPv4 loopback server. Enable the local server in LM Studio if it does not resume on launch. An ambiguous running app or unexpected listener blocks startup. Check the desktop and run `modelrelay doctor` before retrying. Opening the tray, cancelling, and running doctor do not start the application.
+Choose **Start** in the tray or run `modelrelay start`. Start runs immediately without reading stdin. Use `modelrelay doctor` before starting to review the application, hashes, routes and shutdown policy offline. ModelRelay attaches to an existing verified listener or launches the desktop once and waits up to 20 seconds for its configured IPv4 loopback server. Enable the local server in LM Studio if it does not resume on launch. An ambiguous running app or unexpected listener blocks startup. Check the desktop and run `modelrelay doctor` before retrying. Opening the tray and running doctor do not start the application.
 
-The optional `desktop` object in `live/pins.json` contains `image`, an absolute local Windows executable path, and `sha256`, its lowercase digest. Keep the existing relay and manifest pins. A desktop update needs a reviewed new digest. For background startup with the reviewed Windows LM Studio package, add `"launch_args": ["--run-as-service"]` inside `desktop`. The confirmation lists the launch flags. Omitting the field preserves ordinary desktop startup. There is no Windows service registration or login task.
+The optional `desktop` object in `live/pins.json` contains `image`, an absolute local Windows executable path, and `sha256`, its lowercase digest. Keep the existing relay and manifest pins. A desktop update needs a reviewed new digest. For background startup with the reviewed Windows LM Studio package, add `"launch_args": ["--run-as-service"]` inside `desktop`. Doctor lists the launch flags. Omitting the field preserves ordinary desktop startup. There is no Windows service registration or login task.
 
 The installed LM Studio CLI uses this flag to start its desktop runtime in the background. ModelRelay starts the pinned executable directly so it retains the process handle for shutdown. LM Studio background processes and a notification icon can still appear. The service preset also handles an existing runtime with the listener turned off. It verifies the runtime identity before asking the pinned CLI to start the loopback server. A listener already running before Start stays open after Stop. A failed launch does not retry with a visible GUI. An already open session is left as it is.
 
@@ -29,8 +29,8 @@ The operator checks the original process and listener, client connections, two e
 Use a configured portable package with matching `modelrelay.exe` and `modelrelay-tray.exe` in the same directory. Double-click the launcher or run `.\modelrelay.exe tray`. Look for **M** in the notification area, including hidden icons. Only one tray runs per Windows session. Opening it starts monitoring without loading a model.
 
 - **Details** shows a snapshot from the verified operator, including its run ID, listener, backend, counts and last verified profile. Current residency is unknown. Status refreshes about every two seconds. **Refresh** requests an earlier check.
-- **Start** previews the same pinned configuration and risks as the CLI. Confirm only with exclusive use of an idle, empty backend. The default port is 1236. Use `modelrelay tray --port 0` for a Windows-assigned port on a new start.
-- **Stop** drains the selected run and checks ownership and idle state before unloading. An attached backend stays open. **Restart** stops first, then asks separately to start on the same port. Cancelling that second step leaves the relay stopped.
+- **Start** begins immediately. Reserve exclusive use of an idle, empty backend first. The default port is 1236. Use `modelrelay tray --port 0` for a Windows-assigned port on a new start.
+- **Stop** drains the selected run and checks ownership and idle state before unloading. An attached backend stays open. **Restart** stops first and starts on the same port only after shutdown succeeds. An error or warning interrupts the restart. Routine actions show progress through the icon. Choose Details for a snapshot.
 - **Quit tray** removes the icon and leaves the operator running. Reopen the tray or use `modelrelay status` and `modelrelay stop` from the same package.
 
 If status is unknown, run `modelrelay status` from the original executable. Multiple runs, simulations and unverifiable operators disable tray control. Resolve ambiguity before retrying. Use `modelrelay doctor` with the relay stopped to check the package and port.
@@ -47,7 +47,7 @@ Run `modelrelay.exe` without arguments for the command list. Use `-h` for a summ
 .\modelrelay.exe help stop
 ```
 
-Clap checks the command and options before execution. A usage error returns exit code 2. A suggested correction never runs automatically. Plain `start` previews the background relay. Supplying a directory to `start` selects foreground simulation.
+Clap checks the command and options before execution. A usage error returns exit code 2. A suggested correction never runs automatically. Plain `start` launches the background relay. Supplying a directory to `start` selects foreground simulation.
 
 ## Use a prepared package with T3 Code
 
@@ -58,7 +58,7 @@ cd <repo-root>\local\operator
 .\modelrelay.exe start
 ```
 
-For packages without a desktop pin, start the LM Studio server on loopback port 1234 first. Confirm it is empty, any previous requests have finished and other clients will stay idle. Port 1236 must be free. Review the routes, plugin and risks, then type `START`. Wait for `operator http://127.0.0.1:1236` and the run ID. The command returns to PowerShell. Closing the terminal leaves the relay running.
+For packages without a desktop pin, start the LM Studio server on loopback port 1234 first. Confirm it is empty, any previous requests have finished and other clients will stay idle. Port 1236 must be free. Run `modelrelay start` when ready. Wait for `operator http://127.0.0.1:1236` and the run ID. The command returns to PowerShell. Closing the terminal leaves the relay running.
 
 Open an existing project in T3 Code and select OpenCode. Choose **ModelRelay Developer** (`modelrelay/developer`) or **ModelRelay Architect** (`modelrelay/architect`). Start a new conversation or reselect the model if a saved conversation refers to a retired route. If the old names remain visible, let any active turns finish and reopen T3 Code to refresh the provider. A project override may take precedence over the global configuration. The [provider fragment](../integrations/opencode/provider-fragment.json) keeps numeric limits separate from display names.
 

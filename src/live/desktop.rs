@@ -1,5 +1,5 @@
 use super::*;
-use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt, ptr::null};
+use std::{fs::OpenOptions, io::Read, os::windows::fs::OpenOptionsExt, ptr::null};
 use windows_sys::Win32::{
     Foundation::{ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE, WAIT_TIMEOUT},
     NetworkManagement::IpHelper::{

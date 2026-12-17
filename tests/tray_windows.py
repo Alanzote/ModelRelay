@@ -118,6 +118,7 @@ class Tray(unittest.TestCase):
         # mnemonics only to the private window and verify enabled items first.
         for _ in range(12):
             self.assertEqual(pid(self.h), self.owner)
+            self.assertFalse(find("#32770", self.owner), "unexpected routine dialog")
             self.assertTrue(post(self.h, 0x8001, 180 | (180 << 16), (1 << 16) | 0x401))
             popup = wait(lambda: find("#32768", self.owner), 2)
             items = labels(query(popup, 0x1e1))
@@ -158,7 +159,7 @@ class Tray(unittest.TestCase):
             self.assertIn(phrase, body)
         if button in (6, 7):
             self.assertEqual(query(dialog, 0x400) & 0xffff, 7)  # DM_GETDEFID
-        query(self.h, 0)  # The tray still pumps messages during consent.
+        query(self.h, 0)  # The tray still pumps messages while Details is open.
         self.assertTrue(post(target(), 0xf5, 0, 0))  # BM_CLICK
         wait(lambda: not exists(dialog))
 
@@ -172,29 +173,21 @@ class Tray(unittest.TestCase):
             self.cli = cli
             self.h = None
             self.owner = None
-            start = ["idle", "exclusive", "sha-256", "fast", "deep", "unload"]
             try:
                 self.open_tray()
                 invoke(cli, "tray", "--port", "0")
                 self.assertEqual(pid(find(CLASS)), self.owner)
                 post(self.h, register("TaskbarCreated"), 0, 0)
                 post(self.h, 0x111, 3, 0)  # Untrusted WM_COMMAND must not start.
-                self.click("start", "stopped")
-                self.answer(7, start)
                 self.click("refresh", "stopped")
                 self.assertEqual(peer.sessions, 0)
                 self.click("start", "stopped")
-                self.answer(6, start)
                 self.click("details", "running")
                 row = self.status()
                 self.answer(1, [row["run_id"], row["listener"], row["backend"], "external"])
                 self.assertEqual(peer.calls.count("loadModel"), 0)
-                self.click("stop", "running")
-                self.answer(7, [row["run_id"], "drain"])
                 self.assertEqual(self.status()["run_id"], row["run_id"])
                 self.click("restart", "running")
-                self.answer(6, [row["run_id"], "drain"])
-                self.answer(6, start)
                 self.click("quit", "running")
                 wait(lambda: not exists(self.h))
                 second = self.status()
@@ -206,7 +199,6 @@ class Tray(unittest.TestCase):
                 with client.send("fast", stream=True).getresponse() as response:
                     prefix = response.read(17)
                     self.click("stop", "busy")
-                    self.answer(6, [second["run_id"], "drain"])
                     # Drain closes HTTP admission immediately. The authenticated
                     # control pipe continues serving the held stream's status.
                     wait(lambda: self.status()["draining"], 2)

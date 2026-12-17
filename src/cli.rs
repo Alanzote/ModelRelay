@@ -37,7 +37,7 @@ fn parse_port(value: &str) -> Result<u16, &'static str> {
 pub enum Command {
     /// Open the Windows notification icon without starting a relay
     #[command(
-        after_help = "Click the M icon to inspect or control the relay. Start and Stop require confirmation. Restart reuses the current port. Quit tray leaves the relay running."
+        after_help = "Click the M icon to inspect or control the relay. Start, Stop and Restart act immediately. Start requires an idle, empty backend and exclusive use throughout the run. Stop drains requests and may unload the owned model. Restart reuses the current port. Quit tray leaves the relay running."
     )]
     Tray {
         /// Listener port for future starts (0 chooses an available port)
@@ -58,7 +58,7 @@ Review the preview and type APPLY to confirm. Keep this installation for rollbac
         #[command(subcommand)]
         action: crate::skills::Action,
     },
-    /// Verify the adjacent live preset, history and loopback bind offline
+    /// Review the startup plan and verify preset, history and loopback bind offline
     #[command(after_help = "Example: modelrelay doctor --port 1236")]
     Doctor {
         /// Use 0 for an ephemeral port
@@ -70,7 +70,8 @@ Review the preview and type APPLY to confirm. Keep this installation for rollbac
   modelrelay start
   modelrelay start .\simulation --port 8080
 
-Without DIRECTORY, type START only with exclusive access to an idle, empty backend.
+Without DIRECTORY, start runs immediately. Review the startup plan offline with modelrelay doctor.
+Start with an idle, empty backend and maintain exclusive access for the entire run.
 If configured, Start may launch the reviewed desktop on demand and stop the owned desktop or listener on Stop or Restart after configured idle checks. Service mode leaves the runtime open. Optional desktop.launch_args flags may start it in the background without a window. Attached desktops receive no flags and stay open.
 The relay may load and unload models. Once ready it runs in the background.
 Use modelrelay status and modelrelay stop --run ID. Ctrl+C stops foreground simulation.")]

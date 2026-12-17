@@ -77,7 +77,7 @@ async fn inspect() -> Snapshot {
         _ => Err(Error::Busy),
     }
 }
-fn dialog(text: &str, flags: u32) -> bool {
+fn dialog(text: &str, flags: u32) {
     // Worker-owned modal dialogs keep the notification window pumping.
     unsafe {
         MessageBoxW(
@@ -85,25 +85,20 @@ fn dialog(text: &str, flags: u32) -> bool {
             wide(text).as_ptr(),
             wide(TITLE).as_ptr(),
             flags | MB_SETFOREGROUND,
-        ) == IDYES
+        );
     }
 }
-fn confirm(text: &str) -> bool {
-    dialog(text, MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING)
+fn require_empty_runs() -> Result<()> {
+    if control::runs()?.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Busy)
+    }
 }
+
 async fn change(action: u32, id: Option<String>, mut port: u16) -> Result<()> {
     if matches!(action, STOP | RESTART) {
         let id = id.ok_or(Error::Unverified)?;
-        if !confirm(&format!(
-            "Stop run {id}? This drains requests and may unload its verified owned model. Attached desktops stay open. An owned desktop or listener may stop after idle checks. Service mode leaves the runtime open.{}",
-            if action == RESTART {
-                " A separate start confirmation follows successful shutdown."
-            } else {
-                ""
-            }
-        )) {
-            return Ok(());
-        }
         let s = inspect().await?.ok_or(Error::Unverified)?;
         if s.run_id != id || s.draining || (action == RESTART && s.blocked) {
             return Err(Error::Unverified);
@@ -114,23 +109,8 @@ async fn change(action: u32, id: Option<String>, mut port: u16) -> Result<()> {
         control::request(&id, true).await?;
     }
     if matches!(action, START | RESTART) {
-        if !control::runs()?.is_empty() {
-            return Err(Error::Busy);
-        }
-        live::run_with_consent(port, false, |preview| {
-            if !confirm(&format!("{preview}\n\nStart this relay?")) {
-                return false;
-            }
-            if !matches!(control::runs(),Ok(ids) if ids.is_empty()) {
-                dialog(
-                    "Run list changed or unavailable. Start cancelled. Refresh status.",
-                    MB_ICONERROR,
-                );
-                return false;
-            }
-            true
-        })
-        .await?;
+        require_empty_runs()?;
+        live::run_guarded(port, false, require_empty_runs).await?;
     }
     Ok(())
 }
@@ -362,11 +342,11 @@ impl Tray {
                 (REFRESH, "&Refresh".into(), idle),
                 (
                     START,
-                    "&Start…".into(),
+                    "&Start".into(),
                     idle && matches!(self.view, Ok(None)),
                 ),
-                (STOP, "S&top…".into(), idle && can_stop),
-                (RESTART, "R&estart…".into(), idle && can_stop && can_restart),
+                (STOP, "S&top".into(), idle && can_stop),
+                (RESTART, "R&estart".into(), idle && can_stop && can_restart),
                 (
                     QUIT,
                     "&Quit tray (leave relay running)".into(),

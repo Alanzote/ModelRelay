@@ -159,3 +159,7 @@ Use the installed CLI's desktop service flag as a reviewed package option. Launc
 ## Server-only lifecycle for the Windows preset
 
 The service-mode trial showed no main window for the previous close mechanism. Stopping the HTTP listener leaves the runtime alive. The operator approved a single controller stop under exclusive use with fresh ownership, connection and inventory checks. This supersedes the earlier restriction on the global CLI stop only for a verified run-owned listener with explicit stop arguments. The CLI cannot close the race after the final check. Never stop a listener present before Start or send WM_CLOSE in service mode. Preserve the attached desktop and background runtime.
+
+## Direct operator actions
+
+Choosing Start, Stop or Restart in the tray authorizes that operation. CLI start proceeds without reading stdin. The offline doctor command displays the plan and risks. Keep the same verification gates, including a fresh check of the selected run before stop and of the tray run list before launch. Restart requires successful shutdown. Preserve error and warning dialogs, explicit Details, skill installation consent and qualification restrictions. Opening or quitting the tray does not change relay state.

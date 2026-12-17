@@ -48,7 +48,7 @@ def started(cli):
     with subprocess.Popen([cli, "start", "--port", "0"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
         try:
-            out, err = proc.communicate("START\n", timeout=20)
+            out, err = proc.communicate(timeout=20)
         except subprocess.TimeoutExpired:
             proc.kill()
             raise
@@ -87,41 +87,36 @@ class Direct(unittest.TestCase):
 
     def test_internal_verb_does_not_authorize_execution(self):
         with package() as (peer, cli, live):
-            invoke(cli, "__operator", "0-0000000000000000", answer="START\n")
+            invoke(cli, "__operator", "0-0000000000000000")
             self.assertEqual(peer.sessions, 0)
             self.assertFalse((live.parent / "runs").exists())
 
-    def test_no_connections_queued_before_consent(self):
+    def test_start_does_not_wait_for_input(self):
         with package() as (peer, cli, _), subprocess.Popen(
                 [cli, "start", "--port", "0"], stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
             try:
-                with concurrent.futures.ThreadPoolExecutor(1) as reader:
-                    try:
-                        line = reader.submit(proc.stderr.readline).result(timeout=5)
-                    except concurrent.futures.TimeoutError:
-                        proc.kill()
-                        raise
-                port = int(line.split("127.0.0.1:")[1].split()[0])
-                with socket.socket() as client:
-                    client.settimeout(.5)
-                    self.assertNotEqual(client.connect_ex(("127.0.0.1", port)), 0)
-                _, message = proc.communicate("\n", timeout=5)
-                self.assertIn("Cancelled", message)
-                self.assertNotIn("blocked", message)
-                self.assertEqual(peer.sessions, 0)
+                # Keep the write end open with no input until the launcher exits.
+                self.assertEqual(proc.wait(timeout=15), 0)
+                row = json.loads(invoke(cli, "status", "--json", success=True))
+                try:
+                    out, err = proc.communicate(timeout=3)
+                    self.assertIn(row["run_id"], out + err)
+                    self.assertNotIn("type start", (out + err).lower())
+                    self.assertNotIn("sha-256", (out + err).lower())
+                    self.assertIsNone(peer.info)
+                finally:
+                    invoke(cli, "stop", "--run", row["run_id"], success=True)
             finally:
                 if proc.poll() is None:
                     proc.kill()
 
-    def test_doctor_and_cancel_are_offline(self):
+    def test_doctor_reviews_plan_offline(self):
         with package() as (peer, cli, live):
             self.assertIn("doctor", invoke(cli, "help", "doctor", success=True))
-            invoke(cli, "doctor", "--port", "0", success=True)
-            for answer in ("", "no\n", "START extra\n"):
-                text = invoke(cli, "start", "--port", "0", answer=answer)
-                for word in ("deep", "fast", "start", "idle", "identifier", "stop"):
-                    self.assertIn(word, text)
+            text = invoke(cli, "doctor", "--port", "0", success=True)
+            for word in ("deep", "fast", "sha-256", "idle", "identifier", "stop"):
+                self.assertIn(word, text)
             self.assertEqual(peer.sessions, 0)
             self.assertFalse(list(live.parent.glob("runs/*")))
             self.assertFalse((live / ".modelrelay").exists())
@@ -134,7 +129,7 @@ class Direct(unittest.TestCase):
                 data = path.read_bytes()
                 path.write_bytes(data + b"x")
                 invoke(cli, "doctor", "--port", "0")
-                invoke(cli, "start", "--port", "0", answer="START\n")
+                invoke(cli, "start", "--port", "0")
                 path.write_bytes(data)
             live.rename(cli.parent / "other")
             self.assertIn("live", invoke(cli, "doctor", "--port", "0"))
@@ -147,7 +142,7 @@ class Direct(unittest.TestCase):
             listener.listen()
             port = str(listener.getsockname()[1])
             for action in ("doctor", "start"):
-                self.assertIn(port, invoke(cli, action, "--port", port, answer="START\n"))
+                self.assertIn(port, invoke(cli, action, "--port", port))
             self.assertEqual(peer.sessions, 0)
 
     def test_foreign_resident_untouched(self):
@@ -155,7 +150,7 @@ class Direct(unittest.TestCase):
             peer.info = dict(type="llm", modelKey="other", identifier="foreign",
                              instanceReference="foreign-ref", deviceIdentifier=None)
             peer.load = profile("architect")["settings"]["load"]
-            text = invoke(cli, "start", "--port", "0", answer="START\n")
+            text = invoke(cli, "start", "--port", "0")
             self.assertIn("empty", text)
             self.assertIn("listLoaded", peer.calls)
             self.assertNotIn("unloadModel", peer.calls)
@@ -169,7 +164,7 @@ class Direct(unittest.TestCase):
                 _winapi.TerminateProcess(handle, 1)
                 self.assertEqual(_winapi.WaitForSingleObject(handle, 5000), 0)
             for action in ("doctor", "start"):
-                report = invoke(cli, action, "--port", "0", answer="START\n")
+                report = invoke(cli, action, "--port", "0")
                 self.assertIn("interrupted", report)
             self.assertEqual(peer.sessions, 1)
 

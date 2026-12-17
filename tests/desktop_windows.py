@@ -49,7 +49,7 @@ class Desktop(unittest.TestCase):
     def test_foreign_listener(self):
         with package() as (peer, cli, live):
             configure(live, self.fixture)
-            invoke(cli, "start", "--port", "0", answer="START\n")
+            invoke(cli, "start", "--port", "0")
             self.assertFalse((self.fixture.parent / "launched").exists())
             self.assertEqual(peer.sessions, 0)
             self.assertFalse(list(cli.parent.glob("runs/*")))
@@ -62,7 +62,7 @@ class Desktop(unittest.TestCase):
             with image.open("ab") as f:
                 f.write(b"changed")
             invoke(cli, "doctor", "--port", "0")
-            invoke(cli, "start", "--port", "0", answer="START\n")
+            invoke(cli, "start", "--port", "0")
             self.assertFalse(list(cli.parent.glob("runs/*")))
             self.assertEqual(peer.sessions, 0)
 
@@ -77,8 +77,7 @@ class Desktop(unittest.TestCase):
             root = cli.parent
             (root / "ports").write_text(addr + " 127.0.0.1:%d" % peer.server_address[1])
             marker = root / "launched"
-            invoke(cli, "doctor", "--port", "0", success=True)
-            text = invoke(cli, "start", "--port", "0")
+            text = invoke(cli, "doctor", "--port", "0", success=True)
             self.assertIn(str(image).lower(), text)
             self.assertIn(hashlib.sha256(image.read_bytes()).hexdigest(), text)
             self.assertFalse(marker.exists())
@@ -212,8 +211,7 @@ class Desktop(unittest.TestCase):
             if mode == "ignore":
                 (root / "ignore").touch()
             if service:
-                invoke(cli, "doctor", "--port", "0", success=True)
-                preview = invoke(cli, "start", "--port", "0")
+                preview = invoke(cli, "doctor", "--port", "0", success=True)
                 self.assertIn("--run-as-service", preview)
                 self.assertFalse((root / "service").exists())
             done = root / "done"

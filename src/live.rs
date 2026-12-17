@@ -8,7 +8,7 @@ mod desktop;
 use serde::Deserialize;
 use std::{
     fs::{self, File},
-    io::{BufRead, Read, Write},
+    io::Write,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     time::Duration,
@@ -309,25 +309,13 @@ fn write_receipt(path: &Path, digest: &str) -> Result<()> {
 }
 
 pub async fn run(port: u16, doctor: bool) -> Result<()> {
-    run_with_consent(port, doctor, |preview| {
-        eprintln!(
-            "{preview}\nType START to accept these risks and begin, or press Enter to cancel."
-        );
-        let mut answer = Vec::new();
-        std::io::stdin()
-            .lock()
-            .take(8)
-            .read_until(b'\n', &mut answer)
-            .is_ok()
-            && matches!(answer.as_slice(), b"START\n" | b"START\r\n")
-    })
-    .await
+    run_guarded(port, doctor, || Ok(())).await
 }
 
-pub async fn run_with_consent(
+pub async fn run_guarded(
     port: u16,
     doctor: bool,
-    consent: impl FnOnce(&str) -> bool,
+    before_launch: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let exe = std::env::current_exe()
         .and_then(fs::canonicalize)
@@ -340,7 +328,7 @@ pub async fn run_with_consent(
         eprintln!("Listener and backend must use different ports. Choose another --port.");
         return Err(Error::Endpoint);
     }
-    // Reserve the address without queuing any traffic while awaiting consent.
+    // Reserve the address without queuing any traffic during preflight.
     let socket = proxy::exclusive_socket(([127, 0, 0, 1], port).into()).inspect_err(|_| {
         eprintln!("Loopback port {port} is occupied or unavailable. Run modelrelay status and check for another proxy.");
     })?;
@@ -360,35 +348,32 @@ pub async fn run_with_consent(
             )
         })?;
     if doctor {
+        let mut preview = format!(
+            "Supervised live listener http://{address} | backend {} at {}\nPlugin {} SHA-256 {}\nRelay SHA-256 {} | manifest SHA-256 {}",
+            backend.id,
+            backend.endpoint,
+            backend.plugin,
+            backend.sha256,
+            pins.relay_sha256,
+            pins.manifest_sha256
+        );
+        if let Some(d) = &pins.desktop {
+            preview.push_str(&format!("\nDesktop {}\nSHA-256 {}\nAttach or launch on demand if absent. {} Enable the loopback listener in the desktop before retrying if unavailable.",d.image.display(),d.sha256,d.policy()));
+        }
+        for route in &preset.host.config.routes {
+            preview.push_str(&format!(
+                "\nRoute {} -> profile {}",
+                route.id, route.profile
+            ));
+        }
+        preview.push_str(
+        "\nRuns in the background until modelrelay stop. No session time or request limit. Requires exclusive use of an idle, empty backend throughout startup and exclusive use for the entire run. Requests may load and unload models. Idle detection is experimental. Identifier-only unload can race with replacement. Stop drains and unloads only a verified owned resident. Failures can leave residents in place.");
         println!(
-            "Live preset and port {address} verified offline. Backend was not contacted.\nNext, ensure the backend is idle and empty, then run modelrelay start."
+            "Live preset and port {address} verified offline. Backend was not contacted.\n{preview}\nNext, ensure the backend is idle and empty, then run modelrelay start --port {port}."
         );
         return Ok(());
     }
-    let mut preview = format!(
-        "Supervised live listener http://{address} | backend {} at {}\nPlugin {} SHA-256 {}\nRelay SHA-256 {} | manifest SHA-256 {}",
-        backend.id,
-        backend.endpoint,
-        backend.plugin,
-        backend.sha256,
-        pins.relay_sha256,
-        pins.manifest_sha256
-    );
-    if let Some(d) = &pins.desktop {
-        preview.push_str(&format!("\nDesktop {}\nSHA-256 {}\nAttach or launch on demand if absent. {} Enable the loopback listener in the desktop before retrying if unavailable.",d.image.display(),d.sha256,d.policy()));
-    }
-    for route in &preset.host.config.routes {
-        preview.push_str(&format!(
-            "\nRoute {} -> profile {}",
-            route.id, route.profile
-        ));
-    }
-    preview.push_str(
-        "\nRuns in the background until modelrelay stop. No session time or request limit. Requires exclusive use of an idle, empty backend throughout startup and exclusive use for the entire run. Requests may load and unload models. Idle detection is experimental. Identifier-only unload can race with replacement. Stop drains and unloads only a verified owned resident. Failures can leave residents in place.");
-    if !consent(&preview) {
-        eprintln!("Cancelled. No backend access.");
-        return Err(Error::Cancelled);
-    }
+    before_launch()?;
     check_runs()?;
     drop(socket);
     launch(address, &digest).await.inspect_err(|_| {

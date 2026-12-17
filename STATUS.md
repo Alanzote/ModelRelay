@@ -4,6 +4,8 @@ Reviewed 2026-12-17 after the Windows tray test. The [background operator](docs/
 
 ## Current goal
 
+**Direct operator actions deployed, 2026-12-17.** CLI Start completed with stdin open and no input. Tray Restart changed the run ID on port 1236, Stop released the owned HTTP listener and Start restored the running relay without a confirmation dialog. The original and both test runs had matching completion receipts. The final run was idle with no resident. These checks exercised lifecycle only, with no inference. All 34 isolated checks passed, including draining a held stream. Use [doctor](docs/operator-cli.md) for the offline startup plan. Skill changes still require APPLY.
+
 **Server-only preset deployed, 2026-12-17.** A cold `lms server start` on the installed desktop package created a background runtime with `--run-as-service`, no visible main window and a loopback listener. CLI Stop released the port and left that runtime open. The [deployed tray](docs/operator-cli.md#background-server-control) then started and stopped its HTTP listener twice on that runtime. A third run attached to an independently started listener and preserved it. No visible LM Studio window was observed during tray operation. Cleanup left both ports free and the runtime and tray open.
 
 All 34 isolated tests passed. Exact cold flag delivery, restored and disabled listeners, changed runtime identity and repeat launch were tested with fixtures. A fully cold launch through the deployed tray was not independently repeated because the CLI-created service survived normal window close. No inference was run in this server-only trial. A direct OpenCode connection initially prevented the old operator from closing the desktop. The connection cleared before the approved manual shutdown.
