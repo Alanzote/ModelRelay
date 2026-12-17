@@ -51,9 +51,20 @@ Use the [role delivery evidence](m4-role-delivery.md) to stage the three version
 
 Have the operator initiate a single Architect task manually in T3. Exercise native asynchronous Coordinator and serial Developer delegation, one bounded edit, independent tests and an Architect decision. Require explicit child receipts, protected-file checks and a terminal result for each attempt. Record interventions and profile transitions. Verify rollback without affecting unrelated skills and verify operator stop. Keep global skill installation and tray work separate.
 
-### M5. Add the Windows companion and reversible setup · D01–D03, I01–I03
+### M5. Add the Windows companion and reversible setup · D01–D04, I01–I03
 
 Share the CLI supervisor with the tray. Test on-demand desktop launch, single-instance behavior, responsiveness, drain and preservation of external services. Windows login startup is deferred. Qualify installation, update, rollback and uninstall against unrelated entries, user edits, partial failures and pending native approvals. Repeat catalog and skill verification through the installed path.
+
+#### Windows application identity
+
+Give the CLI and tray launcher a recognizable ModelRelay icon in File Explorer and accurate Details properties. Use a static version of the M mark for the application files. Preserve the changing colors of the live notification icon so a file never implies a running service.
+
+| Executable | Product name | File description |
+| --- | --- | --- |
+| `modelrelay.exe` | ModelRelay | ModelRelay command-line interface |
+| `modelrelay-tray.exe` | ModelRelay | ModelRelay tray launcher |
+
+Use the original filename for each binary and derive file and product versions from the application release. The separate skills version must not label the executable. Omit unverified publisher claims. Verify the [version information](https://learn.microsoft.com/en-us/windows/win32/menurc/versioninfo-resource) and [icon](https://learn.microsoft.com/en-us/windows/win32/menurc/icon-resource) on both packaged files at small and large Explorer sizes. Record final artifact hashes. File metadata is for user identification. Signature and security review remain separate.
 
 ### M6. Qualify a release · W02
 
@@ -80,6 +91,7 @@ Verify a reproducible clean setup, restart and recovery, supported versions and 
 | D01 | Service ownership | managed startup/stop, external attach/exit preservation, stale identity and unknown busy state safe |
 | D02 | Tray | responsive state/errors, single instance, start/stop/restart/drain, no auto weight loading |
 | D03 | Windows startup (deferred) | manual/companion/always-ready, correct logon registration and uninstall, restart policy verified |
+| D04 | Windows application identity | Both executables display the M icon, accurate filenames, distinct descriptions and application versions. Tray status colors still reflect the live state. |
 | I01 | Install | generated provider and skill registration correct, unrelated data preserved, repeat no-op |
 | I02 | Update | ownership/hashes, drift and stale plan conflicts, safe migration, no mid-batch changes |
 | I03 | Rollback/uninstall | partial recovery, pending native approvals, preserve user modifications and history/models |

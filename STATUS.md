@@ -6,11 +6,11 @@ Reviewed 2026-12-17 after the second v2.4 deployment. The local operator and tra
 
 **[Local v2.4 pilot](docs/project-skills.md#live-v24-pilot)** completed 25 requests without failures. pilot project's installed skills matched v2.4. The existing conversation was left untouched. Confirm actual pending background work is recognized before treating replacement prevention as proven.
 
-The operator authorized a local trial with the unchanged-source rebuild, SHA-256 `7e14a7e7ae80ff5134eed0151b0cb61f85e3d2198f0f0adfeed4f813b8398a84`. Defender completed scans of both rebuild paths and the installed copy. Real-time protection remained on, with no new ModelRelay detections through 18:51 local time. The original files remain quarantined. The original verdict is unresolved and wider release remains on hold.
+**[Defender investigation](docs/v24-defender-investigation.md#basis-for-closure) closed locally as a suspected false positive.** Defender completed scans of the unchanged-source rebuild and installed copy with real-time protection enabled. No further ModelRelay detections appeared through 18:57 local time. The original files remain quarantined. Their digest and a vendor verdict are unavailable. Wider release remains on hold.
 
 **[Independent source review](docs/v24-defender-investigation.md#independent-review-and-advisory-check)** found no suspicious change in the v2.4 source delta. Three RustSec advisory ranges include the existing `serde_json` 1.0.154 pin. Address these separately before release. The review did not establish a cause for the Defender detection.
 
-**[Defender investigation](docs/v24-defender-investigation.md)** confirmed the detection on the release output and staged files without launching them. Defender quarantined all four affected CLI paths and reported the threat inactive. Dependency and Rust toolchain comparisons found no mismatches. The binary classification remains unresolved. Keep the release on hold.
+**[Windows application identity](docs/roadmap.md#windows-application-identity)** is planned. The CLI and launcher still lack embedded application icons and version details. The tray draws its own state-aware M icon.
 
 ## First v2.4 deployment
 

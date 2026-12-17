@@ -1,6 +1,12 @@
 # v2.4 Windows Defender investigation
 
-2026-12-17, local time UTC-03. **Release on hold.** The same detection occurred when scanning release files without launching them. A false positive remains possible. The evidence does not establish either a safe binary or a compromised machine.
+2026-12-17, local time UTC-03. **Local investigation closed as a suspected false positive.** This is the project's assessment. Microsoft has not reclassified the original sample. Its files remain quarantined and the local trial does not clear the release for wider distribution.
+
+## Basis for closure
+
+At 15:47 Cargo recompiled the CLI from unchanged source and locked dependencies using the original release command and toolchain. Defender completed two file scans (records 5929–5932) with the same engine and definition versions as the original detection. Both rebuild paths had SHA-256 `7e14a7e7ae80ff5134eed0151b0cb61f85e3d2198f0f0adfeed4f813b8398a84`. A subsequent scan of the installed copy completed at 18:43 (records 5942–5943). The [local pilot](project-skills.md#live-v24-pilot) completed 25 requests. No further ModelRelay detection appeared through 18:57.
+
+The integrity checks and independent source review below support that assessment. The original executable's digest is unavailable, so identical build inputs cannot establish binary identity. No independent clean-host build or vendor analysis was completed. Reopen the investigation on a new detection, unexpected behavior, conflicting provenance or vendor findings.
 
 ## Observed events
 
@@ -24,11 +30,11 @@ Defender recorded execution and later reported the threat inactive. The four CLI
 - All 48 registry packages matched the public [crates.io index](https://index.crates.io/) by exact version and SHA-256. None of those entries were yanked when checked. All cached archives matched those pins. All 2,785 extracted files matched archive contents, with no unexpected files apart from Cargo's cache markers. This checks integrity against published packages, not their behavior.
 - The local Rust 1.95.0 x86-64 Windows MSVC toolchain matched the [published Rust distribution](https://static.rust-lang.org/dist/channel-rust-1.95.0.toml). The investigation verified the three package archive digests before comparing one Cargo executable, 11 compiler binaries including the driver, and 44 standard-library artifacts. The rustup executable and both command shims matched the [rustup 1.29.0 checksum](https://static.rust-lang.org/rustup/archive/1.29.0/x86_64-pc-windows-msvc/rustup-init.exe.sha256). Four installed x64 MSVC linker candidates had valid Microsoft signatures. These checks do not attest the complete build host or all intermediate objects.
 
-## Before resuming live use
+## Wider release review
 
 Keep quarantine intact. Request a classification review through [Microsoft Security Intelligence](https://www.microsoft.com/en-us/wdsi/filesubmission) with the owner's approval for any external disclosure. Preserve exact build identifiers and any available Defender evidence. A fresh build is a separate artifact. If an independent build is needed, use an isolated trusted system, the reviewed commit, locked dependencies and the same build settings. Record hashes and tool versions before distribution and obtain an independent security review before deployment. Do not use a different binary merely because it receives no alert.
 
-No live pilot resumed. The affected processes' full behavior and the live v2.4 workflow cannot be determined from file integrity checks.
+The affected processes' full behavior cannot be determined from file integrity checks.
 
 ## Independent review and advisory check
 
