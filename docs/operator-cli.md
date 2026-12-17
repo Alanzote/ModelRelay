@@ -159,3 +159,9 @@ On 2026-12-14 the operator authorized one live test on Windows at revision `a1b5
 | External backend | The original LM Studio PID and start time remained unchanged. No unload was recorded. Two read-only observations found the same Developer instance idle with zero queued and all 49 configuration fields matching. The saved settings hash was unchanged. |
 
 This run measured graceful completion of an active stream. It did not establish engine cancellation, atomic exclusion of other clients or the correctness of the streamed text. Ctrl+C and drain timeout were exercised only with isolated fixtures.
+
+## Live tray acceptance
+
+On 2026-12-17 the matching CLI and Windows launcher were deployed after backing up the previous CLI. Both installed hashes matched the release build. LM Studio 0.4.31 was opened separately and checked empty on loopback. Launching the notification icon and confirming Start produced an idle operator on port 1236 with no loaded model.
+
+Two sequential T3 Code requests through OpenCode returned the correct arithmetic results on Developer and Architect. The relay recorded two completions, one startup load, one profile transition and zero same-profile reloads. Tray Details showed Architect. Restart removed the resident before the second confirmation and produced a new run on the same port with no model loaded. Stop closed that idle run. Both completion hashes matched their histories. The same external listener remained on port 1234, two final checks found no residents, and doctor verified port 1236 was free. The tray stayed open. Active stream drain was tested with the mock backend only.
