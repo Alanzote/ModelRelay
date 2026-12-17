@@ -28,4 +28,18 @@ Defender recorded execution and later reported the threat inactive. The four CLI
 
 Keep quarantine intact. Request a classification review through [Microsoft Security Intelligence](https://www.microsoft.com/en-us/wdsi/filesubmission) with the owner's approval for any external disclosure. Preserve exact build identifiers and any available Defender evidence. A fresh build is a separate artifact. If an independent build is needed, use an isolated trusted system, the reviewed commit, locked dependencies and the same build settings. Record hashes and tool versions before distribution and obtain an independent security review before deployment. Do not use a different binary merely because it receives no alert.
 
-No live pilot resumed. No external sample review or independent clean-host build was performed. The original cancellation, the affected processes' full behavior and the live v2.4 workflow cannot be determined from file integrity checks.
+No live pilot resumed. The affected processes' full behavior and the live v2.4 workflow cannot be determined from file integrity checks.
+
+## Independent review and advisory check
+
+A separate read-only reviewer examined the tracked inputs from `9aed578` through `9cf6435`. It found no new execution path, network destination, credential access, persistence or sensitive payload logging in the change. The review covered source only. No sample was manually submitted for an external verdict.
+
+The dependency review compared the 48 registry packages in the main lockfile with [RustSec database revision 79da0be](https://github.com/RustSec/advisory-db/tree/79da0be5562ad9d0ef2455b2ec0144c376375db4). Of 29 nonwithdrawn advisories matching package names, three include the locked version of `serde_json`. The [CLI](../Cargo.toml) and [native plugin](../plugins/lmstudio-backend/Cargo.toml) both pin 1.0.154 with `raw_value` enabled. This version predates the v2.4 change.
+
+| Advisory | Assessment |
+| --- | --- |
+| [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html) | Prioritize this stack exhaustion risk. The proxy parses backend JSON and stream events as `Value`. Treat external inputs as untrusted. |
+| [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) | The main request path parses raw fields directly from bytes. The specific conversion from a previously parsed map was not identified there. |
+| [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659.html) | The problem concerns typed boolean map keys. The request field map uses string keys. |
+
+The mock fixture and both historical spike lockfiles also resolve to 1.0.154. No exploit testing was performed. No evidence connects these advisories to the antivirus verdict. Preserve the original inputs for independent comparison. Separately update both production manifests and lockfiles to a reviewed version at least 1.0.157, review the test workspaces before reuse, then rerun the parser, forwarding and plugin suites before release.
