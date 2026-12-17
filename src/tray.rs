@@ -115,33 +115,33 @@ async fn change(action: u32, id: Option<String>, mut port: u16) -> Result<()> {
     Ok(())
 }
 
-fn describe(view: &Snapshot) -> (&'static str, u32, String) {
+fn describe(view: &Snapshot) -> (&'static str, TrayIcon, String) {
     match view {
         Err(e) => (
             "Unknown",
-            0xda4545,
+            TrayIcon::Error,
             format!(
                 "Cannot verify a unique operator ({e:?}). Check modelrelay status with the same executable. Simulations and multiple runs cannot be controlled."
             ),
         ),
         Ok(None) => (
             "Stopped",
-            0x8893a0,
+            TrayIcon::Stopped,
             "No relay detected. External backend and current residency unknown.".into(),
         ),
         Ok(Some(s)) => {
-            let (name, color) = if s.draining {
-                ("Draining", 0xffab30)
+            let (name, icon) = if s.draining {
+                ("Draining", TrayIcon::Pending)
             } else if s.blocked {
-                ("Blocked", 0xda4545)
+                ("Blocked", TrayIcon::Error)
             } else if s.active > 0 || s.queued > 0 {
-                ("Busy", 0x398aff)
+                ("Busy", TrayIcon::Busy)
             } else {
-                ("Running", 0x21c687)
+                ("Running", TrayIcon::Running)
             };
             (
                 name,
-                color,
+                icon,
                 format!(
                     "Run {}\nListener http://{}\nBackend http://{} | {}\nLast verified profile {} (current residency unknown)\nActive {} • queued {} • blocked {}{} • draining {}",
                     s.run_id,
@@ -166,27 +166,57 @@ fn describe(view: &Snapshot) -> (&'static str, u32, String) {
     }
 }
 
-// A white M on a state-colored tile. The shell copies the icon synchronously.
-fn notify(hwnd: HWND, op: u32, label: &str, color: u32) -> bool {
-    let mut pixels = [color | 0xff000000; 256];
-    for y in 4..12 {
-        for x in 3..13 {
-            if !(5..11).contains(&x)
-                || (y as i32 - 4 - (x as i32 - 4).min(11 - x as i32)).abs() <= 1
-            {
-                pixels[y * 16 + x] = 0xffffffff;
-            }
-        }
-    }
+// Resource IDs in application.rc and tray.rc.
+#[derive(Clone, Copy)]
+#[repr(u16)]
+enum TrayIcon {
+    Running = 1,
+    Busy = 2,
+    Pending = 3,
+    Error = 4,
+    Stopped = 5,
+}
+
+// Non-MSVC builds lack an SDK resource compiler. Scale the renderer's
+// first (16px) DIB using its ICO directory entry.
+#[cfg(not(target_env = "msvc"))]
+fn fallback_icon(state: TrayIcon) -> HICON {
+    let bytes: &[u8] = match state {
+        TrayIcon::Running => include_bytes!("../resources/windows/modelrelay.ico"),
+        TrayIcon::Busy => include_bytes!("../resources/windows/busy.ico"),
+        TrayIcon::Pending => include_bytes!("../resources/windows/pending.ico"),
+        TrayIcon::Error => include_bytes!("../resources/windows/error.ico"),
+        TrayIcon::Stopped => include_bytes!("../resources/windows/stopped.ico"),
+    };
+    let size = u32::from_le_bytes(bytes[14..18].try_into().unwrap());
+    let offset = u32::from_le_bytes(bytes[18..22].try_into().unwrap()) as usize;
+    let dib = &bytes[offset..offset + size as usize];
     unsafe {
-        let icon = CreateIcon(
-            null_mut(),
-            16,
-            16,
+        CreateIconFromResourceEx(
+            dib.as_ptr(),
+            size,
             1,
-            32,
-            [0u8; 32].as_ptr(),
-            pixels.as_ptr().cast(),
+            0x30000,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR,
+        )
+    }
+}
+
+fn notify(hwnd: HWND, op: u32, label: &str, state: TrayIcon) -> bool {
+    unsafe {
+        // No LR_SHARED. The shell copies this handle during add or modify.
+        #[cfg(not(target_env = "msvc"))]
+        let icon = fallback_icon(state);
+        #[cfg(target_env = "msvc")]
+        let icon = LoadImageW(
+            GetModuleHandleW(null()),
+            state as usize as *const u16,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR,
         );
         if icon.is_null() {
             return false;
@@ -231,7 +261,7 @@ struct Tray {
     installed: bool,
 }
 impl Tray {
-    fn summary(&self) -> (&'static str, u32, String) {
+    fn summary(&self) -> (&'static str, TrayIcon, String) {
         if self.job.is_some() && self.action != REFRESH
             || matches!(self.view, Err(Error::Cancelled))
         {
@@ -242,14 +272,14 @@ impl Tray {
                     RESTART => "Restart pending",
                     _ => "Checking",
                 },
-                0x9274ef,
+                TrayIcon::Pending,
                 "Operation in progress. Waiting for verified status.".into(),
             );
         }
         describe(&self.view)
     }
     fn paint(&mut self, h: HWND) {
-        let (label, color, _) = self.summary();
+        let (label, icon, _) = self.summary();
         let tip = match &self.view {
             Ok(Some(s)) if self.job.is_none() || self.action == REFRESH => format!(
                 "{label} · {} active · {} queued · {}",
@@ -257,8 +287,8 @@ impl Tray {
             ),
             _ => label.to_owned(),
         };
-        self.installed = (self.installed && notify(h, NIM_MODIFY, &tip, color))
-            || notify(h, NIM_ADD, &tip, color);
+        self.installed =
+            (self.installed && notify(h, NIM_MODIFY, &tip, icon)) || notify(h, NIM_ADD, &tip, icon);
     }
     fn begin(&mut self, h: HWND, action: u32) {
         if self.job.is_some() {
@@ -501,8 +531,81 @@ pub fn host(port: u16) -> Result<()> {
                 }
             }
         }
-        notify(h, NIM_DELETE, "", 0);
+        let data = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: h,
+            uID: 1,
+            ..Default::default()
+        };
+        Shell_NotifyIconW(NIM_DELETE, &data);
         DestroyWindow(h);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(active: usize, queued: usize, blocked: bool, draining: bool) -> Snapshot {
+        Ok(Some(Status {
+            run_id: "sample".into(),
+            pid: 1,
+            mode: "operator".into(),
+            listener: "127.0.0.1:1236".parse().unwrap(),
+            backend: "127.0.0.1:1234".parse().unwrap(),
+            desktop_close: false,
+            last_verified_profile: None,
+            active,
+            queued,
+            blocked,
+            blocked_reason: None,
+            draining,
+        }))
+    }
+
+    #[test]
+    fn status_and_artwork_stay_in_sync() {
+        for (view, label, group) in [
+            (Ok(None), "Stopped", 5),
+            (Err(Error::Unverified), "Unknown", 4),
+            (state(0, 0, false, false), "Running", 1),
+            (state(1, 0, false, false), "Busy", 2),
+            (state(0, 1, false, false), "Busy", 2),
+            (state(0, 1, true, false), "Blocked", 4),
+            (state(1, 0, false, true), "Draining", 3),
+        ] {
+            let (actual, icon, _) = describe(&view);
+            assert_eq!((actual, icon as u16), (label, group));
+        }
+    }
+
+    #[test]
+    fn checks_and_pending_changes_use_amber_without_claiming_success() {
+        let mut tray = Tray {
+            port: 1236,
+            view: Err(Error::Cancelled),
+            details_window: None,
+            job: None,
+            action: REFRESH,
+            next: Instant::now(),
+            installed: false,
+        };
+        let (label, icon, _) = tray.summary();
+        assert_eq!((label, icon as u16), ("Checking", 3));
+
+        tray.view = state(0, 0, false, false);
+        tray.job = Some(thread::spawn(|| Ok(None)));
+        for (action, expected, group) in [
+            (START, "Start pending", 3),
+            (STOP, "Stop pending", 3),
+            (RESTART, "Restart pending", 3),
+            (REFRESH, "Running", 1),
+        ] {
+            tray.action = action;
+            let (label, icon, _) = tray.summary();
+            assert_eq!((label, icon as u16), (expected, group));
+        }
+        tray.job.take().unwrap().join().unwrap().unwrap();
     }
 }

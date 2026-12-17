@@ -53,6 +53,11 @@ fn main() {
         "Cargo.toml",
         "resources/windows/modelrelay.ico",
         "resources/windows/application.rc",
+        "resources/windows/tray.rc",
+        "resources/windows/busy.ico",
+        "resources/windows/pending.ico",
+        "resources/windows/error.ico",
+        "resources/windows/stopped.ico",
     ] {
         println!("cargo:rerun-if-changed={input}");
     }
@@ -76,11 +81,15 @@ fn main() {
     ] {
         let source = out.join(format!("{stem}.rc"));
         let resource = out.join(format!("{stem}.res"));
-        let script = include_str!("resources/windows/application.rc")
+        let mut script = include_str!("resources/windows/application.rc")
             .replace("@NUMERIC@", &format!("{major},{minor},{patch},0"))
             .replace("@VERSION@", version)
             .replace("@STEM@", stem)
             .replace("@DESCRIPTION@", description);
+        if stem == "modelrelay" {
+            script.push('\n');
+            script.push_str(include_str!("resources/windows/tray.rc"));
+        }
         fs::write(&source, script).unwrap();
         let status = Command::new(&rc)
             .current_dir("resources/windows")

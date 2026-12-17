@@ -57,6 +57,13 @@ Share the CLI supervisor with the tray. Test on-demand desktop launch, single-in
 
 #### Windows application identity
 
+**Notification-area update, 2026-12-17.** Windows loaded and released all five small icons from a data-only mapping of the CLI. The launcher retained its single application icon. Shell extraction verified five distinct backgrounds at seven sizes, and the running artwork matched the unchanged application icon. Visual checks covered all five at 16 and 64 pixels. Both release files completed Defender scans without a new alert. Interactive deployment remains pending.
+
+| Tray update release file | SHA-256 |
+| --- | --- |
+| `modelrelay.exe` | `bbf1187dde67660f08304c5d998ec418a58a64935b79b0869cf463b7cde7b3ce` |
+| `modelrelay-tray.exe` | `efd39d483ac0e84c27a02465592d9948c03e8fff3ae2014a7723a6ae55823ccb` |
+
 **D04 offline acceptance passed 2026-12-17.** The [resource check](../tests/windows_resources.ps1) verified both debug and release builds. Shell images were visually inspected at 16, 32 and 256 pixels. The original installed files served as a negative control. The release test used a target directory containing a space. Defender completed both on-demand scans without a new detection. Interactive Explorer and live deployment were not run.
 
 | Tested release file | SHA-256 |

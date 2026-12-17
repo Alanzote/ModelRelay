@@ -18,10 +18,11 @@ public static class RelayShellIcons {
 '@
 }
 
-function Read-RelayIconDigest([string]$Path, [int]$Size) {
+function Read-RelayIconDigest([string]$Path, [int]$Size, [int]$Group = 0) {
     $handle = [IntPtr]::Zero
-    $result = [RelayShellIcons]::SHDefExtractIconW($Path, 0, 0, [ref]$handle, [IntPtr]::Zero, $Size)
-    if ($result -ne 0 -or $handle -eq [IntPtr]::Zero) { throw "No $Size px icon for $Path" }
+    # Zero selects the default application icon. Negative indexes request a specific resource ID.
+    $result = [RelayShellIcons]::SHDefExtractIconW($Path, -$Group, 0, [ref]$handle, [IntPtr]::Zero, $Size)
+    if ($result -ne 0 -or $handle -eq [IntPtr]::Zero) { throw "No $Size px icon group $Group for $Path" }
     try {
         $icon = [Drawing.Icon]::FromHandle($handle)
         $bitmap = $icon.ToBitmap()
@@ -30,6 +31,15 @@ function Read-RelayIconDigest([string]$Path, [int]$Size) {
             if ($bitmap.Width -ne $Size -or $bitmap.Height -ne $Size) { throw "Incorrect icon size for $Path" }
             if ($bitmap.GetPixel(0, 0).A -ne 0 -or $bitmap.GetPixel($Size/2, $Size/2).A -lt 240) {
                 throw "Unexpected icon transparency at $Size px for $Path"
+            }
+            if ($Group -gt 0) {
+                # Sample the left white stem and the cyan diagonal away from antialiased edges.
+                $stem = $bitmap.GetPixel([int][Math]::Floor($Size * 0.24), $Size/2)
+                $fold = $bitmap.GetPixel([int][Math]::Floor($Size * 0.60), [int][Math]::Floor($Size * 0.47))
+                if ($stem.R -lt 240 -or $stem.G -lt 240 -or $stem.B -lt 240 -or
+                    $fold.R -gt 125 -or $fold.G -lt 200 -or $fold.B -lt 230) {
+                    throw "Missing two-tone M at $Size px in group $Group"
+                }
             }
             $bitmap.Save($stream, [Drawing.Imaging.ImageFormat]::Png)
             $stream.Position = 0
@@ -93,3 +103,12 @@ foreach ($name in $names.Keys) {
     }
     Write-Output "$name $version | $($sizes.Count) shell sizes | SHA-256 $((Get-FileHash -LiteralPath $path).Hash)"
 }
+
+$hostPath = (Resolve-Path -LiteralPath (Join-Path $Directory 'modelrelay.exe')).Path
+foreach ($size in 16, 20, 24, 32, 40, 48, 64) {
+    $states = foreach ($group in 1..5) { Read-RelayIconDigest $hostPath $size $group }
+    if ($states[0] -ne $artwork[$size] -or ($states | Sort-Object -Unique).Count -ne 5) {
+        throw "Expected the application icon and four distinct tray variants at $size px"
+    }
+}
+Write-Output 'Five tray states verified at seven sizes'

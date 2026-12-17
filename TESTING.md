@@ -15,7 +15,7 @@ fetch is permitted. The root workspace uses Windows CNG for SHA-256.
 ./tools/test-offline.ps1
 ```
 
-The [Windows resource check](tests/windows_resources.ps1) reads both binaries without starting them. It checks string and numeric versions, filenames, product and descriptions, nine source frames and matching shell icons at all nine sizes. For an offline release build, run `./tests/windows_resources.ps1 -Directory target/release` and record both SHA-256 values. Review small and large icons on artwork changes. Regenerate the source ICO only when editing the artwork with `python -B tools/render_windows_icon.py`. Regular builds use the checked-in [icon](resources/windows/modelrelay.ico).
+The [Windows resource check](tests/windows_resources.ps1) reads both binaries without starting them. It checks string and numeric versions, filenames, product and descriptions, nine source frames and matching shell icons at all nine sizes. It also extracts five notification icons from the CLI at seven sizes from 16 to 64 pixels. Each set must retain the two-tone M and transparent corners, have five distinct images and match the application artwork when running idle. For an offline release build, run `./tests/windows_resources.ps1 -Directory target/release` and record both SHA-256 values. Review small and large icons on artwork changes. Regenerate the ICO files with `python -B tools/render_windows_icon.py`. Regular builds use the checked-in [artwork](resources/windows).
 
 This checks formatting, all targets, Clippy with warnings denied and tests
 for the host and independent fixture. [Acceptance tests](tests/acceptance.rs)

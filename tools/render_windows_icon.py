@@ -1,4 +1,4 @@
-"""Run python tools/render_windows_icon.py to regenerate the checked-in ICO."""
+"""Run python tools/render_windows_icon.py to regenerate the checked-in ICO files."""
 from math import hypot
 from pathlib import Path
 from struct import pack
@@ -6,7 +6,17 @@ from struct import pack
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
 
-def sample(x, y):
+# Gradient origin and channel deltas on the same tile as the application icon.
+APP = (53, 34, 146, -34, 78, 90)
+STATES = {
+    "busy": (16, 82, 146, 0, 87, 50),
+    "pending": (153, 68, 16, 74, 74, 0),
+    "error": (150, 10, 45, 89, 43, 3),
+    "stopped": (45, 55, 72, 68, 73, 72),
+}
+
+
+def sample(x, y, gradient):
     # Draw on a 16-unit grid. Round the tile with a narrow inset bevel.
     edge = 3.35 - hypot(max(abs(x - 8) - 4, 0), max(abs(y - 8) - 4, 0))
     if edge < 0:
@@ -22,10 +32,11 @@ def sample(x, y):
 
     t = (x + 1.5 * y) / 40
     light = max(0, 1 - edge * 3) * (32 - 3 * y)
-    return (53 - 34 * t + light, 34 + 78 * t + light, 146 + 90 * t + light)
+    r, g, b, dr, dg, db = gradient
+    return (r + dr * t + light, g + dg * t + light, b + db * t + light)
 
 
-def bitmap(size):
+def bitmap(size, gradient):
     # ICO DIBs use bottom-up BGRA with a separate DWORD-aligned AND mask.
     pixels = bytearray()
     stride = ((size + 31) // 32) * 4
@@ -38,7 +49,7 @@ def bitmap(size):
         for col in range(size):
             x = col * n
             colors = [rgb for v in offsets[y:y+n] for u in offsets[x:x+n]
-                      if (rgb := sample(u, v))]
+                      if (rgb := sample(u, v, gradient))]
             if colors:
                 pixels.extend(round(sum(channel) / len(colors))
                               for channel in reversed(list(zip(*colors))))
@@ -50,12 +61,12 @@ def bitmap(size):
     return header + pixels + mask
 
 
-def render():
-    directory = bytearray(pack("<3H", 0, 1, len(SIZES)))
+def render(sizes=SIZES, gradient=APP):
+    directory = bytearray(pack("<3H", 0, 1, len(sizes)))
     data = bytearray()
-    for size in SIZES:
-        frame = bitmap(size)
-        offset = 6 + 16 * len(SIZES) + len(data)
+    for size in sizes:
+        frame = bitmap(size, gradient)
+        offset = 6 + 16 * len(sizes) + len(data)
         directory.extend(pack("<4B2H2I", size % 256, size % 256, 0, 0,
                               1, 32, len(frame), offset))
         data.extend(frame)
@@ -64,4 +75,7 @@ def render():
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
-    (root / "resources/windows/modelrelay.ico").write_bytes(render())
+    output = root / "resources/windows"
+    (output / "modelrelay.ico").write_bytes(render())
+    for state, gradient in STATES.items():
+        (output / f"{state}.ico").write_bytes(render(SIZES[:7], gradient))

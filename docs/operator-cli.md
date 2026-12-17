@@ -26,7 +26,17 @@ The operator checks the original process and listener, client connections, two e
 
 ## Windows tray
 
-Windows builds with application resources show a white and cyan M on a blue tile in File Explorer. Both files use the same artwork. **Properties > Details** distinguishes the ModelRelay command-line interface from the ModelRelay tray launcher. Product and file versions follow the application package. Use `modelrelay skills status PROJECT` to check the separate skills release. The notification-area M changes color with operator state.
+Windows builds with application resources show a white and cyan M on a blue tile in File Explorer. Both files use the same artwork. **Properties > Details** distinguishes the ModelRelay command-line interface from the ModelRelay tray launcher. Product and file versions follow the application package. Use `modelrelay skills status PROJECT` to check the separate skills release.
+
+In the notification area the M stays white and cyan. The tile behind it changes with relay state. Hover over the icon for the exact status, or open **Details**.
+
+| Tile | Relay status |
+| --- | --- |
+| Indigo and blue | Running with no active or queued requests |
+| Cyan and blue | Busy with active or queued requests |
+| Amber | Checking, starting, stopping, restarting or draining |
+| Red | Blocked or unable to verify the operator |
+| Slate gray | Stopped |
 
 Use a configured portable package with matching `modelrelay.exe` and `modelrelay-tray.exe` in the same directory. Double-click the launcher or run `.\modelrelay.exe tray`. Look for **M** in the notification area, including hidden icons. Only one tray runs per Windows session. Opening it starts monitoring without loading a model.
 
