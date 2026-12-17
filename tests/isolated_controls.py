@@ -8,6 +8,18 @@ import tempfile
 import uuid
 
 
+def isolate_control(root):
+    # Keep path, account and generation checks intact. A separate namespace
+    # also covers CLI subprocesses launched from the private console tests.
+    control = root / "src/control.rs"
+    source = control.read_bytes()
+    prefix = b"ModelRelay-v1-"
+    if source.count(prefix) != 1:
+        raise RuntimeError("Cannot isolate control discovery")
+    isolated = b"ModelRelay-test-" + uuid.uuid4().hex.encode() + b"-"
+    control.write_bytes(source.replace(prefix, isolated))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tray", action="store_true",
@@ -24,15 +36,7 @@ def main():
             shutil.copyfile(name, dest)
         for folder in ("src", "spikes/lmstudio-readonly/tests/fixtures"):
             shutil.copytree(folder, root / folder)
-        # Keep path, account and generation checks intact. A separate namespace
-        # also covers CLI subprocesses launched from the private console tests.
-        control = root / "src/control.rs"
-        source = control.read_bytes()
-        prefix = b"ModelRelay-v1-"
-        if source.count(prefix) != 1:
-            raise RuntimeError("Cannot isolate control discovery")
-        isolated = b"ModelRelay-test-" + uuid.uuid4().hex.encode() + b"-"
-        control.write_bytes(source.replace(prefix, isolated))
+        isolate_control(root)
         subprocess.run(["cargo", "build", "--locked", "--offline", "--target-dir", "target"],
                        check=True, cwd=root, timeout=240)
         suites = ["operator_cli.py", "live_cli.py", "desktop_windows.py"]

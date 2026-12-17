@@ -143,7 +143,7 @@ fn describe(view: &Snapshot) -> (&'static str, u32, String) {
                 name,
                 color,
                 format!(
-                    "Run {}\nListener http://{}\nBackend http://{} | {}\nLast verified profile {} (current residency unknown)\nActive {} • queued {} • blocked {} • draining {}",
+                    "Run {}\nListener http://{}\nBackend http://{} | {}\nLast verified profile {} (current residency unknown)\nActive {} • queued {} • blocked {}{} • draining {}",
                     s.run_id,
                     s.listener,
                     s.backend,
@@ -156,6 +156,9 @@ fn describe(view: &Snapshot) -> (&'static str, u32, String) {
                     s.active,
                     s.queued,
                     s.blocked,
+                    s.blocked_reason
+                        .map(|r| format!(" ({r:?})"))
+                        .unwrap_or_default(),
                     s.draining
                 ),
             )

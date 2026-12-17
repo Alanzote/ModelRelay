@@ -45,13 +45,16 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
             for id in &targets {
                 let s = rt.block_on(control::request(id, false))?;
                 let line = format!(
-                    "{} | {} | last profile {} | active {} | queued {} | blocked {} | draining {}",
+                    "{} | {} | last profile {} | active {} | queued {} | blocked {}{} | draining {}",
                     s.run_id,
                     s.listener,
                     s.last_verified_profile.as_deref().unwrap_or("none"),
                     s.active,
                     s.queued,
                     s.blocked,
+                    s.blocked_reason
+                        .map(|r| format!(" ({r:?})"))
+                        .unwrap_or_default(),
                     s.draining
                 );
                 if last.get(id) != Some(&line) {
@@ -97,7 +100,7 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
     } else {
         for s in rows {
             println!(
-                "Run {} (PID {}) | {}\nListener http://{} | backend http://{} | stop owned desktop or listener on Stop: {}\nLast verified profile: {} (current residency unknown)\nActive {} | queued {} | blocked {} | draining {}",
+                "Run {} (PID {}) | {}\nListener http://{} | backend http://{} | stop owned desktop or listener on Stop: {}\nLast verified profile: {} (current residency unknown)\nActive {} | queued {} | blocked {}{} | draining {}",
                 s.run_id,
                 s.pid,
                 s.mode,
@@ -108,6 +111,9 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
                 s.active,
                 s.queued,
                 s.blocked,
+                s.blocked_reason
+                    .map(|r| format!(" ({r:?})"))
+                    .unwrap_or_default(),
                 s.draining
             )
         }

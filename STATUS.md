@@ -1,8 +1,10 @@
 # ModelRelay status
 
-Reviewed 2026-12-17 after the v2.3 research pilot. The [background operator](docs/operator-cli.md#background-operator-acceptance) runs independently until stopped. The regular inspection plugin remains read-only and legacy qualification retains its limits.
+Reviewed 2026-12-17 after offline v2.4 acceptance. The [background operator](docs/operator-cli.md#background-operator-acceptance) runs independently until stopped. The regular inspection plugin remains read-only and legacy qualification retains its limits.
 
 ## Current goal
+
+**v2.4 staged locally, deployment and live testing NOT RUN.** The [operator timeouts](docs/operator-cli.md#operator-timeouts-and-recovery) separate queueing from active work. Six scaled loopback cases passed, including expiry without admission and a queued request receiving its full first-response budget. The [skills](docs/project-skills.md#choose-the-v24-path) require intermediate READY and native background settlement. All 21 skill tests and both isolated OpenCode delivery cases passed. Agent compliance, production timeout sizing and interactive tray details still require live evaluation. The installed v2.3 release and pilot project were left unchanged.
 
 **[Skills v2.3](docs/project-skills.md#live-v23-pilot) deployed to pilot project.** One research question goes to a read-only Architect. Multiple assignments use a Coordinator on the Architect route and serial Architect researchers. Implementation routing is unchanged. The isolated OpenCode research sequence delivered all four requested skill bodies with one startup load, seven reuses and zero transitions over eight mock requests. This measured explicit routing and delivery. The live T3 pilot verified delivery and serial research routing over 21 requests with zero transitions. Strict coordinated reporting failed.
 

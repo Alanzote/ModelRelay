@@ -8,7 +8,7 @@ ModelRelay is a Windows companion for running local coding agents. The goal is t
 
 ## Start here
 
-For [v2.3 research and implementation routing](docs/project-skills.md#choose-the-v23-path) and project-local Architect, Coordinator and Developer skills, see [Install skills and run the T3 trial](docs/project-skills.md). Use `modelrelay skills plan PROJECT` for a read-only preview.
+For [v2.4 research and implementation routing](docs/project-skills.md#choose-the-v24-path) and project-local Architect, Coordinator and Developer skills, see [Install skills and run the T3 trial](docs/project-skills.md). Use `modelrelay skills plan PROJECT` for a read-only preview.
 
 With a [prepared operator package](docs/operator-cli.md), run `modelrelay doctor` for offline checks, then `modelrelay start` to launch the background relay. Use `modelrelay status` for a snapshot or `modelrelay watch` to follow changes. Ctrl+C exits the monitor. Run `modelrelay stop` to drain and unload the verified owned model. Supplying a directory to `start` selects simulation.
 

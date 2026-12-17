@@ -147,6 +147,22 @@ Replace `RUN_ID` with the exact identifier. A process ID or port can be reused. 
 
 The server closes admission, rejects queued work and gives the active response up to ten seconds to finish. A timed-out drain returns an error. The stop command checks that the targeted process exited successfully. A successful stop does not certify external backend idleness. A stale ID, another Windows user or another executable path cannot select the original process.
 
+## Operator timeouts and recovery
+
+The v2.4 operator starts a fresh preparation window at admission. A long queue wait leaves the full inference window available.
+
+| Phase | Limit | Expiry |
+| --- | --- | --- |
+| FIFO wait | 30 minutes | HTTP 504 with `queue_timeout`. No model work starts for this request. Other clients continue. |
+| Profile preparation | 5 minutes | `preparation_timeout` |
+| Connect through first meaningful body data | 10 minutes | `first_body_timeout` |
+| Gap after progress | 2 minutes | `inactivity_timeout` |
+| Total inference from the end of preparation | 60 minutes | `absolute_inference_timeout` |
+
+A nonblank JSON chunk or an SSE event carrying output, reasoning, tool calls or a terminal result counts as progress. Headers, comments and empty deltas do not refresh the timer. The timer also covers a stalled downstream connection. These ceilings do not extend shorter plugin, client, upload, shutdown or qualification limits.
+
+Use `modelrelay status`, tray Details or the `blocked_reason` field in status JSON and metrics. A timeout after admission can interrupt the response. Subsequent requests receive HTTP 503. An interrupted preparation or inference may still be running in the backend. Keep the journal intact, reconcile outstanding work and verify quiescence independently before recovery. Never replay an ambiguous operation. Earlier versions cannot retroactively identify the cause of a block.
+
 ## Troubleshooting
 
 | Symptom | What to check |

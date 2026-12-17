@@ -1,4 +1,5 @@
 //! Simulation and operator qualification share FIFO, never mutation methods.
+use crate::control::BlockReason;
 use crate::recovery::{Journal, Stage};
 use crate::{Applied, Error, Result, Supervisor, ipc::Session};
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,7 @@ pub(crate) struct Metrics {
     pub active: usize,
     pub queued: usize,
     pub blocked: bool,
+    pub blocked_reason: Option<BlockReason>,
     pub draining: bool,
     #[serde(skip)]
     pub drain_failed: bool,
@@ -314,6 +316,8 @@ impl Scheduler {
         let stats = Metrics {
             startup_stage: Some(journal.stage()),
             startup_resident: !first.resident.is_null(),
+            blocked_reason: (journal.stage() != Stage::Empty || !first.resident.is_null())
+                .then_some(BlockReason::StartupResidencyOrJournal),
             blocked: journal.stage() != Stage::Empty || !first.resident.is_null(),
             ..Metrics::default()
         };
@@ -377,7 +381,7 @@ impl Scheduler {
         self.stats.lock().unwrap().draining = true;
         self.gate.close();
     }
-    pub async fn acquire(self: &Arc<Self>) -> Result<Lease> {
+    pub async fn acquire(self: &Arc<Self>, until: Option<tokio::time::Instant>) -> Result<Lease> {
         let start = Instant::now();
         {
             let mut m = self.stats.lock().unwrap();
@@ -391,7 +395,18 @@ impl Scheduler {
             m.queued += 1;
         }
         let mut waiter = Waiting(Some(self));
-        let permit = self.gate.clone().acquire_owned().await;
+        let acquire = self.gate.clone().acquire_owned();
+        let permit = if let Some(end) = until {
+            let permit = tokio::time::timeout_at(end, acquire)
+                .await
+                .map_err(|_| Error::Timeout)?;
+            if tokio::time::Instant::now() >= end {
+                return Err(Error::Timeout);
+            }
+            permit
+        } else {
+            acquire.await
+        };
         let mut m = self.stats.lock().unwrap();
         m.queued -= 1;
         waiter.0 = None;
@@ -399,6 +414,7 @@ impl Scheduler {
             .limits()
             .is_some_and(|a| Instant::now() >= a.expires || m.admitted >= a.max_requests)
         {
+            m.blocked_reason = Some(BlockReason::QualificationLimit);
             m.blocked = true;
             self.gate.close();
         }
@@ -414,6 +430,7 @@ impl Scheduler {
             _permit: permit.map_err(|_| Error::Blocked)?,
             finished: false,
             started: None,
+            reason: BlockReason::PreparationFailedOrCancelled,
         })
     }
 }
@@ -435,6 +452,7 @@ pub(crate) struct Lease {
     _permit: OwnedSemaphorePermit,
     finished: bool,
     started: Option<Instant>,
+    pub reason: BlockReason,
 }
 impl Lease {
     pub async fn prepare(&mut self, target: &Target) -> Result<String> {
@@ -454,6 +472,7 @@ impl Lease {
         self.scheduler.stats.lock().unwrap().attempts += 1;
     }
     pub async fn finish(mut self) -> Result<()> {
+        self.reason = BlockReason::QuiescenceUnverified;
         let backend = self.scheduler.backend.clone();
         tokio::task::spawn_blocking(move || {
             let mut backend = backend.lock().unwrap();
@@ -480,12 +499,14 @@ impl Drop for Lease {
                 .limits()
                 .is_some_and(|a| m.completed >= a.max_requests)
             {
+                m.blocked_reason = Some(BlockReason::QualificationLimit);
                 m.blocked = true;
                 self.scheduler.gate.close();
             }
         } else {
             m.failed += 1;
             m.drain_failed = m.draining || crate::control::interrupted();
+            m.blocked_reason.get_or_insert(self.reason);
             m.blocked = true;
             self.scheduler.gate.close();
         }

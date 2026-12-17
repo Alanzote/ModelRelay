@@ -3,6 +3,7 @@ import json
 import socket
 import socketserver
 import threading
+import time
 from contextlib import contextmanager
 
 from native_inspection import handshake, read_frame, send_frame, profile, PREDICTION
@@ -37,6 +38,8 @@ class Peer(socketserver.ThreadingTCPServer):
         self.disconnect = threading.Event()
         self.stream_body = EVENTS
         self.chat_reply = None
+        self.response_chunks = None
+        self.load_delay = 0
 
     def handle_error(self, request, client_address):
         import sys
@@ -83,6 +86,8 @@ class Handler(socketserver.StreamRequestHandler):
                                           for k in ("architect", "developer")]
                 s.info = dict(type="llm", modelKey=p["modelKey"], identifier=p["identifier"],
                               instanceReference=f"resident-{idx}", deviceIdentifier=None)
+                if s.load_delay:
+                    time.sleep(s.load_delay)
                 if s.fault == "lost-load":
                     return
                 for message in [dict(type="resolved", info={"modelKey": p["modelKey"]}),
@@ -146,6 +151,13 @@ class Handler(socketserver.StreamRequestHandler):
             status, body = "429 Too Many Requests", b'{"error":"busy"}'
         self.wfile.write((f"HTTP/1.1 {status}\r\nContent-Type: {mime}\r\n"
                           f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode())
+        if s.response_chunks is not None:
+            chunks = s.response_chunks
+            assert b"".join(data for _, data in chunks) == body
+            for delay, data in chunks:
+                time.sleep(delay)
+                self.wfile.write(data)
+            return
         self.wfile.write(body[:17])
         if s.fault == "hold":
             assert s.release.wait(10)

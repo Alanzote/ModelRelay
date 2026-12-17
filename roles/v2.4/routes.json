@@ -1,0 +1,9 @@
+{
+  "architect": "modelrelay/architect",
+  "coordinator": "modelrelay/developer",
+  "developer": "modelrelay/developer",
+  "research": {
+    "coordinator": "modelrelay/architect",
+    "architect": "modelrelay/architect"
+  }
+}

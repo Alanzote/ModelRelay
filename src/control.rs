@@ -133,6 +133,20 @@ pub(crate) fn verified_process(pid: u32, image: &std::path::Path) -> Result<(Own
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockReason {
+    StartupResidencyOrJournal,
+    QualificationLimit,
+    PreparationFailedOrCancelled,
+    InferenceFailedOrCancelled,
+    QuiescenceUnverified,
+    PreparationTimeout,
+    FirstBodyTimeout,
+    InactivityTimeout,
+    AbsoluteInferenceTimeout,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Status {
     pub run_id: String,
@@ -145,6 +159,7 @@ pub struct Status {
     pub active: usize,
     pub queued: usize,
     pub blocked: bool,
+    pub blocked_reason: Option<BlockReason>,
     pub draining: bool,
 }
 fn pipe_name(id: &str) -> String {
@@ -246,6 +261,7 @@ async fn exchange(
             active: m.active,
             queued: m.queued,
             blocked: m.blocked,
+            blocked_reason: m.blocked_reason,
             draining: m.draining,
         }
     };

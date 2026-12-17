@@ -169,3 +169,11 @@ Choosing Start, Stop or Restart in the tray authorizes that operation. CLI start
 Choose dispatch by phase and task count. A single research assignment goes directly to a read-only Architect. A research batch uses a Coordinator on the Architect route and serial Architect researchers, keeping the larger context available throughout. The Coordinator retains its own skill and cannot accept the result. A delegated Architect must receive an explicit research assignment and cannot dispatch children. Implementation keeps the existing Developer mapping. Review research evidence before authorizing writes.
 
 The root passes its verified installed skill digest down through the frozen brief. This avoids a circular reference between the Architect and Coordinator skill hashes. The route table records phase-specific bindings separately from generic role instructions. No scheduler, provider or model settings change.
+
+## v2.4 operator deadlines and research completion
+
+On 2026-12-17 a pilot project research calculation resumed after a replacement had been dispatched. The next request spent about 280 seconds waiting and disconnected after about 80 seconds of backend service. This matches the old 360-second connection limit. There was no per-request timeout tag to prove attribution.
+
+Separate FIFO waiting from preparation and generation in operator mode. Expiry before admission must leave the gate usable. Once admitted, retain the lease through downstream delivery and idle verification. Bound active stalls and total runtime separately. Record only a reason code and keep ambiguous failures blocked. The [operator limits](docs/operator-cli.md#operator-timeouts-and-recovery) are initial choices subject to live evaluation.
+
+Treat READY as intermediate evidence during work. A native turn ending does not prove descendant or background settlement. Reconcile native records before advancing or authorizing a replacement. The skill contract leaves orchestration with the host.

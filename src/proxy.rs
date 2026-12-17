@@ -1,9 +1,12 @@
 //! Loopback-only HTTP/1 routing. Each connection serves exactly one request.
+use crate::control::BlockReason;
 use crate::{
     Error, Result, Supervisor,
     scheduler::{Approval, Lease, Scheduler},
 };
 use bytes::Bytes;
+use tokio::time::Instant;
+
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{
     Request, Response,
@@ -26,6 +29,80 @@ use tokio::{
     sync::Semaphore,
     time::timeout,
 };
+
+const FIFO_WAIT: Duration = Duration::from_secs(30 * 60);
+#[derive(Clone, Copy)]
+struct Deadline {
+    at: Instant,
+    reason: Option<BlockReason>,
+    absolute: Option<Instant>,
+}
+impl Deadline {
+    fn passive(seconds: u64) -> Self {
+        Self {
+            at: Instant::now() + Duration::from_secs(seconds),
+            reason: None,
+            absolute: None,
+        }
+    }
+    fn preparation(now: Instant) -> Self {
+        Self {
+            at: now + Duration::from_secs(300),
+            reason: Some(BlockReason::PreparationTimeout),
+            absolute: None,
+        }
+    }
+    fn inference(now: Instant) -> Self {
+        Self {
+            at: now + Duration::from_secs(600),
+            reason: Some(BlockReason::FirstBodyTimeout),
+            absolute: Some(now + Duration::from_secs(3600)),
+        }
+    }
+    fn progress(&mut self, now: Instant) {
+        if let Some(end) = self.absolute
+            && now < self.at
+        {
+            let idle = now + Duration::from_secs(120);
+            self.at = idle.min(end);
+            self.reason = Some(if idle >= end {
+                BlockReason::AbsoluteInferenceTimeout
+            } else {
+                BlockReason::InactivityTimeout
+            });
+        }
+    }
+}
+type Clock = Arc<Mutex<Deadline>>;
+
+// Poll the timer alongside Hyper even when a stalled downstream stops polling frames.
+async fn serve_operator(socket: TcpStream, scheduler: Arc<Scheduler>) {
+    let clock = Arc::new(Mutex::new(Deadline::passive(360)));
+    let mut connection = std::pin::pin!(serve_one(socket, scheduler.clone(), Some(clock.clone())));
+    let mut timer = std::pin::pin!(tokio::time::sleep(Duration::ZERO));
+    std::future::poll_fn(|cx| {
+        use std::task::Poll;
+        let before = *clock.lock().unwrap();
+        if Instant::now() >= before.at {
+            if let Some(reason) = before.reason {
+                let mut stats = scheduler.stats.lock().unwrap();
+                if stats.active != 0 {
+                    stats.blocked_reason = Some(reason);
+                }
+            }
+            return Poll::Ready(());
+        }
+        if connection.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(());
+        }
+        timer.as_mut().reset(clock.lock().unwrap().at);
+        if timer.as_mut().poll(cx).is_ready() {
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    })
+    .await
+}
 
 type Body = UnsyncBoxBody<Bytes, hyper::Error>;
 // Keep both the upstream driver and the exclusive lease alive until the
@@ -52,12 +129,13 @@ fn terminal_choice(choice: &serde_json::Value) -> bool {
 }
 // Qualification admits the single-choice OpenAI-compatible stream shape.
 // Usage can be attached to the final choice or sent in a separate event.
-fn event(line: &[u8], finished: &mut bool, done: &mut bool) -> bool {
+fn event(line: &[u8], finished: &mut bool, done: &mut bool, progress: &mut bool) -> bool {
     let Some(data) = line.strip_prefix(b"data:") else {
         return false;
     };
     if data.trim_ascii() == b"[DONE]" {
         *done = *finished;
+        *progress |= *done;
         return *done;
     }
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(data) else {
@@ -70,16 +148,27 @@ fn event(line: &[u8], finished: &mut bool, done: &mut bool) -> bool {
         Some([]) => value["usage"].is_object(),
         Some([choice]) if !*finished && choice.is_object() => {
             *finished = terminal_choice(choice);
+            let delta = &choice["delta"];
+            *progress |= *finished
+                || ["content", "reasoning_content", "reasoning", "refusal"]
+                    .iter()
+                    .any(|key| delta[key].as_str().is_some_and(|s| !s.is_empty()))
+                || delta["tool_calls"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty())
+                || delta["function_call"].is_object();
             *finished || (choice["finish_reason"].is_null() && choice["delta"].is_object())
         }
         _ => false,
     }
 }
 impl Completion {
-    fn observe(&mut self, bytes: &[u8]) {
+    fn observe(&mut self, bytes: &[u8]) -> bool {
+        let mut progress = false;
         match self {
             Self::Invalid => (),
             Self::Json(body) if body.len() + bytes.len() <= 8 * 1024 * 1024 => {
+                progress = !bytes.trim_ascii().is_empty();
                 body.extend_from_slice(bytes)
             }
             Self::Json(_) => *self = Self::Invalid,
@@ -94,21 +183,23 @@ impl Completion {
                         let data = line.trim_ascii();
                         if data.is_empty() {
                             *terminated = *done;
-                        } else if !data.starts_with(b":") && (*done || !event(data, finished, done))
+                        } else if !data.starts_with(b":")
+                            && (*done || !event(data, finished, done, &mut progress))
                         {
                             *self = Self::Invalid;
-                            return;
+                            return false;
                         }
                         line.clear();
                     } else if line.len() < 1024 * 1024 {
                         line.push(b)
                     } else {
                         *self = Self::Invalid;
-                        return;
+                        return false;
                     }
                 }
             }
         }
+        progress
     }
     fn complete(&self) -> bool {
         match self {
@@ -391,33 +482,33 @@ impl Simulation {
             let scheduler = self.scheduler.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                let duration = scheduler.limits().map_or(
-                    if scheduler.approval.is_some() {
-                        Duration::from_secs(360)
-                    } else {
-                        Duration::from_secs(60)
-                    },
-                    |a| {
-                        a.expires
-                            .saturating_duration_since(std::time::Instant::now())
-                            .min(Duration::from_secs(360))
-                    },
-                );
-                let _ = timeout(duration, serve_one(socket, scheduler)).await;
+                if scheduler.approval.is_some() && scheduler.limits().is_none() {
+                    return serve_operator(socket, scheduler).await;
+                }
+                let duration = scheduler.limits().map_or(Duration::from_secs(60), |a| {
+                    a.expires
+                        .saturating_duration_since(std::time::Instant::now())
+                        .min(Duration::from_secs(360))
+                });
+                let _ = timeout(duration, serve_one(socket, scheduler, None)).await;
             });
         }
     }
 }
-async fn serve_one(socket: TcpStream, scheduler: Arc<Scheduler>) {
+async fn serve_one(socket: TcpStream, scheduler: Arc<Scheduler>, clock: Option<Clock>) {
     let tracking: Tracking = Arc::default();
     let connection = tracking.clone();
     let service = service_fn(move |request| {
         let scheduler = scheduler.clone();
         let tracking = connection.clone();
+        let clock = clock.clone();
         async move {
-            let response = match handle(request, scheduler, tracking).await {
+            let response = match handle(request, scheduler, tracking, clock.clone()).await {
                 Ok(response) => response,
                 Err(error) => {
+                    if let Some(c) = clock {
+                        *c.lock().unwrap() = Deadline::passive(120);
+                    }
                     let code = match error {
                         Error::Config => 400,
                         Error::Busy => 429,
@@ -513,6 +604,7 @@ async fn handle(
     request: Request<Incoming>,
     s: Arc<Scheduler>,
     tracking: Tracking,
+    clock: Option<Clock>,
 ) -> Result<Response<Body>> {
     let path = request.uri().path();
     if request.method() == "GET" {
@@ -634,8 +726,33 @@ async fn handle(
         return invalid_generation();
     };
     let streaming = streaming.unwrap_or(false);
-    let mut lease = s.acquire().await?;
+    let mut lease = if let Some(c) = &clock {
+        *c.lock().unwrap() = Deadline::passive(FIFO_WAIT.as_secs() + 120);
+        let admission = s.acquire(Some(Instant::now() + FIFO_WAIT)).await;
+        *c.lock().unwrap() = Deadline::passive(120);
+        match admission {
+            Ok(lease) => {
+                *c.lock().unwrap() = Deadline::preparation(Instant::now());
+                lease
+            }
+            Err(Error::Timeout) => {
+                return Ok(reject(
+                    &s,
+                    504,
+                    "queue_timeout",
+                    "FIFO wait expired before admission.",
+                ));
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        s.acquire(None).await?
+    };
     let instance = lease.prepare(target).await?;
+    lease.reason = BlockReason::InferenceFailedOrCancelled;
+    if let Some(c) = &clock {
+        *c.lock().unwrap() = Deadline::inference(Instant::now());
+    }
     fields.insert("model".to_owned(), raw(instance)?);
     let body = serde_json::to_vec(&fields).map_err(|_| Error::Config)?;
     drop(fields);
@@ -697,8 +814,11 @@ async fn handle(
     });
     *tracking.lock().unwrap() = Some((lease, driver, completion.clone()));
     let body = body.map_frame(move |frame| {
-        if let (Some(c), Some(bytes)) = (&completion, frame.data_ref()) {
-            c.lock().unwrap().observe(bytes)
+        if let (Some(c), Some(bytes)) = (&completion, frame.data_ref())
+            && c.lock().unwrap().observe(bytes)
+            && let Some(clock) = &clock
+        {
+            clock.lock().unwrap().progress(Instant::now());
         }
         frame
     });
@@ -772,5 +892,45 @@ impl<'de> Deserialize<'de> for Fields {
             }
         }
         d.deserialize_map(Visitor)
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    #[test]
+    fn bounded_phases_and_no_late_refresh() {
+        let now = Instant::now();
+        assert_eq!(FIFO_WAIT.as_secs(), 1800);
+        assert_eq!(
+            Deadline::preparation(now).at - now,
+            Duration::from_secs(300)
+        );
+        let mut d = Deadline::inference(now);
+        assert_eq!(d.at - now, Duration::from_secs(600));
+        d.progress(d.at);
+        assert_eq!(d.reason, Some(BlockReason::FirstBodyTimeout));
+        for seconds in (500..3600).step_by(100) {
+            d.progress(now + Duration::from_secs(seconds));
+            assert_eq!(d.at - now, Duration::from_secs((seconds + 120).min(3600)));
+        }
+        assert_eq!(d.reason, Some(BlockReason::AbsoluteInferenceTimeout));
+    }
+    #[test]
+    fn fragmented_events_ignore_heartbeats() {
+        let mut c = Completion::Events {
+            line: vec![],
+            finished: false,
+            done: false,
+            terminated: false,
+        };
+        assert!(!c.observe(b": ping\r\n\r\ndata: {\"choices\":[{\"delta\":{}}]}\n\n"));
+        assert!(!c.observe(br#"data: {"choices":[{"delta":{"reasoning_content":"#));
+        assert!(c.observe(b"\"x\"}}]}\n\n"));
+        assert!(!c.observe(b": keepalive\n\n"));
+        assert!(
+            c.observe(b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+        );
+        assert!(c.complete());
     }
 }
