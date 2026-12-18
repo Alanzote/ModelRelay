@@ -59,6 +59,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Direct live CLI acceptance against isolated peer failed' }
     & python -B tests/role_contracts.py
     if ($LASTEXITCODE -ne 0) { throw 'Role release acceptance failed' }
+    Invoke-RelayCargo @('build', '--offline', '--locked', '-p', 'modelrelay-verify')
+    & python -B tests/verifier26.py
+    if ($LASTEXITCODE -ne 0) { throw 'Implementation verifier acceptance failed' }
     & python -B tests/skills_cli.py
     if ($LASTEXITCODE -ne 0) { throw 'Project skill management failed' }
     & python -B tests/receipts.py

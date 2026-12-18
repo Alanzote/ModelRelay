@@ -1,4 +1,5 @@
 [workspace]
+members = ["integrations/verifier"]
 resolver = "3"
 exclude = ["fixtures/mock-backend", "plugins/lmstudio-backend", "spikes/http-transport", "spikes/lmstudio-readonly"]
 
