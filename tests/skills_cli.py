@@ -16,12 +16,13 @@ V2_PIN = "62a3c54a4c392c82f9e9667587e6d6ec3d86aacef6a54e6c16562dc942e7b61b"
 V21_PIN = "39aa80710691904feed7709ccf4a6c31832ed8166cd8825a10e472e31206c3b4"
 V23_PIN = "3a3281fc587c41062bb1b4631b9709eff044b3b1185558a4d0281e3e94f29015"
 V22_PIN = "115ae400aed18d79a7d75d563a2b1f1570d1e6351307d7c2357c6b2d8b77c2df"
-PIN = "62ef46abf332c0466e0bbcdf742cb4481e15ff40e609cf5f71651625370ac952"
+PIN = "adc539a38bd45a2fba3ad68ab8b72c2e24505432aabe0dcbca46eb84310cf3de"
+V24_PIN = "62ef46abf332c0466e0bbcdf742cb4481e15ff40e609cf5f71651625370ac952"
 ROLES = ("architect", "coordinator", "developer")
 FILES = tuple(Path("modelrelay-" + role) / "SKILL.md" for role in ROLES)
 
 
-def package(directory, binary=Path("target/debug/modelrelay.exe"), *, version="v2.4"):
+def package(directory, binary=Path("target/debug/modelrelay.exe"), *, version="v2.5"):
     directory.mkdir()
     cli = directory / "modelrelay.exe"
     shutil.copyfile(binary, cli)
@@ -30,12 +31,12 @@ def package(directory, binary=Path("target/debug/modelrelay.exe"), *, version="v
     subprocess.run([sys.executable, "-B", renderer, bundle],
                    check=True, capture_output=True, timeout=10)
     raw = (bundle / "manifest.json").read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == {"v2.1": V21_PIN, "v2.2": V22_PIN, "v2.3": V23_PIN, "v2.4": PIN}[version]
+    assert hashlib.sha256(raw).hexdigest() == {"v2.1": V21_PIN, "v2.2": V22_PIN, "v2.3": V23_PIN, "v2.4": V24_PIN, "v2.5": PIN}[version]
     manifest = json.loads(raw)
     assert manifest["version"] == version
     routes = dict(architect="modelrelay/architect", developer="modelrelay/developer",
                   coordinator="modelrelay/developer")
-    if version in ("v2.3", "v2.4"):
+    if version in ("v2.3", "v2.4", "v2.5"):
         routes["research"] = dict(architect="modelrelay/architect",
                                   coordinator="modelrelay/architect")
     assert manifest["routes"] == routes
@@ -89,9 +90,29 @@ class Skills(unittest.TestCase):
         self.check_research_roles(old, "v2.3")
 
     def test_v24_standalone_roles(self):
-        self.check_research_roles(self.bundle, "v2.4")
+        _, old = package(self.root / "historical", version="v2.4")
+        self.check_completion_roles(old, "v2.4")
 
+    def test_v25_standalone_roles(self):
+        self.check_completion_roles(self.bundle, "v2.5")
         architect, coord, dev = [(self.bundle / f).read_text(encoding="utf8") for f in FILES]
+        for doc in (architect, coord, dev):
+            for field in ("deadlineUtc", "workMinutes", "investigateMinutes", "checkpointMinutes"):
+                self.assertIn(field, doc)
+            for rule in ("Attempts are separate", "Never reset on retry or resume",
+                         "Before a reread", "without new evidence", "stop immediately",
+                         "preserve partial work", "No checkpoint messages", "no host timer",
+                         "elapsed minutes used/allowed", "working context only", "native approvals"):
+                self.assertIn(rule, doc)
+        for doc in (architect, coord):
+            self.assertIn("remaining allowance in every brief", doc)
+            self.assertIn("reconcile pending work first, even after expiry", doc)
+        self.assertIn("one independently verifiable outcome", architect)
+
+    def check_completion_roles(self, bundle, version):
+        self.check_research_roles(bundle, version)
+
+        architect, coord, dev = [(bundle / f).read_text(encoding="utf8") for f in FILES]
         for doc in (architect, coord, dev):
             self.assertIn("READY is intermediate", doc)
             self.assertIn("same turn", doc)
@@ -277,6 +298,9 @@ class Skills(unittest.TestCase):
     def test_v22_update_and_rollback(self):
         self.previous_release("v2.2", "tools/render_roles_v2_2.py", V22_PIN)
 
+    def test_v24_update_and_rollback(self):
+        self.previous_release("v2.4", "tools/render_roles_v2_4.py", V24_PIN)
+
     def test_v23_update_and_rollback(self):
         self.previous_release("v2.3", "tools/render_roles_v2_3.py", V23_PIN)
 
@@ -304,7 +328,7 @@ class Skills(unittest.TestCase):
         self.assertEqual(snapshot(self.skills), previous)
         self.cmd("update", "APPLY\n")
         self.check_installed()
-        self.assertIn("Installed v2.4  " + PIN, self.cmd("status"))
+        self.assertIn("Installed v2.5  " + PIN, self.cmd("status"))
         # A forged backup with a self-consistent digest must still fail release verification.
         saved = path.read_bytes()
         modified = json.loads(saved)

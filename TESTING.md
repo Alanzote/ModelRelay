@@ -15,6 +15,8 @@ fetch is permitted. The root workspace uses Windows CNG for SHA-256.
 ./tools/test-offline.ps1
 ```
 
+Check for an existing operator from another executable path before running the operator and synthetic live CLI suites. They use untargeted status discovery and can fail closed with Unverified, leaving disposable servers behind. Use an isolated Windows environment for those suites when an installed operator is active. Keep the live operator running. See the [v2.5 validation caveat](STATUS.md#current-goal).
+
 The [Windows resource check](tests/windows_resources.ps1) reads both binaries without starting them. It checks string and numeric versions, filenames, product and descriptions, nine source frames and matching shell icons at all nine sizes. It also extracts five notification icons from the CLI at seven sizes from 16 to 64 pixels. Each set must retain the two-tone M and transparent corners, have five distinct images and match the application artwork when running idle. For an offline release build, run `./tests/windows_resources.ps1 -Directory target/release` and record both SHA-256 values. Review small and large icons on artwork changes. Regenerate the ICO files with `python -B tools/render_windows_icon.py`. Regular builds use the checked-in [artwork](resources/windows).
 
 This checks formatting, all targets, Clippy with warnings denied and tests
@@ -132,7 +134,7 @@ credentials and consent tokens. Keep local journals and review artifacts private
 
 ## Windows operator controls
 
-For an offline v2.4 migration check use `cargo build --locked --offline` and `python -B tests/skills_cli.py`. It renders all six pinned releases and checks the three stable names, downstream hashes, role separation, v1, v2, v2.1, v2.2 and v2.3 upgrades and one-step rollback. The v1 receipt and handoff tools remain historical and cannot establish v2.4 skill delivery. Use the [separate comparison plan](docs/project-skills.md#pending-live-comparison) for the approval-gated live trial.
+For an offline v2.5 migration check use `cargo build --locked --offline` and `python -B tests/skills_cli.py`. It renders all seven pinned releases and checks the three stable names, downstream hashes, role separation, v1, v2, v2.1, v2.2, v2.3 and v2.4 upgrades and one-step rollback. The v1 receipt and handoff tools remain historical and cannot establish v2.5 skill delivery. Use the [separate comparison plan](docs/project-skills.md#pending-live-comparison) for the approval-gated live trial.
 
 Run `python -B tests/skills_cli.py -v` after building the debug CLI. The [installer suite](tests/skills_cli.py) uses isolated copies and synthetic project files. It covers preview, cancellation, scope, duplicate names, drift during consent, hard links, junctions, interrupted state, partial failure, simulated prior release upgrade and rollback. The [OpenCode role test](tests/opencode_roles.py) installs through the CLI, checks exact bytes, exercises both routes and all three role bodies through a private peer, and uninstalls. See the [manual trial](docs/project-skills.md) for the separate T3 workflow.
 
@@ -264,10 +266,14 @@ For background launch, the desktop fixture requires the exact service flag, chec
 The controller fixture separately checks a disabled listener over two cycles, automatic restoration, changed status PID, omitted stop arguments and an external listener. The live server-only trial should distinguish a cold CLI launch from ModelRelay startup on a running runtime. Verify visible windows, listener identity, ownership status and port release separately.
 
 
-For Skills v2.4 run `python -B tests/opencode_roles.py` against the isolated synthetic backend. The research case explicitly requests Architect, Coordinator, Architect and Architect on the Architect route. It checks the exact returned skill bodies, eight requests, one initial load, seven reuses and zero profile transitions. This exercises delivery and routing. A separately approved native T3 pilot must establish whether the model chooses the intended route, avoids recursion, follows receipt order and produces grounded findings without writes.
+For Skills v2.5 run `python -B tests/opencode_roles.py` against the isolated synthetic backend. The research case explicitly requests Architect, Coordinator, Architect and Architect on the Architect route. It checks the exact returned skill bodies, eight requests, one initial load, seven reuses and zero profile transitions. This exercises delivery and routing. A separately approved native T3 pilot must establish whether the model chooses the intended route, avoids recursion, follows receipt order and produces grounded findings without writes.
 
 ## Operator deadline acceptance
 
 Build the private native example as above, then run `python -B tests/operator_deadlines.py -v`. This compiles a disposable copy with a unique control prefix and shortened timers. The test checks source defaults before scaling. It verifies independent FIFO and first-body timing, queue expiry without backend admission, continued use, preparation timeout, first-body and idle heartbeat rejection, and absolute expiry despite progress. It checks blocked reasons through metrics and CLI status, rejects further admission after an active timeout and checks for unexpected unloads. Rust tests check unscaled values and fragmented events.
 
-A live v2.4 comparison requires separate approval and an idle, resolved backend. Verify one research assignment continues past READY, then verify a long calculation with native background completion produces no duplicate attempts. Compare settled attempts, queue duration and blocked reasons. Synthetic delivery alone cannot establish model compliance.
+A live v2.5 comparison requires separate approval and an idle, resolved backend. Verify one research assignment continues past READY, then verify a long calculation with native background completion produces no duplicate attempts. Compare settled attempts, queue duration and blocked reasons. Synthetic delivery alone cannot establish model compliance.
+
+## v2.5 task limits
+
+The installer tests check rendered instructions and release integrity. They cannot enforce task behavior. With separate approval use disposable tasks and the [bounded brief](docs/project-skills.md#bound-each-task). Reject missing or unlimited allowances even with zero retries. Exercise a stalled reread loop, a changed input justifying a targeted reread, expiry after a partial edit and a background completion after expiry. Require preserved edits, no duplicate dispatch, native settlement, explicit skipped checks and terse evidence. Confirm a retry cannot restart the clock. Compare elapsed time to first evidence, longest gap between concrete results, repeated reads and message counts across comparable settled tasks. Track actual inference requests separately only when independently measured.

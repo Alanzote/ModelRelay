@@ -4,6 +4,12 @@ Reviewed 2026-12-18 after the [live tray update](docs/operator-cli.md#live-tray-
 
 ## Current goal
 
+**[v2.5 bounded assignments](docs/project-skills.md#bound-each-task) | offline candidate, 2026-12-18.** Manifest `adc539a38bd45a2fba3ad68ab8b72c2e24505432aabe0dcbca46eb84310cf3de`. Finite task allowances, evidence checkpoints, reread and loop rules are advisory. Live deployment, pilot project edits, T3 compliance, timing improvements and pending-work behavior NOT RUN. Keep current batches on their installed release.
+
+Formatting, Clippy, 135 Rust test executions including spikes, Windows resource checks, 23 installer tests including v2.4 migration and rollback, and six isolated OpenCode delivery tests passed. Simulation, native inspection and routing, supervised peers, role contracts, receipts and M4 window checks passed.
+
+The full offline script stopped at untargeted operator discovery. The running installed operator uses a different executable path. The operator suite failed one check and the separately run synthetic live CLI suite had eleven errors with Unverified status. Targeted stops of the disposable servers reported Blocked after their peers closed. All eleven exited. In an ignored copy changing only the control pipe prefix, all 12 operator and 13 synthetic live CLI checks passed unchanged. This leaves the standard discovery conflict unresolved. No production verification change or installed process shutdown.
+
 **[Local v2.4 pilot](docs/project-skills.md#live-v24-pilot)** completed 25 requests without failures. pilot project's installed skills matched v2.4. The existing conversation was left untouched. Confirm actual pending background work is recognized before treating replacement prevention as proven.
 
 **[Defender investigation](docs/v24-defender-investigation.md#basis-for-closure) closed locally as a suspected false positive.** Defender completed scans of the unchanged-source rebuild and installed copy with real-time protection enabled. No further ModelRelay detections appeared through 18:57 local time. The original files remain quarantined. Their digest and a vendor verdict are unavailable. Wider release remains on hold.
@@ -14,7 +20,7 @@ Reviewed 2026-12-18 after the [live tray update](docs/operator-cli.md#live-tray-
 
 ## First v2.4 deployment
 
-**Windows Defender blocked the original build.** pilot project's three [skills](docs/project-skills.md#choose-the-v24-path) were upgraded and independently verified against manifest `62ef46abf332c0466e0bbcdf742cb4481e15ff40e609cf5f71651625370ac952`. The operator started and the tray window was present. Defender recorded detection `Trojan:Win32/Bearfoos.B!ml` for the deployed `modelrelay.exe` at 15:27:10 local time and successful quarantine at 15:27:38. No exclusion or restore was used.
+**Windows Defender blocked the original build.** pilot project's three [skills](docs/project-skills.md#choose-the-v25-path) were upgraded and independently verified against manifest `62ef46abf332c0466e0bbcdf742cb4481e15ff40e609cf5f71651625370ac952`. The operator started and the tray window was present. Defender recorded detection `Trojan:Win32/Bearfoos.B!ml` for the deployed `modelrelay.exe` at 15:27:10 local time and successful quarantine at 15:27:38. No exclusion or restore was used.
 
 The direct research pilot was cancelled. Coordinated research and live deadline validation were NOT RUN. The relay, plugin and tray exited. Both interrupted run directories were archived intact after separate cancellation, slot release, identity and idle checks, targeted unload and repeated empty inventories. Temporary pilot skills were removed. The pilot project conversation was not reloaded.
 

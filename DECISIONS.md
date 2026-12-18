@@ -183,3 +183,9 @@ On 2026-12-17 a pilot project research calculation resumed after a replacement h
 Separate FIFO waiting from preparation and generation in operator mode. Expiry before admission must leave the gate usable. Once admitted, retain the lease through downstream delivery and idle verification. Bound active stalls and total runtime separately. Record only a reason code and keep ambiguous failures blocked. The [operator limits](docs/operator-cli.md#operator-timeouts-and-recovery) are initial choices subject to live evaluation.
 
 Treat READY as intermediate evidence during work. A native turn ending does not prove descendant or background settlement. Reconcile native records before advancing or authorizing a replacement. The skill contract leaves orchestration with the host.
+
+## v2.5 bounded assignments | 2026-12-18
+
+The reported pilot project T52 attempt lasted 4 h 41 min with unlimited work, 638 reads across 47 targets and 301 assistant messages. A 69-minute interval between edits included 218 reads. These are reported activity counts. They establish neither inference volume nor the cause of the delay.
+
+Separate retry permission from elapsed work. Freeze a UTC deadline and finite first-dispatch budget per assignment. Include waits and retries so a resume cannot renew the budget. Use smaller verifiable outcomes, private evidence checkpoints and early escalation for loops. Trial 10 minutes to investigation evidence, 15 minutes between checkpoints and 30?45 minutes per task. These values are experimental. Preserve native async waits, settlement, partial effects and approvals even beyond expiry. The skills guide behavior. No host watchdog, task scheduler, new logging or change to relay timeouts. Keep the v2.4 bundle immutable for receipt verification and rollback.

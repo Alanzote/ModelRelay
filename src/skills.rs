@@ -13,7 +13,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
-const PIN: &str = "62ef46abf332c0466e0bbcdf742cb4481e15ff40e609cf5f71651625370ac952";
+const PIN: &str = "adc539a38bd45a2fba3ad68ab8b72c2e24505432aabe0dcbca46eb84310cf3de";
+const V2_4_OUTPUTS: [&str; 3] = [
+    "d9f1225f830a6f81f2bc467a980cb11549c511a2bf1901a6384881da7be9ddca",
+    "361561707a98cc1acada6f507d243d4de9cb18d3e42ac8e535cc6f3d4eda502f",
+    "36f674e9b304c52c6044740c7c1f18e43a9db474f8e9f1adbf2b42c940590b29",
+];
+const V2_4_PIN: &str = "62ef46abf332c0466e0bbcdf742cb4481e15ff40e609cf5f71651625370ac952";
 const V2_3_OUTPUTS: [&str; 3] = [
     "222f166021b24a99891dffd2ac97fdf1ab47912ba3344e02f6a6303bd928b06c",
     "4f3b5730de2b59c74737b8901a51009b1446aae8d092be5f44b921e9388cfaef",
@@ -159,6 +165,7 @@ impl Bundle {
             V2_1_PIN => V2_1_OUTPUTS,
             V2_2_PIN => V2_2_OUTPUTS,
             V2_3_PIN => V2_3_OUTPUTS,
+            V2_4_PIN => V2_4_OUTPUTS,
             _ => return Err("receipt conflicts with known releases".into()),
         };
         if self.files.each_ref().map(|doc| doc.sha256.as_str()) != expected {
@@ -175,12 +182,12 @@ impl Bundle {
 
 fn package(root: &Path) -> Result<Bundle> {
     if !directory(root)? {
-        return Err("missing adjacent skills-v2.4 package".into());
+        return Err("missing adjacent skills-v2.5 package".into());
     }
     let path = root.join("manifest.json");
     let manifest = read(&path)?.ok_or("missing manifest")?;
     if manifest.sha256 != PIN || modelrelay::executable_hash(&path).ok().as_deref() != Some(PIN) {
-        return Err("unreviewed skills-v2.4 manifest".into());
+        return Err("unreviewed skills-v2.5 manifest".into());
     }
     let data: serde_json::Value = serde_json::from_str(&manifest.text)?;
     let mut files = Vec::new();
@@ -267,7 +274,7 @@ impl Paths {
         directory(&home)?;
         let home = home.canonicalize()?;
         let state = home.join("skill-state");
-        let package = home.join("skills-v2.4");
+        let package = home.join("skills-v2.5");
         if home.starts_with(&project)
             || project.starts_with(&state)
             || project.starts_with(&package)
@@ -510,7 +517,8 @@ fn installed_version(bundle: &Option<Bundle>) {
         Some(b) if b.manifest == V2_1_PIN => println!("Installed v2.1  {V2_1_PIN}"),
         Some(b) if b.manifest == V2_2_PIN => println!("Installed v2.2  {V2_2_PIN}"),
         Some(b) if b.manifest == V2_3_PIN => println!("Installed v2.3  {V2_3_PIN}"),
-        Some(_) => println!("Installed v2.4  {PIN}"),
+        Some(b) if b.manifest == V2_4_PIN => println!("Installed v2.4  {V2_4_PIN}"),
+        Some(_) => println!("Installed v2.5  {PIN}"),
         None => println!("No managed skills installed."),
     }
 }
@@ -523,7 +531,7 @@ pub fn run(action: Action) -> Result<()> {
     let paths = Paths::new(arg)?;
     println!("Skills directory  {}", paths.skills.display());
     let source = package(&paths.package)?;
-    println!("Available release v2.4  {PIN}");
+    println!("Available release v2.5  {PIN}");
     if directory(&paths.state)? && read(&paths.state.join("pending.json"))?.is_some() {
         return Err(format!(
             "active or interrupted transaction. Preserve {} for recovery",
