@@ -57,7 +57,7 @@ Share the CLI supervisor with the tray. Test on-demand desktop launch, single-in
 
 #### Windows application identity
 
-**Notification-area update, 2026-12-17.** Windows loaded and released all five small icons from a data-only mapping of the CLI. The launcher retained its single application icon. Shell extraction verified five distinct backgrounds at seven sizes, and the running artwork matched the unchanged application icon. Visual checks covered all five at 16 and 64 pixels. Both release files completed Defender scans without a new alert. Interactive deployment remains pending.
+**Notification-area update, 2026-12-17.** Windows loaded and released all five small icons from a data-only mapping of the CLI. The launcher retained its single application icon. Shell extraction verified five distinct backgrounds at seven sizes, and the running artwork matched the unchanged application icon. Visual checks covered all five at 16 and 64 pixels. Both release files completed Defender scans without a new alert. [Live deployment passed on 2026-12-18](operator-cli.md#live-tray-update-2026-12-18).
 
 | Tray update release file | SHA-256 |
 | --- | --- |

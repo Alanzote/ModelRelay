@@ -1,6 +1,6 @@
 # ModelRelay status
 
-Reviewed 2026-12-17 after the second v2.4 deployment. The local operator and tray were running on the rebuilt release, with the operator idle on loopback port 1236. The regular inspection plugin remains read-only and legacy qualification retains its limits.
+Reviewed 2026-12-18 after the [live tray update](docs/operator-cli.md#live-tray-update-2026-12-18). The operator and tray were left running on the new build, idle on loopback port 1236 with no model loaded. The regular inspection plugin remains read-only and legacy qualification retains its limits.
 
 ## Current goal
 
@@ -10,7 +10,7 @@ Reviewed 2026-12-17 after the second v2.4 deployment. The local operator and tra
 
 **[Independent source review](docs/v24-defender-investigation.md#independent-review-and-advisory-check)** found no suspicious change in the v2.4 source delta. Three RustSec advisory ranges include the existing `serde_json` 1.0.154 pin. Address these separately before release. The review did not establish a cause for the Defender detection.
 
-**[Windows application identity](docs/roadmap.md#windows-application-identity)** passed offline packaging checks on 2026-12-17. Both MSVC binaries carry version 0.1.0, distinct descriptions and the M artwork at nine sizes. The CLI now uses the same two-tone M for [five tray states](docs/operator-cli.md#windows-tray). Debug and release shell extraction passed at seven tray sizes. State and pending-action tests passed. The running installation has not been replaced. Live tray interaction and non-MSVC builds were not tested.
+**[Windows application identity](docs/roadmap.md#windows-application-identity)** deployed from `8b754d6`. Both MSVC binaries carry version 0.1.0, distinct descriptions and the M artwork at nine sizes. The CLI uses the same two-tone M for [five tray states](docs/operator-cli.md#windows-tray). Debug and release shell extraction passed at seven tray sizes. Live menu controls and inference passed. Error handling was checked offline only. Non-MSVC builds remain untested.
 
 ## First v2.4 deployment
 

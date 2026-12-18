@@ -212,6 +212,16 @@ On 2026-12-14 the operator authorized one live test on Windows at revision `a1b5
 
 This run measured graceful completion of an active stream. It did not establish engine cancellation, atomic exclusion of other clients or the correctness of the streamed text. Ctrl+C and drain timeout were exercised only with isolated fixtures.
 
+## Live tray update 2026-12-18
+
+The previous run was idle after 187 completed requests and zero failures. Stop verified empty residency. Both prior executables were backed up before installing the [reviewed tray build](roadmap.md#windows-application-identity) at `8b754d6`. Candidate and installed hashes matched. Both sets passed on-demand Defender scans without a new detection. The original v2.4 quarantine remains intact.
+
+The GUI launcher displayed the native tray menu. Refresh, Start and Details showed the expected state and authenticated run. Developer and Architect each completed a live SSE request with the expected answer and terminal evidence. Both showed Busy and returned to Running. Metrics recorded one startup load, one transition, no reloads and zero failures.
+
+Restart displayed Restart pending with Start, Stop and Restart disabled, then returned to the same port with a new run and empty residency. Stop and a fresh Start passed. Quit tray left the operator running. Reopening the launcher showed the same run, and Windows confirmed notification-area registration. The existing LM Studio listener retained its process and pilot project's skills still matched v2.4.
+
+Live verification covered menu labels, controls, shell registration and backend state. Artwork was checked by shell extraction. No live failure was induced to display the red tile.
+
 ## Live tray acceptance
 
 On 2026-12-17 the matching CLI and Windows launcher were deployed after backing up the previous CLI. Both installed hashes matched the release build. LM Studio 0.4.31 was opened separately and checked empty on loopback. Launching the notification icon and confirming Start produced an idle operator on port 1236 with no loaded model.
