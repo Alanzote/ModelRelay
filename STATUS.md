@@ -1,5 +1,9 @@
 # ModelRelay status
 
+## pilot project verifier discovery | 2026-12-18
+
+The portable bundle left the executable outside PATH. Installed the [user command](docs/v26.md#make-the-command-discoverable-on-windows) with a matching SHA-256 receipt. PowerShell and Git Bash resolved it from pilot project. The installed release passed a disposable plan and result check. Seven verifier groups and 15 workspace tests passed. The active research batch, project files and original portable release were untouched. Native agent invocation NOT RUN. The main pilot project checkout contains ignored local data that preflight treats as untracked. Implementation requires a clean isolated baseline.
+
 ## pilot project v2.6 installed | 2026-12-18
 
 Checked 86 native records including subagents. No active or pending work observed. Updated the three managed project skills from v2.5 with the idle operator running. CLI status reported Installed v2.6 and all three independent SHA-256 checks matched the pinned release. Relay idle and unblocked after update. Existing conversations unchanged. Native reload and workload pilot NOT RUN.

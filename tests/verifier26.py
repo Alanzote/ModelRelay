@@ -1,6 +1,7 @@
 """Independent black-box v2.6 fixtures. No live project, provider or agent."""
 import copy
 import hashlib
+import shutil
 import sys
 import json
 import os
@@ -8,6 +9,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import verifier_path
 
 EXE = Path("target/debug/modelrelay-verify" + (".exe" if os.name == "nt" else "")).resolve()
 HASH = "7538ed4cae7f7eb5ec0008b5e63cd1fad638a09340a22f2787022d30bf2756d2"
@@ -70,6 +75,35 @@ class Acceptance(unittest.TestCase):
         self.e["plan"] = self.pin
         (self.repo / "suite.cpp").write_bytes(b"suite\n")
         (self.repo / "CMakeLists.txt").write_bytes(b"registered\n")
+
+    @unittest.skipUnless(os.name == "nt", "Windows PATH deployment")
+    def test_discovery(self):
+        folder = self.repo.parent / "user bin"
+        folder.mkdir()
+        binary = folder / verifier_path.NAME
+        pin = hashlib.sha256(EXE.read_bytes()).hexdigest()
+        with patch.dict(os.environ, PATH=str(folder)):
+            def manage(action, expected=pin):
+                return verifier_path.manage(action, EXE, folder, expected)
+            self.assertIn(pin, manage("plan"))
+            self.assertFalse(binary.exists())
+            self.assertRaises(ValueError, manage, "install", "wrong")
+            binary.write_bytes(b"unowned")
+            self.assertRaises(ValueError, manage, "install")
+            self.assertEqual(binary.read_bytes(), b"unowned")
+            binary.unlink()
+            self.assertEqual(manage("install"), "installed")
+            self.assertEqual(manage("install"), "current")
+            resolved = shutil.which("modelrelay-verify")
+            self.assertEqual(Path(resolved), binary)
+            help_text = subprocess.check_output([resolved, "--help"], cwd=self.repo, text=True)
+            for token in ("Architect", "plan ASSIGNMENT", "result ASSIGNMENT", "Manual review"):
+                self.assertIn(token, help_text)
+            binary.write_bytes(b"changed")
+            self.assertRaises(ValueError, manage, "remove")
+            binary.write_bytes(EXE.read_bytes())
+            self.assertEqual(manage("remove"), "removed")
+            self.assertFalse(list(folder.iterdir()))
 
     def test_release_and_serial_batch(self):
         bundle = self.repo.parent / "rendered"

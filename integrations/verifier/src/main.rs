@@ -498,18 +498,35 @@ fn run() -> Result<(String, usize)> {
     require(remaining.is_empty(), "unauthorized-operation")?;
     Ok((id, deviations))
 }
+const HELP: &str = "ModelRelay v2.6 standalone implementation verifier (shell executable)
+Root Architect only. Run from the clean, isolated Git root. Keep JSON outside it.
+Before dispatch: modelrelay-verify plan ASSIGNMENT.json UTC_SECONDS
+After settlement: modelrelay-verify result ASSIGNMENT.json UTC_SECONDS PLAN_ID EVIDENCE.json
+Use current Unix seconds each time. Preserve the original assignment bytes and
+the plan ID returned by preflight. Ignored untracked files also count.
+Require exit 0 and JSON ok=true for each check. Stop on missing or failed
+verification. Manual review cannot replace either check. Independently verify
+authority, semantics, tests and native settlement. See docs/v26.md in ModelRelay.";
+
 fn main() -> ExitCode {
+    if env::args_os().skip(1).eq([std::ffi::OsStr::new("--help")]) {
+        println!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
     let (data, code) = match run() {
         Ok((plan, count)) => (
             serde_json::json!({"ok":true,"plan":plan,"minorDeviations":count}),
             0,
         ),
+        Err("usage") => (
+            serde_json::json!({"ok":false,"finding":"usage","help":HELP}),
+            2,
+        ),
         Err(reason) => (
             serde_json::json!({"ok":false,"finding":reason}),
             if matches!(
                 reason,
-                "usage"
-                    | "input"
+                "input"
                     | "git"
                     | "encoding"
                     | "clock"

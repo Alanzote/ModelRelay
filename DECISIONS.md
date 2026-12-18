@@ -194,6 +194,10 @@ The reported pilot project T52 attempt lasted 4 h 41 min with unlimited work, 63
 
 Separate retry permission from elapsed work. Freeze a UTC deadline and finite first-dispatch budget per assignment. Include waits and retries so a resume cannot renew the budget. Use smaller verifiable outcomes, private evidence checkpoints and early escalation for loops. Trial 10 minutes to investigation evidence, 15 minutes between checkpoints and 30?45 minutes per task. These values are experimental. Preserve native async waits, settlement, partial effects and approvals even beyond expiry. The skills guide behavior. No host watchdog, task scheduler, new logging or change to relay timeouts. Keep the v2.4 bundle immutable for receipt verification and rollback.
 
+## Verifier command discovery | 2026-12-18
+
+Provide an explicit user-bin install with a digest receipt. Avoid changing global environment settings, writing binaries into worker scope or modifying active skill releases. Keep invocation instructions in executable help so an incomplete command explains both mandatory checks. A user-bin copy must be upgraded separately from the portable package.
+
 ## v2.6 implementation feasibility | 2026-12-18
 
 T62 exposed a reported contradiction between required registration and forbidden build edits. Freeze required operations separately from permission grants and reject missing coverage before dispatch. Treat predicate evidence as an assertion requiring semantic review. Preserve the native one-writer flow and keep ordinary corrections inside the same attempt. Escalate authority conflicts immediately. Two switches remain a target.
