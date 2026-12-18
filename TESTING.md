@@ -132,6 +132,10 @@ transitions and same-profile reloads against events. Keep diagnostics to counts,
 IDs and safe predicates. Exclude prompts, response content, tool arguments,
 credentials and consent tokens. Keep local journals and review artifacts private.
 
+## Windows job lifetime
+
+Run `python -B tests/isolated_controls.py --lifetime` from a normal x64 Windows desktop terminal with the installed tray closed. The synthetic test briefly registers a tray icon. It checks refusal in a restrictive job before backend contact. In a second job with breakaway allowed, it verifies both process handles are outside all jobs, closes the only job handle, confirms the helper exits and checks the same tray window and authenticated operator run still respond. The existing isolated operator, CLI and desktop suites follow. A development host with restrictive nested jobs may prevent the positive launch tests. Run from a separate desktop terminal in that case. Do not relax the membership checks.
+
 ## Windows operator controls
 
 For an offline v2.5 migration check use `cargo build --locked --offline` and `python -B tests/skills_cli.py`. It renders all seven pinned releases and checks the three stable names, downstream hashes, role separation, v1, v2, v2.1, v2.2, v2.3 and v2.4 upgrades and one-step rollback. The v1 receipt and handoff tools remain historical and cannot establish v2.5 skill delivery. Use the [separate comparison plan](docs/project-skills.md#pending-live-comparison) for the approval-gated live trial.

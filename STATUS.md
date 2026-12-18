@@ -2,6 +2,14 @@
 
 Reviewed 2026-12-18 after local deployment of the v2.5 skills release from `7550e96`. The operator and tray were left running on the new build, idle on loopback port 1236 with no model loaded. The regular inspection plugin remains read-only and legacy qualification retains its limits.
 
+## Windows job lifetime deployed 2026-12-18
+
+The recovered operator later disappeared with the tray, plugin and service. Its last journal stage was serving at 18:03:42 local time. There was no recorded stop, panic or exit. The exact cause remains unproven. A probe in the development shell found a kill-on-close job. A breakaway child still belonged to an outer job, and the new release refused startup there.
+
+The [shared launcher](docs/operator-cli.md#windows-launcher-lifetime) now requests breakaway and checks both host processes. A Windows fixture verified restrictive-job refusal, killed a disposable helper by closing its job, then verified the same responsive tray and authenticated operator survived. The first fixture assumed a nonzero kill exit code. Windows returned zero, so the fixture now distinguishes a timed natural exit and checks actual process termination within five seconds.
+
+Formatting, Clippy, 15 root Rust tests and 35 isolated Windows checks passed. Installed through a hash-checked update with prior binaries backed up. Defender found no threats in staging or installed executables. Launched via Explorer. Independent Windows checks confirmed both hosts outside all jobs and the tray window responsive. The pinned service started under the independent operator. Windows reported job membership for the service itself. Its job owner was not determined. Startup recovered the interrupted journal with an unchanged digest and a separate matching receipt. Loopback ports 1236 and 1234 verified, idle and unblocked with zero residents. No live inference, forced live termination or reboot performed.
+
 ## Operator recovery deployed 2026-12-18
 
 A later run ended at serving without a completion receipt. The termination cause remains unknown. The user shut down LM Studio during recovery attempts. The [new startup path](docs/operator-cli.md#recovery-after-a-forced-exit) started the pinned service cold and reconciled that journal. The original history SHA-256 was unchanged and matched the recovery receipt. Local lifecycle events confirmed two empty probes, recovery and readiness. Tray reopened, operator idle and unblocked on loopback 1236, backend on loopback 1234, independent inventory empty. Prior binaries backed up, installed hashes matched staging and Defender reported no threats.

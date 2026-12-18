@@ -460,6 +460,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
 }
 
 pub fn host(port: u16) -> Result<()> {
+    live::verify_independent_host()?;
     // All window handles and shell operations stay on this thread.
     unsafe {
         let mutex = CreateMutexW(null(), 0, wide("Local\\ModelRelay.Tray").as_ptr());

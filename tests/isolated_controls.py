@@ -32,6 +32,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tray", action="store_true",
                         help="Also show native tray menus on the interactive test desktop")
+    parser.add_argument("--lifetime", action="store_true",
+                        help="Check operator and tray survival after closing a disposable job")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir="local") as temp:
         root = Path(temp).resolve()
@@ -49,6 +51,8 @@ def main():
         subprocess.run(["cargo", "build", "--locked", "--offline", "--target-dir", "target"],
                        check=True, cwd=root, timeout=240)
         suites = ["operator_cli.py", "live_cli.py", "desktop_windows.py"]
+        if args.lifetime:
+            suites.insert(0, "launcher_lifetime.py")
         if args.tray:
             suites.append("tray_windows.py")
         for suite in suites:

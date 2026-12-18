@@ -30,7 +30,7 @@ fn launch() -> Result<(), &'static str> {
         .map_err(|_| "Could not start modelrelay.exe. Check the installation and permissions.")?;
     if !status.success() {
         return Err(
-            "Tray startup failed. Check for an existing ModelRelay icon in the notification area.",
+            "Tray startup failed. Open ModelRelay directly from File Explorer. Check for an existing ModelRelay icon in the notification area.",
         );
     }
     Ok(())

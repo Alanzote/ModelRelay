@@ -159,6 +159,12 @@ Replace `RUN_ID` with the exact identifier. A process ID or port can be reused. 
 
 The server closes admission, rejects queued work and gives the active response up to ten seconds to finish. A timed-out drain returns an error. The stop command checks that the targeted process exited successfully. A successful stop does not certify external backend idleness. A stale ID, another Windows user or another executable path cannot select the original process.
 
+## Windows launcher lifetime
+
+Launch the installed tray from File Explorer. The tray host and background operator request Windows job breakaway and independently verify that they belong to no job before displaying the icon or starting the backend. A nested or restrictive job can prevent this. Start then fails closed. Use File Explorer or a desktop terminal outside the restrictive launcher. Existing status and stop commands still work from the original installation.
+
+The operator log records `outside_launcher_jobs` at startup. This check covers inherited job membership at launch. A later job assignment, sign-out, forced termination or reboot can still end the process.
+
 ## Recovery after a forced exit
 
 When the tray shows **Recovery required**, choose **Start** or run `modelrelay start --port 1236`. Opening the tray alone leaves the backend alone. Offline doctor still reports unfinished history.

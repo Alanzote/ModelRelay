@@ -28,8 +28,8 @@ use tokio::{
     time::timeout,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessW, GetCurrentProcess, PROCESS_INFORMATION, STARTUPINFOW,
-    WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CreateProcessW, GetCurrentProcess,
+    PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
 };
 
 fn launch_name(id: &str) -> String {
@@ -69,6 +69,30 @@ pub fn spawn_tray(port: u16) -> Result<(OwnedHandle, u32)> {
     spawn_detached(&format!("tray-host {port}"))
 }
 
+// A hidden console does not separate a child from its launcher's job.
+// Check all jobs, since breakaway can stop partway up a nested job chain.
+fn outside_jobs(process: windows_sys::Win32::Foundation::HANDLE) -> Result<()> {
+    let mut member = 0;
+    // SAFETY: caller retains this process handle. Null queries membership in any job.
+    if unsafe {
+        windows_sys::Win32::System::JobObjects::IsProcessInJob(
+            process,
+            std::ptr::null_mut(),
+            &mut member,
+        )
+    } == 0
+        || member != 0
+    {
+        return Err(Error::Unverified);
+    }
+    Ok(())
+}
+
+pub fn verify_independent_host() -> Result<()> {
+    // SAFETY: borrowed pseudo-handle for the calling process.
+    outside_jobs(unsafe { GetCurrentProcess() })
+}
+
 fn spawn_detached(arguments: &str) -> Result<(OwnedHandle, u32)> {
     let image: Vec<u16> = std::env::current_exe()
         .map_err(|_| Error::Path)?
@@ -93,20 +117,22 @@ fn spawn_detached(arguments: &str) -> Result<(OwnedHandle, u32)> {
             std::ptr::null(),
             std::ptr::null(),
             0,
-            CREATE_NO_WINDOW,
+            CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB,
             std::ptr::null(),
             std::ptr::null(),
             &startup,
             &mut info,
         ) == 0
         {
+            eprintln!("Could not launch an independent host. Open ModelRelay from File Explorer.");
             return Err(Error::Launch);
         }
         drop(OwnedHandle::from_raw_handle(info.hThread));
-        Ok((
-            OwnedHandle::from_raw_handle(info.hProcess),
-            info.dwProcessId,
-        ))
+        let child = OwnedHandle::from_raw_handle(info.hProcess);
+        outside_jobs(child.as_raw_handle()).inspect_err(|_| {
+            eprintln!("Cannot verify independence from the launcher job. Open ModelRelay from File Explorer.");
+        })?;
+        Ok((child, info.dwProcessId))
     }
 }
 
@@ -451,6 +477,7 @@ pub async fn run_guarded(
 // The private verb conveys no authority. Only a matching same-image launch
 // server can supply the reviewed inputs and acknowledge readiness.
 pub async fn background(parent: &str) -> Result<()> {
+    verify_independent_host()?;
     if parent.len() > 32 || !parent.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
         return Err(Error::Config);
     }
@@ -475,6 +502,7 @@ pub async fn background(parent: &str) -> Result<()> {
         .map_err(|_| Error::Path)?;
     let base = exe.parent().ok_or(Error::Path)?;
     interruption::init(base)?;
+    event("outside_launcher_jobs");
     let result = serve_operator(base, pipe, expected, port).await;
     interruption::finish(&result);
     result
