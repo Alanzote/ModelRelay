@@ -281,3 +281,9 @@ A live v2.5 comparison requires separate approval and an idle, resolved backend.
 ## v2.5 task limits
 
 The installer tests check rendered instructions and release integrity. They cannot enforce task behavior. With separate approval use disposable tasks and the [bounded brief](docs/project-skills.md#bound-each-task). Reject missing or unlimited allowances even with zero retries. Exercise a stalled reread loop, a changed input justifying a targeted reread, expiry after a partial edit and a background completion after expiry. Require preserved edits, no duplicate dispatch, native settlement, explicit skipped checks and terse evidence. Confirm a retry cannot restart the clock. Compare elapsed time to first evidence, longest gap between concrete results, repeated reads and message counts across comparable settled tasks. Track actual inference requests separately only when independently measured.
+
+## v2.6 offline acceptance
+
+Run `cargo fmt --all -- --check`, `cargo clippy --workspace --locked --offline --all-targets -- -D warnings`, `cargo build --workspace --locked --offline` and `cargo test --workspace --locked --offline`. Run `python -B tests/verifier26.py -v` and `python -B tests/skills_cli.py`. The former uses disposable Git roots and external records. The latter checks eight releases including consent, tamper rejection and exact restoration. Retain role_contracts.py, receipts.py and m4_window.py as historical checks.
+
+With the isolated synthetic plugin example built as above, run `python -B tests/opencode_compat.py -v` and `python -B tests/opencode_roles.py -v`. These verify native permission denial and scripted skill delivery. See [separate approval gates](docs/v26.md#matched-pilot--not-run) for actual behavior and timing. Keep operator discovery tests isolated as described above.

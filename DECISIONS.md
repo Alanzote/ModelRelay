@@ -193,3 +193,9 @@ Treat READY as intermediate evidence during work. A native turn ending does not 
 The reported pilot project T52 attempt lasted 4 h 41 min with unlimited work, 638 reads across 47 targets and 301 assistant messages. A 69-minute interval between edits included 218 reads. These are reported activity counts. They establish neither inference volume nor the cause of the delay.
 
 Separate retry permission from elapsed work. Freeze a UTC deadline and finite first-dispatch budget per assignment. Include waits and retries so a resume cannot renew the budget. Use smaller verifiable outcomes, private evidence checkpoints and early escalation for loops. Trial 10 minutes to investigation evidence, 15 minutes between checkpoints and 30?45 minutes per task. These values are experimental. Preserve native async waits, settlement, partial effects and approvals even beyond expiry. The skills guide behavior. No host watchdog, task scheduler, new logging or change to relay timeouts. Keep the v2.4 bundle immutable for receipt verification and rollback.
+
+## v2.6 implementation feasibility | 2026-12-18
+
+T62 exposed a reported contradiction between required registration and forbidden build edits. Freeze required operations separately from permission grants and reject missing coverage before dispatch. Treat predicate evidence as an assertion requiring semantic review. Preserve the native one-writer flow and keep ordinary corrections inside the same attempt. Escalate authority conflicts immediately. Two switches remain a target.
+
+Use a standalone Rust verifier with existing locked dependencies, Git and supplied compact evidence. Limit the first verifier to clean roots, disjoint file ownership, a single attempt per task, fixed budget origins and ordered implementation records. Reject ambiguity instead of modifying the checkout. No lifecycle, transport, tray, provider or supervisor changes. See [boundaries and pilot](docs/v26.md).

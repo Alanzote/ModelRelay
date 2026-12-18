@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## v2.6 offline candidate | 2026-12-18
+
+[Release and pilot plan](docs/v26.md). Local checkpoints `374c032` and `41f2098`. Measured on Windows with Cargo 1.95.0 and isolated OpenCode v2.5.1. Workspace formatting and strict Clippy passed. 15 Rust tests, 25 installer tests, 6 verifier groups, 3 OpenCode compatibility and 6 role delivery tests passed. Historical role, receipt and M4 window suites passed 4, 8 and 5 tests respectively. An initial verifier fixture used the old Developer digest. The corrected test compares the pinned digest against freshly rendered v2.6 bytes.
+
+T52 and T62 are reported cases represented by synthetic constraints. Native read denial was observed in isolation. T3 enforcement, live compliance, matched timing, deployment, real workload and operator discovery suites NOT RUN. No pilot project or live settings changes. Earlier deployment evidence follows.
+
 Reviewed 2026-12-18 after local deployment of the v2.5 skills release from `7550e96`. The operator and tray were left running on the new build, idle on loopback port 1236 with no model loaded. The regular inspection plugin remains read-only and legacy qualification retains its limits.
 
 ## Windows job lifetime deployed 2026-12-18
