@@ -1,5 +1,9 @@
 # ModelRelay status
 
+## pilot project v2.6 installed | 2026-12-18
+
+Checked 86 native records including subagents. No active or pending work observed. Updated the three managed project skills from v2.5 with the idle operator running. CLI status reported Installed v2.6 and all three independent SHA-256 checks matched the pinned release. Relay idle and unblocked after update. Existing conversations unchanged. Native reload and workload pilot NOT RUN.
+
 ## Live disconnect recovery verified | 2026-12-18
 
 Deployed local release 57e2c8f with the v2.6 bundle and standalone verifier. Installed executable hashes matched staging. Previous CLI and tray backed up. No project skill files changed. The old operator was blocked with no active or queued clients. Verified its exclusive service and sole idle fifth load, stopped the operator, unloaded only that identifier and stopped its listener. After full LM Studio exit, cold startup verified empty and reconciled the preserved journal. Recovery digest matched. The earlier request remains of unknown outcome and was never replayed.
