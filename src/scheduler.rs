@@ -44,6 +44,7 @@ pub(crate) struct Metrics {
     pub attempts: u64,
     pub completed: u64,
     pub canceled_waiters: u64,
+    pub canceled_active: u64,
     pub blocked_waiters: u64,
     pub overflow: u64,
     pub last_loaded_profile: Option<String>,
@@ -363,7 +364,7 @@ impl Scheduler {
                 || stats.queued != 0
                 || stats.active != 0
                 || stats.failed != 0
-                || stats.admitted != stats.completed
+                || stats.admitted != stats.completed + stats.canceled_active
             {
                 return Err(Error::Blocked);
             }
@@ -429,6 +430,7 @@ impl Scheduler {
             scheduler: self.clone(),
             _permit: permit.map_err(|_| Error::Blocked)?,
             finished: false,
+            canceled: false,
             started: None,
             reason: BlockReason::PreparationFailedOrCancelled,
         })
@@ -445,12 +447,13 @@ impl Drop for Waiting<'_> {
     }
 }
 
-// The connection owns this until Hyper has finished writing the downstream
-// response AND a new same-instance idle observation succeeds.
+// Keep the gate through delivery or verified cancellation, including the
+// final same-instance idle check. An unfinished lease always blocks.
 pub(crate) struct Lease {
     scheduler: Arc<Scheduler>,
     _permit: OwnedSemaphorePermit,
     finished: bool,
+    canceled: bool,
     started: Option<Instant>,
     pub reason: BlockReason,
 }
@@ -471,7 +474,7 @@ impl Lease {
         self.started = Some(Instant::now());
         self.scheduler.stats.lock().unwrap().attempts += 1;
     }
-    pub async fn finish(mut self) -> Result<()> {
+    pub async fn finish(mut self, canceled: bool) -> Result<()> {
         self.reason = BlockReason::QuiescenceUnverified;
         let backend = self.scheduler.backend.clone();
         tokio::task::spawn_blocking(move || {
@@ -481,7 +484,11 @@ impl Lease {
         })
         .await
         .map_err(|_| Error::Disconnected)??;
+        self.canceled = canceled;
         self.finished = true;
+        if canceled {
+            crate::live::diagnostic("cancellation_settled");
+        }
         Ok(())
     }
 }
@@ -492,7 +499,9 @@ impl Drop for Lease {
         if let Some(t) = self.started {
             m.response_us += t.elapsed().as_micros()
         }
-        if self.finished {
+        if self.finished && self.canceled {
+            m.canceled_active += 1;
+        } else if self.finished {
             m.completed += 1;
             if self
                 .scheduler

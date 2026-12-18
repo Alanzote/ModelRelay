@@ -233,6 +233,96 @@ class Direct(unittest.TestCase):
             self.assertNotIn("unloadModel", peer.calls)
             self.assertIsNotNone(peer.info)
 
+    def test_disconnect_keeps_gate_until_terminal_and_idle(self):
+        with package() as (peer, cli, _), started(cli) as (c, _):
+            peer.fault = "hold"
+            conn = c.send("deep", stream=True)
+            with conn.getresponse() as response:
+                self.assertEqual(response.read(17), EVENTS[:17])
+            conn.close()
+            waiter = c.send("fast")
+            c.until(active=1, queued=1, attempts=1, blocked=False)
+            self.assertNotIn("unloadModel", peer.calls)
+            peer.fault = ""
+            peer.release.set()
+            c.read(waiter)
+            c.until(active=0, canceled_active=1, completed=1, attempts=2,
+                    failed=0, blocked=False)
+            self.assertEqual(peer.calls.count("inference"), 2)
+            invoke(cli, "stop", success=True)
+            invoke(cli, "doctor", "--port", "0", success=True)
+
+    def test_canceled_waiter_during_active_drain(self):
+        with package() as (peer, cli, _), started(cli) as (c, _):
+            first, rest = EVENTS.split(b"\n\n", 1)
+            first += b"\n\n"
+            peer.response_chunks = [(0, first), (2.3, rest)]
+            conn = c.send("deep", stream=True)
+            with conn.getresponse() as response:
+                self.assertEqual(response.read(len(first)), first)
+            conn.close()
+            waiter = c.send("fast")
+            c.until(active=1, queued=1)
+            waiter.close()
+            c.until(canceled_waiters=1, queued=0, attempts=1)
+            c.until(canceled_active=1, active=0, completed=0, failed=0, blocked=False)
+            self.assertEqual(peer.calls.count("inference"), 1)
+            self.assertNotIn("unloadModel", peer.calls)
+            peer.response_chunks = None
+            c.read(c.send("deep"))
+            c.until(completed=1, reused=1)
+            invoke(cli, "stop", success=True)
+            log = next(cli.parent.glob("operator-*.log")).read_text()
+            self.assertIn("client_disconnected", log)
+            self.assertIn("cancellation_settled", log)
+            self.assertNotIn("call_7", log)
+
+    def test_disconnect_during_load_skips_dispatch(self):
+        with package() as (peer, cli, _), started(cli) as (c, _):
+            peer.load_delay = .5
+            conn = c.send("deep")
+            c.until(active=1, attempts=0)
+            conn.close()
+            c.until(active=0, canceled_active=1, attempts=0, completed=0, blocked=False)
+            self.assertNotIn("inference", peer.calls)
+            c.read(c.send("deep"))
+            c.until(completed=1, reused=1)
+            invoke(cli, "stop", success=True)
+
+    def test_disconnect_before_headers(self):
+        with package() as (peer, cli, _), started(cli) as (c, _):
+            def reply(req, context):
+                self.assertTrue(peer.release.wait(5))
+                return b'{"choices":[{"finish_reason":"stop","message":{"role":"assistant"}}]}'
+            peer.chat_reply = reply
+            conn = c.send("deep")
+            c.until(attempts=1)
+            conn.close()
+            waiter = c.send("deep")
+            c.until(queued=1)
+            peer.release.set()
+            c.read(waiter)
+            c.until(canceled_active=1, completed=1, attempts=2, failed=0, blocked=False)
+            invoke(cli, "stop", success=True)
+
+    def test_disconnect_requires_terminal_and_verified_idle(self):
+        for fault in ("queued", "missing-terminal"):
+            with self.subTest(fault=fault), package() as (peer, cli, _), started(cli) as (c, _):
+                if fault == "missing-terminal":
+                    peer.stream_body = EVENTS.split(b"data: [DONE]")[0]
+                peer.fault = "hold"
+                conn = c.send("deep", stream=True)
+                with conn.getresponse() as response:
+                    self.assertEqual(response.read(17), EVENTS[:17])
+                conn.close()
+                peer.fault = fault
+                peer.release.set()
+                c.until(blocked=True, failed=1, canceled_active=0)
+                c.read(c.send("fast"), 503)
+                self.assertEqual(peer.calls.count("inference"), 1)
+                invoke(cli, "stop")
+                self.assertNotIn("unloadModel", peer.calls)
+
     def test_stop_drains_before_unload(self):
         with package() as (peer, cli, _), started(cli) as (c, _):
             peer.fault = "hold"

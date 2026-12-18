@@ -12,7 +12,7 @@ def copy_operator_sources(root):
     """Keep disposable builds on the same Windows packaging path as the CLI."""
     for name in ("Cargo.toml", "Cargo.lock", "build.rs"):
         shutil.copyfile(name, root / name)
-    for name in ("src", "resources/windows"):
+    for name in ("src", "resources/windows", "integrations/verifier"):
         shutil.copytree(name, root / name)
 
 

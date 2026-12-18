@@ -132,6 +132,10 @@ transitions and same-profile reloads against events. Keep diagnostics to counts,
 IDs and safe predicates. Exclude prompts, response content, tool arguments,
 credentials and consent tokens. Keep local journals and review artifacts private.
 
+## Operator disconnects
+
+Run `python -B tests/isolated_controls.py` and `python -B tests/operator_deadlines.py` from an independent desktop terminal with the offline fixtures available. The disposable builds include the verifier workspace member. The synthetic operator suite covers disconnect during preparation, before headers, during an incomplete SSE fragment and after meaningful progress. Check FIFO exclusion, canceled waiters, dispatch counts, terminal evidence, backend queue rejection, redacted lifecycle events and successful cleanup after settlement. Run `tests/supervised.py` and `tests/simulation.py` separately for the existing stricter disconnect contracts.
+
 ## Windows job lifetime
 
 Run `python -B tests/isolated_controls.py --lifetime` from a normal x64 Windows desktop terminal with the installed tray closed. The synthetic test briefly registers a tray icon. It checks refusal in a restrictive job before backend contact. In a second job with breakaway allowed, it verifies both process handles are outside all jobs, closes the only job handle, confirms the helper exits and checks the same tray window and authenticated operator run still respond. The existing isolated operator, CLI and desktop suites follow. A development host with restrictive nested jobs may prevent the positive launch tests. Run from a separate desktop terminal in that case. Do not relax the membership checks.

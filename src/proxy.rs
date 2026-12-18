@@ -21,10 +21,13 @@ use std::{
     collections::BTreeMap,
     convert::Infallible,
     net::SocketAddr,
+    pin::Pin,
     sync::{Arc, Mutex},
+    task::{Context, Poll},
     time::Duration,
 };
 use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     sync::Semaphore,
     time::timeout,
@@ -36,6 +39,8 @@ struct Deadline {
     at: Instant,
     reason: Option<BlockReason>,
     absolute: Option<Instant>,
+    disconnected: bool,
+    partial_event: bool,
 }
 impl Deadline {
     fn passive(seconds: u64) -> Self {
@@ -43,6 +48,8 @@ impl Deadline {
             at: Instant::now() + Duration::from_secs(seconds),
             reason: None,
             absolute: None,
+            disconnected: false,
+            partial_event: false,
         }
     }
     fn preparation(now: Instant) -> Self {
@@ -50,6 +57,8 @@ impl Deadline {
             at: now + Duration::from_secs(300),
             reason: Some(BlockReason::PreparationTimeout),
             absolute: None,
+            disconnected: false,
+            partial_event: false,
         }
     }
     fn inference(now: Instant) -> Self {
@@ -57,6 +66,8 @@ impl Deadline {
             at: now + Duration::from_secs(600),
             reason: Some(BlockReason::FirstBodyTimeout),
             absolute: Some(now + Duration::from_secs(3600)),
+            disconnected: false,
+            partial_event: false,
         }
     }
     fn progress(&mut self, now: Instant) {
@@ -74,6 +85,99 @@ impl Deadline {
     }
 }
 type Clock = Arc<Mutex<Deadline>>;
+
+// After admission, keep Hyper consuming the original upstream exchange even
+// when the client disappears. Only downstream transport errors become a sink.
+// Queued requests, simulation and bounded qualification retain normal EOF.
+struct Downstream {
+    socket: TcpStream,
+    clock: Option<Clock>,
+}
+impl Downstream {
+    fn disconnected(&self) -> bool {
+        self.clock
+            .as_ref()
+            .is_some_and(|c| c.lock().unwrap().disconnected)
+    }
+    fn disconnect(&self) -> bool {
+        let Some(clock) = &self.clock else {
+            return false;
+        };
+        let mut d = clock.lock().unwrap();
+        if d.reason.is_none() {
+            return false;
+        }
+        if !d.disconnected {
+            d.disconnected = true;
+            d.bound_fragment();
+            drop(d);
+            crate::live::diagnostic("client_disconnected");
+        }
+        true
+    }
+}
+impl Deadline {
+    fn bound_fragment(&mut self) {
+        // An incomplete first SSE event is not proof of forward progress.
+        // Give it a short opportunity to complete before failing closed.
+        if self.disconnected
+            && self.partial_event
+            && self.reason == Some(BlockReason::FirstBodyTimeout)
+        {
+            self.at = self.at.min(Instant::now() + Duration::from_secs(2));
+        }
+    }
+}
+impl AsyncRead for Downstream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.disconnected() {
+            return Poll::Pending;
+        }
+        let before = buf.filled().len();
+        let room = buf.remaining();
+        let result = Pin::new(&mut self.socket).poll_read(cx, buf);
+        if result.is_ready() && room > 0 && buf.filled().len() == before && self.disconnect() {
+            // No further client input is needed for this single-request connection.
+            return Poll::Pending;
+        }
+        result
+    }
+}
+impl AsyncWrite for Downstream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        if !self.disconnected() {
+            let result = Pin::new(&mut self.socket).poll_write(cx, bytes);
+            if !matches!(result, Poll::Ready(Err(_) | Ok(0))) || !self.disconnect() {
+                return result;
+            }
+        }
+        Poll::Ready(Ok(bytes.len()))
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if self.disconnected() {
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.socket).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if self.disconnected() {
+            return Poll::Ready(Ok(()));
+        }
+        let result = Pin::new(&mut self.socket).poll_shutdown(cx);
+        if matches!(result, Poll::Ready(Err(_))) && self.disconnect() {
+            return Poll::Ready(Ok(()));
+        }
+        result
+    }
+}
 
 // Poll the timer alongside Hyper even when a stalled downstream stops polling frames.
 async fn serve_operator(socket: TcpStream, scheduler: Arc<Scheduler>) {
@@ -109,8 +213,8 @@ type Body = UnsyncBoxBody<Bytes, hyper::Error>;
 // downstream connection has flushed, including when the body has reached EOF.
 type Tracking = Arc<Mutex<Option<(Lease, Driver, Option<Arc<Mutex<Completion>>>)>>>;
 
-// Pass frames through untouched. Only a complete normal exchange may use
-// the operator-approved idle snapshot. Never log or persist body contents.
+// Pass frames through untouched. A disconnected client still requires the
+// original upstream terminal evidence. Never log or persist body contents.
 enum Completion {
     Invalid,
     Json(Vec<u8>),
@@ -509,6 +613,11 @@ impl Simulation {
 async fn serve_one(socket: TcpStream, scheduler: Arc<Scheduler>, clock: Option<Clock>) {
     let tracking: Tracking = Arc::default();
     let connection = tracking.clone();
+    let downstream = Downstream {
+        socket,
+        clock: clock.clone(),
+    };
+    let delivery = clock.clone();
     let service = service_fn(move |request| {
         let scheduler = scheduler.clone();
         let tracking = connection.clone();
@@ -537,14 +646,15 @@ async fn serve_one(socket: TcpStream, scheduler: Arc<Scheduler>, clock: Option<C
         .half_close(false)
         .max_buf_size(32768)
         .max_headers(64)
-        .serve_connection(TokioIo::new(socket), service)
+        .serve_connection(TokioIo::new(downstream), service)
         .await;
     let exchange = tracking.lock().unwrap().take();
     if result.is_ok()
         && let Some((lease, _driver, completion)) = exchange
         && completion.is_none_or(|c| c.lock().unwrap().complete())
     {
-        let _ = lease.finish().await;
+        let canceled = delivery.is_some_and(|d| d.lock().unwrap().disconnected);
+        let _ = lease.finish(canceled).await;
     }
 }
 
@@ -760,6 +870,13 @@ async fn handle(
         s.acquire(None).await?
     };
     let instance = lease.prepare(target).await?;
+    if clock
+        .as_ref()
+        .is_some_and(|c| c.lock().unwrap().disconnected)
+    {
+        lease.finish(true).await?;
+        return Err(Error::Cancelled);
+    }
     lease.reason = BlockReason::InferenceFailedOrCancelled;
     if let Some(c) = &clock {
         *c.lock().unwrap() = Deadline::inference(Instant::now());
@@ -787,6 +904,13 @@ async fn handle(
         .is_some_and(|a| std::time::Instant::now() >= a.expires)
     {
         return Err(Error::Timeout);
+    }
+    if clock
+        .as_ref()
+        .is_some_and(|c| c.lock().unwrap().disconnected)
+    {
+        lease.finish(true).await?;
+        return Err(Error::Cancelled);
     }
     lease.attempt();
     let response = sender
@@ -825,11 +949,17 @@ async fn handle(
     });
     *tracking.lock().unwrap() = Some((lease, driver, completion.clone()));
     let body = body.map_frame(move |frame| {
-        if let (Some(c), Some(bytes)) = (&completion, frame.data_ref())
-            && c.lock().unwrap().observe(bytes)
-            && let Some(clock) = &clock
-        {
-            clock.lock().unwrap().progress(Instant::now());
+        if let (Some(c), Some(bytes)) = (&completion, frame.data_ref()) {
+            let progress = c.lock().unwrap().observe(bytes);
+            if let Some(clock) = &clock {
+                let mut d = clock.lock().unwrap();
+                if progress {
+                    d.progress(Instant::now());
+                } else if streaming && !bytes.is_empty() {
+                    d.partial_event = true;
+                    d.bound_fragment();
+                }
+            }
         }
         frame
     });

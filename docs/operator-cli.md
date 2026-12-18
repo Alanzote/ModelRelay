@@ -175,6 +175,14 @@ If the service survived, resolve outstanding work and shut it down normally when
 
 After launch authentication, check `operator-<Unix milliseconds>-<PID>.log` beside the executable for timestamped startup, recovery, ready, block, drain, panic location and exit events. Forced termination may leave no exit event. This alone cannot identify the cause. Keep logs private with the run folders.
 
+## Stopping an agent
+
+In the offline candidate, a manual stop that closes the client connection looks like any other disconnect. A queued request leaves the FIFO without a load. An admitted request keeps the gate. If the disconnect is observed before dispatch, ModelRelay finishes any preparation already underway, skips inference and verifies the same resident is idle.
+
+After dispatch, the backend may continue generating and using hardware. ModelRelay discards remaining output, checks the original JSON or SSE response for a valid end and verifies the same instance is idle with no queued backend work. Other requests wait in order. No inference is replayed. The normal time limits below apply. If SSE bytes have arrived without meaningful progress when disconnected, the stream gets at most two seconds to establish progress. Missing evidence, timeout or an unexpected resident keeps the operator blocked.
+
+The operator log records `client_disconnected` and, after successful verification, `cancellation_settled`. The `canceled_active` metric counts settled cancellations separately from delivered completions and failures. This does not repair a previously blocked operator. Simulation and bounded qualification retain their original disconnect behavior.
+
 ## Operator timeouts and recovery
 
 The v2.4 operator starts a fresh preparation window at admission. A long queue wait leaves the full inference window available.

@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## Agent disconnect handling | offline only, 2026-12-18
+
+The installed operator reported `inference_failed_or_cancelled`. That code alone cannot identify a manual stop. No live intervention, deployment, inference or backend reset was performed. The [offline candidate](docs/operator-cli.md#stopping-an-agent) holds the gate while discarding remaining output and requires terminal evidence and fresh idle verification. A stop observed during preparation skips dispatch. Settled cancellations are counted separately. Generation can continue after the client leaves.
+
+Windows offline checks passed including formatting, strict workspace Clippy, 15 Rust tests, 12 operator controls, 17 synthetic live CLI tests plus one separately run established-stream cancellation case, 9 desktop fixture tests, 6 deadline tests, 12 supervised checks and 19 simulations. The initial isolated build omitted the verifier added to the workspace. The source-copy helper now includes it. Existing disconnect refusal checks remain intact. Native manual stops and real backend settlement NOT RUN.
+
 ## v2.6 offline candidate | 2026-12-18
 
 [Release and pilot plan](docs/v26.md). Local checkpoints `374c032` and `41f2098`. Measured on Windows with Cargo 1.95.0 and isolated OpenCode v2.5.1. Workspace formatting and strict Clippy passed. 15 Rust tests, 25 installer tests, 6 verifier groups, 3 OpenCode compatibility and 6 role delivery tests passed. Historical role, receipt and M4 window suites passed 4, 8 and 5 tests respectively. An initial verifier fixture used the old Developer digest. The corrected test compares the pinned digest against freshly rendered v2.6 bytes.
