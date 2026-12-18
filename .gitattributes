@@ -6,3 +6,4 @@ tools/render_roles_v2_2.py text eol=lf
 tools/render_roles_v2_3.py text eol=lf
 tools/render_roles_v2_4.py text eol=lf
 tools/render_roles_v2_5.py text eol=lf
+tools/render_roles_v2_6.py text eol=lf

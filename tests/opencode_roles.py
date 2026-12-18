@@ -164,7 +164,7 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
         self.deliver(ROLES, ("architect", "coordinator", "developer", "architect"), 2)
 
     def test_research_skill_delivery_stays_on_architect(self):
-        mapping = json.loads(Path("roles/v2.5/routes.json").read_bytes())["research"]
+        mapping = json.loads(Path("roles/v2.6/routes.json").read_bytes())["research"]
         self.assertEqual(mapping, dict.fromkeys(("architect", "coordinator"), "modelrelay/architect"))
         self.deliver({role: route.split("/")[1] for role, route in mapping.items()},
                      ("architect", "coordinator", "architect", "architect"), 0)
