@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## Live disconnect recovery verified | 2026-12-18
+
+Deployed local release 57e2c8f with the v2.6 bundle and standalone verifier. Installed executable hashes matched staging. Previous CLI and tray backed up. No project skill files changed. The old operator was blocked with no active or queued clients. Verified its exclusive service and sole idle fifth load, stopped the operator, unloaded only that identifier and stopped its listener. After full LM Studio exit, cold startup verified empty and reconciled the preserved journal. Recovery digest matched. The earlier request remains of unknown outcome and was never replayed.
+
+Five synthetic disconnect tests passed from an independent desktop launcher after the initial shell launch failed. Against the real Architect route, closed an HTTP 200 SSE stream after its first choices event. The operator still showed one active request before the next request. Diagnostic events recorded 2.264 seconds from disconnect to settlement. The follow-up returned HTTP 200 with one verified reuse. Final counts were one settled cancellation, one completion, zero failures, zero active or queued and unblocked. Independent backend check showed idle with zero queued. This exercised a client disconnect. Native T3 Stop, the cause of the prior block and the matched workload pilot remain unverified.
+
 ## Agent disconnect handling | offline only, 2026-12-18
 
 The installed operator reported `inference_failed_or_cancelled`. That code alone cannot identify a manual stop. No live intervention, deployment, inference or backend reset was performed. The [offline candidate](docs/operator-cli.md#stopping-an-agent) holds the gate while discarding remaining output and requires terminal evidence and fresh idle verification. A stop observed during preparation skips dispatch. Settled cancellations are counted separately. Generation can continue after the client leaves.
