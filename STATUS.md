@@ -1,10 +1,12 @@
 # ModelRelay status
 
-Reviewed 2026-12-18 after the [live tray update](docs/operator-cli.md#live-tray-update-2026-12-18). The operator and tray were left running on the new build, idle on loopback port 1236 with no model loaded. The regular inspection plugin remains read-only and legacy qualification retains its limits.
+Reviewed 2026-12-18 after local deployment of the v2.5 skills release from `7550e96`. The operator and tray were left running on the new build, idle on loopback port 1236 with no model loaded. The regular inspection plugin remains read-only and legacy qualification retains its limits.
 
 ## Current goal
 
-**[v2.5 bounded assignments](docs/project-skills.md#bound-each-task) | offline candidate, 2026-12-18.** Manifest `adc539a38bd45a2fba3ad68ab8b72c2e24505432aabe0dcbca46eb84310cf3de`. Finite task allowances, evidence checkpoints, reread and loop rules are advisory. Live deployment, pilot project edits, T3 compliance, timing improvements and pending-work behavior NOT RUN. Keep current batches on their installed release.
+**[v2.5 bounded assignments](docs/project-skills.md#bound-each-task) | deployed locally, 2026-12-18.** Manifest `adc539a38bd45a2fba3ad68ab8b72c2e24505432aabe0dcbca46eb84310cf3de`. Finite task allowances, evidence checkpoints, reread and loop rules are advisory. pilot project had no active or pending native tasks at update. The CLI and independent file hashes verified all three managed skills after the v2.4 upgrade. Existing conversations were untouched. Reload the Architect skill before new work. Live T3 reload, compliance, timing improvements and pending-work behavior NOT RUN.
+
+The release passed Windows resource checks. Defender reported no threats in staging or either installed executable. Both installed hashes matched staging. Prior binaries, receipt and skills were backed up. The previous relay stopped with listener shutdown unverified. The original LM Studio listener remained open with empty inventory. The new operator attached to it with desktop shutdown disabled. Verified the tray window and idle, unblocked operator on loopback port 1236.
 
 Formatting, Clippy, 135 Rust test executions including spikes, Windows resource checks, 23 installer tests including v2.4 migration and rollback, and six isolated OpenCode delivery tests passed. Simulation, native inspection and routing, supervised peers, role contracts, receipts and M4 window checks passed.
 
