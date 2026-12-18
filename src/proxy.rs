@@ -405,6 +405,7 @@ impl Simulation {
         let control = Control::start(self.scheduler.clone(), address)?;
         let root = if let Some((root, mut launch)) = operator {
             launch.ready().await?;
+            crate::live::diagnostic("ready");
             Some((root, launch.1))
         } else {
             println!("{} http://{address}", self.scheduler.mode());
@@ -417,6 +418,15 @@ impl Simulation {
         let connections = Arc::new(Semaphore::new(32));
         loop {
             if interrupted() || control.failed() || self.scheduler.stats.lock().unwrap().draining {
+                if root.is_some() {
+                    crate::live::diagnostic(if interrupted() {
+                        "interrupt"
+                    } else if control.failed() {
+                        "control_failure"
+                    } else {
+                        "stop_requested"
+                    });
+                }
                 self.scheduler.drain();
                 drop(self.listener);
                 timeout(DRAIN, async {
@@ -449,6 +459,7 @@ impl Simulation {
                         return Err(Error::Blocked);
                     }
                     crate::live::complete(root, &digest)?;
+                    crate::live::diagnostic("drain_complete");
                     if interrupted() || control.failed() {
                         return Err(Error::Blocked);
                     }

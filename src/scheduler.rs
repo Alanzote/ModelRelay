@@ -506,9 +506,11 @@ impl Drop for Lease {
         } else {
             m.failed += 1;
             m.drain_failed = m.draining || crate::control::interrupted();
-            m.blocked_reason.get_or_insert(self.reason);
+            let reason = *m.blocked_reason.get_or_insert(self.reason);
             m.blocked = true;
             self.scheduler.gate.close();
+            drop(m);
+            crate::live::blocked(reason);
         }
     }
 }

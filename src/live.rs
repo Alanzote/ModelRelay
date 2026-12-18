@@ -5,6 +5,9 @@ use crate::{
     executable_hash, proxy,
 };
 mod desktop;
+mod interruption;
+use interruption::{Pending, event};
+pub(crate) use interruption::{blocked, event as diagnostic};
 use serde::Deserialize;
 use std::{
     fs::{self, File},
@@ -33,9 +36,17 @@ fn launch_name(id: &str) -> String {
     format!(r"\\.\pipe\ModelRelay-launch-{id}")
 }
 
-pub(crate) struct Launch(NamedPipeClient, pub(crate) Option<desktop::DesktopRun>);
+pub(crate) struct Launch(
+    NamedPipeClient,
+    pub(crate) Option<desktop::DesktopRun>,
+    Option<Pending>,
+);
 impl Launch {
     pub(crate) async fn ready(&mut self) -> Result<()> {
+        if let Some(pending) = self.2.take() {
+            self.1.as_ref().ok_or(Error::Blocked)?.verify_listener()?;
+            pending.resolve()?;
+        }
         timeout(Duration::from_secs(8), async {
             self.0.write_u8(1).await.map_err(|_| Error::Disconnected)?;
             if self.0.read_u8().await.map_err(|_| Error::Disconnected)? != 1 {
@@ -146,6 +157,15 @@ async fn launch(address: std::net::SocketAddr, digest: &str) -> Result<()> {
     })
     .await
     .map_err(|_| Error::Timeout)?;
+    if result.is_err() {
+        // A disconnected startup pipe can precede process teardown. Give
+        // the child time to release its image and flush diagnostics.
+        drop(pipe);
+        // SAFETY: the retained handle identifies only our launch child.
+        unsafe {
+            WaitForSingleObject(child.as_raw_handle(), 1000);
+        }
+    }
     result.inspect_err(|_| {
         eprintln!(
             "Background startup failed. Check the idle, empty backend, port and runs/ history."
@@ -259,12 +279,50 @@ impl Preset {
     }
 }
 
+fn receipts(journal: &Path) -> Result<Vec<PathBuf>> {
+    let mut receipts = Vec::new();
+    for name in [
+        "completed.sha256",
+        "preflight-failed.sha256",
+        "recovered.sha256",
+    ] {
+        match fs::symlink_metadata(journal.join(name)) {
+            Ok(_) => receipts.push(checked(journal, name)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => return Err(Error::File),
+        }
+    }
+    Ok(receipts)
+}
+
+// A tray hint only. Full validation still runs under the endpoint reservation.
+pub fn interruption_pending() -> Result<bool> {
+    let exe = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|_| Error::Path)?;
+    let base = exe.parent().ok_or(Error::Path)?;
+    if !base.join("runs").try_exists().map_err(|_| Error::File)? {
+        return Ok(false);
+    }
+    let runs = checked(base, "runs")?;
+    for item in fs::read_dir(&runs).map_err(|_| Error::File)? {
+        let name = item.map_err(|_| Error::File)?.file_name();
+        let root = checked(&runs, name.to_str().ok_or(Error::Path)?)?;
+        let journal = checked(&checked(&root, ".modelrelay")?, "qualification-v1")?;
+        if receipts(&journal)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 // A terminal journal stage alone cannot distinguish drain from process loss.
 // A failed read-only preflight has its own receipt. After startup only
 // successful drain with all admissions completed can close the journal.
-fn history(base: &Path) -> Result<()> {
+fn history(base: &Path, header: &str, recover: bool) -> Result<Option<Pending>> {
+    let mut pending = None;
     match fs::symlink_metadata(base.join("runs")) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         _ => {}
     }
     let runs = checked(base, "runs")?;
@@ -273,23 +331,31 @@ fn history(base: &Path) -> Result<()> {
         let root = checked(&runs, name.to_str().ok_or(Error::Path)?)?;
         let state = checked(&root, ".modelrelay")?;
         let journal = checked(&state, "qualification-v1")?;
-        let digest = crate::recovery::history_hash(
-            File::open(checked(&journal, "history")?).map_err(|_| Error::File)?,
-        )?;
-        let receipt = if journal
-            .join("preflight-failed.sha256")
-            .try_exists()
-            .map_err(|_| Error::File)?
-        {
-            "preflight-failed.sha256"
-        } else {
-            "completed.sha256"
-        };
-        if read(&checked(&journal, receipt)?, 64)? != digest.as_bytes() {
-            return Err(Error::Blocked);
+        let path = checked(&journal, "history")?;
+        let receipts = receipts(&journal)?;
+        match receipts.as_slice() {
+            [receipt] => {
+                let digest =
+                    crate::recovery::history_hash(File::open(path).map_err(|_| Error::File)?)?;
+                if read(receipt, 64)? != digest.as_bytes() {
+                    return Err(Error::Blocked);
+                }
+            }
+            [] if recover && pending.is_none() => {
+                pending = Some(Pending::open(journal, path, header)?)
+            }
+            _ => return Err(Error::Blocked),
         }
     }
-    Ok(())
+    Ok(pending)
+}
+
+fn header(preset: &Preset, pins: &Pins) -> String {
+    let b = &preset.host.config.backends[0];
+    format!(
+        "qualification-v1 {} {} {} {} {} operator exclusive identifier-race experimental-idle cleanup",
+        b.id, b.plugin, b.endpoint, b.sha256, pins.relay_sha256
+    )
 }
 
 pub(crate) fn record_failed_preflight(root: &Path) -> Result<()> {
@@ -333,8 +399,9 @@ pub async fn run_guarded(
         eprintln!("Loopback port {port} is occupied or unavailable. Run modelrelay status and check for another proxy.");
     })?;
     let address = socket.local_addr().map_err(|_| Error::Endpoint)?;
+    let recover = !doctor && pins.desktop.as_ref().is_some_and(desktop::Desktop::service);
     let check_runs = || {
-        history(base).inspect_err(|_| eprintln!("Active, blocked, interrupted or unverifiable run under runs/. Check modelrelay status. Preserve history and independently resolve any outstanding work before archiving the affected run outside runs/."))
+        history(base, &header(&preset, &pins), recover).inspect_err(|_| eprintln!("Active, blocked, interrupted or unverifiable run under runs/. Check modelrelay status. Preserve history. Start can recover a single matching interruption with a cold pinned service. Check operator-*.log for details."))
     };
     check_runs()?;
     let _desktop = pins
@@ -407,6 +474,18 @@ pub async fn background(parent: &str) -> Result<()> {
         .and_then(fs::canonicalize)
         .map_err(|_| Error::Path)?;
     let base = exe.parent().ok_or(Error::Path)?;
+    interruption::init(base)?;
+    let result = serve_operator(base, pipe, expected, port).await;
+    interruption::finish(&result);
+    result
+}
+
+async fn serve_operator(
+    base: &Path,
+    pipe: NamedPipeClient,
+    expected: [u8; 64],
+    port: u16,
+) -> Result<()> {
     let (_guard, digest, mut pins, preset) = preset(base)?;
     if digest.as_bytes() != expected {
         return Err(Error::Integrity);
@@ -418,9 +497,23 @@ pub async fn background(parent: &str) -> Result<()> {
             "Backend already reserved or unavailable. Check modelrelay status before retrying."
         )
     })?;
-    history(base)?;
+    let backend_port = backend.endpoint.port();
+
+    let pending = history(
+        base,
+        &header(&preset, &pins),
+        pins.desktop.as_ref().is_some_and(desktop::Desktop::service),
+    )?;
+    if pending.is_some() {
+        event("recovery_pending");
+    }
     let desktop = if let Some(d) = pins.desktop.take() {
-        Some(d.ensure(backend.endpoint.port()).await?)
+        let run = d.ensure(backend_port, pending.is_some()).await?;
+        if pending.is_some() {
+            run.verify_empty().await?;
+            event("fresh_service_empty");
+        }
+        Some(run)
     } else {
         None
     };
@@ -444,7 +537,7 @@ pub async fn background(parent: &str) -> Result<()> {
         None,
         guard,
         listener,
-        Some((&root, Launch(pipe, desktop))),
+        Some((&root, Launch(pipe, desktop, pending))),
     )
     .await
 }

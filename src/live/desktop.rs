@@ -195,10 +195,13 @@ impl Desktop {
         Ok(file)
     }
 
-    pub async fn ensure(self, port: u16) -> Result<DesktopRun> {
+    pub(super) fn service(&self) -> bool {
+        self.close.as_ref().is_some_and(|c| c.service.is_some())
+    }
+    pub async fn ensure(self, port: u16, recovery: bool) -> Result<DesktopRun> {
         let pins = self.pin()?;
         if self.close.as_ref().is_some_and(|c| c.service.is_some()) {
-            return self.ensure_service(port, pins).await;
+            return self.ensure_service(port, pins, recovery).await;
         }
         let pid = match listener(port)? {
             Some(pid) => Some(pid),
@@ -546,11 +549,20 @@ impl DesktopRun {
 }
 
 impl Desktop {
-    async fn ensure_service(self, port: u16, pins: (File, Option<File>)) -> Result<DesktopRun> {
+    async fn ensure_service(
+        self,
+        port: u16,
+        pins: (File, Option<File>),
+        recovery: bool,
+    ) -> Result<DesktopRun> {
         let c = self.close.as_ref().ok_or(Error::Config)?;
         let v = c.service.as_ref().ok_or(Error::Config)?;
         let initial = listener(port)?;
         let cold = initial.is_none() && self.running()?.is_none();
+        if recovery && !cold {
+            super::event("recovery_requires_service_reset");
+            return Err(Error::Blocked);
+        }
         let (handle, id, pid) = if cold {
             if listener(port)?.is_some() || self.running()?.is_some() {
                 return Err(Error::Busy);
@@ -631,6 +643,26 @@ impl Desktop {
 }
 
 impl DesktopRun {
+    pub(super) fn verify_listener(&self) -> Result<()> {
+        self.verify_runtime()?;
+        if listener(self.port)? != Some(self.pid) {
+            return Err(Error::Unverified);
+        }
+        Ok(())
+    }
+    pub(super) async fn verify_empty(&self) -> Result<()> {
+        let c = self.desktop.close.as_ref().ok_or(Error::Config)?;
+        let v = c.service.as_ref().ok_or(Error::Config)?;
+        for _ in 0..2 {
+            self.verify_listener()?;
+            if tcp(self.port, true)? != Some(self.pid) || c.status(v)? != self.pid {
+                return Err(Error::Unverified);
+            }
+            c.probe()?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        self.verify_listener()
+    }
     fn verify_runtime(&self) -> Result<()> {
         // SAFETY: the retained process handle belongs to this run.
         if crate::control::verified_process(self.pid, &self.desktop.image)?.1 != self.id

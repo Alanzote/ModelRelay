@@ -25,7 +25,7 @@ pub(crate) enum Stage {
 }
 
 impl Stage {
-    fn accepts(self, next: Self) -> bool {
+    pub(crate) fn accepts(self, next: Self) -> bool {
         use Stage::*;
         matches!(
             (self, next),

@@ -111,6 +111,63 @@ class Desktop(unittest.TestCase):
                     invoke(cli, "doctor", "--port", "0")
             self.assertEqual(peer.sessions, 0)
 
+    def test_interrupted_service_recovery(self):
+        with package() as (peer, cli, live):
+            root = cli.parent
+            image = root / "Background.exe"
+            probe = root / "Manager.exe"
+            for path in (image, probe):
+                shutil.copyfile(self.fixture, path)
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                addr = sock.getsockname()
+            endpoint = "%s:%d" % addr
+            configure(live, image, endpoint)
+            file = live / "pins.json"
+            pins = json.loads(file.read_bytes())
+            service = dict(status_args=["status"], start_args=["enable"])
+            service["stop_args"] = ["disable"]
+            pins["desktop"].update(launch_args=["--run-as-service"], close=dict(
+                window_class="NoSuchWindow", probe_image=str(probe),
+                probe_sha256=hashlib.sha256(probe.read_bytes()).hexdigest(),
+                probe_args=["probe"], service=service))
+            file.write_text(json.dumps(pins))
+            (root / "ports").write_text(endpoint + " 127.0.0.1:%d" % peer.server_address[1])
+            (root / "reply").write_text("[]")
+            (root / "require-service").touch()
+            def shutdown_fixture():
+                (root / "exit").touch()
+                for _ in range(120):
+                    if (root / "done").exists():
+                        time.sleep(.2)
+                        return
+                    time.sleep(.04)
+                self.fail("fixture did not exit")
+
+            try:
+                with started(cli):
+                    pass  # context terminates the disposable operator
+                journal = next(root.glob("runs/*/.modelrelay/*/history"))
+                original = journal.read_bytes()
+                receipt = journal.with_name("recovered.sha256")
+                invoke(cli, "start", "--port", "0")  # runtime survived
+                self.assertFalse(receipt.exists())
+                shutdown_fixture()
+                for name in ("exit", "done", "runtime"):
+                    (root / name).unlink()
+                with started(cli) as (client, _):
+                    self.assertEqual(receipt.read_text(), hashlib.sha256(original).hexdigest())
+                    self.assertEqual(journal.read_bytes(), original)
+                    self.assertNotIn("loadModel", peer.calls)
+                    invoke(cli, "stop", "--run", client.run_id, success=True)
+                logs = "".join(f.read_text() for f in root.glob("operator-*.log"))
+                for event in ("ready", "recovery_requires_service_reset", "recovery_verified",
+                              "stop_requested", "drain_complete", "exit_ok"):
+                    self.assertIn(event, logs)
+                invoke(cli, "doctor", "--port", "0", success=True)
+            finally:
+                shutdown_fixture()
+
     def test_controlled_listener(self):
         for mode in ("cold", "restored", "changed", "preserve", "external"):
             with self.subTest(mode=mode), package() as (peer, cli, live):

@@ -2,6 +2,12 @@
 
 Reviewed 2026-12-18 after local deployment of the v2.5 skills release from `7550e96`. The operator and tray were left running on the new build, idle on loopback port 1236 with no model loaded. The regular inspection plugin remains read-only and legacy qualification retains its limits.
 
+## Operator recovery deployed 2026-12-18
+
+A later run ended at serving without a completion receipt. The termination cause remains unknown. The user shut down LM Studio during recovery attempts. The [new startup path](docs/operator-cli.md#recovery-after-a-forced-exit) started the pinned service cold and reconciled that journal. The original history SHA-256 was unchanged and matched the recovery receipt. Local lifecycle events confirmed two empty probes, recovery and readiness. Tray reopened, operator idle and unblocked on loopback 1236, backend on loopback 1234, independent inventory empty. Prior binaries backed up, installed hashes matched staging and Defender reported no threats.
+
+Formatting, Clippy, 15 root Rust tests and 34 isolated Windows checks passed, including forced operator termination, surviving service refusal and cold recovery. Earlier fixture runs exposed stale synthetic status and a child exit race. The final suite passed after fixing both. Physical reboot, live inference and interactive tray recovery labels NOT RUN. Recovery occurs on Start. A surviving backend still requires independent resolution.
+
 ## Current goal
 
 **[v2.5 bounded assignments](docs/project-skills.md#bound-each-task) | deployed locally, 2026-12-18.** Manifest `adc539a38bd45a2fba3ad68ab8b72c2e24505432aabe0dcbca46eb84310cf3de`. Finite task allowances, evidence checkpoints, reread and loop rules are advisory. pilot project had no active or pending native tasks at update. The CLI and independent file hashes verified all three managed skills after the v2.4 upgrade. Existing conversations were untouched. Reload the Architect skill before new work. Live T3 reload, compliance, timing improvements and pending-work behavior NOT RUN.

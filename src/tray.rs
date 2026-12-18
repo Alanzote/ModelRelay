@@ -66,6 +66,7 @@ type Snapshot = Result<Option<Status>>;
 async fn inspect() -> Snapshot {
     let ids = control::runs()?;
     match ids.as_slice() {
+        [] if live::interruption_pending()? => Err(Error::Blocked),
         [] => Ok(None),
         [id] => {
             let s = control::request(id, false).await?;
@@ -117,6 +118,8 @@ async fn change(action: u32, id: Option<String>, mut port: u16) -> Result<()> {
 
 fn describe(view: &Snapshot) -> (&'static str, TrayIcon, String) {
     match view {
+        Err(Error::Blocked) => ("Recovery required", TrayIcon::Error,
+            "An operator run has no receipt. Start can recover after a full backend shutdown with a pinned service and empty inventory. Preserve history and check operator-*.log if recovery fails.".into()),
         Err(e) => (
             "Unknown",
             TrayIcon::Error,
@@ -267,6 +270,7 @@ impl Tray {
         {
             return (
                 match self.action {
+                    START if matches!(self.view, Err(Error::Blocked)) => "Recovering",
                     START => "Start pending",
                     STOP => "Stop pending",
                     RESTART => "Restart pending",
@@ -376,7 +380,7 @@ impl Tray {
                 (
                     START,
                     "&Start".into(),
-                    idle && matches!(self.view, Ok(None)),
+                    idle && matches!(self.view, Ok(None) | Err(Error::Blocked)),
                 ),
                 (STOP, "S&top".into(), idle && can_stop),
                 (RESTART, "R&estart".into(), idle && can_stop && can_restart),

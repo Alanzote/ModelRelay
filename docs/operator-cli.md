@@ -159,6 +159,16 @@ Replace `RUN_ID` with the exact identifier. A process ID or port can be reused. 
 
 The server closes admission, rejects queued work and gives the active response up to ten seconds to finish. A timed-out drain returns an error. The stop command checks that the targeted process exited successfully. A successful stop does not certify external backend idleness. A stale ID, another Windows user or another executable path cannot select the original process.
 
+## Recovery after a forced exit
+
+When the tray shows **Recovery required**, choose **Start** or run `modelrelay start --port 1236`. Opening the tray alone leaves the backend alone. Offline doctor still reports unfinished history.
+
+For one unsealed operator journal matching the reviewed configuration and plugin, startup validates the recorded transitions and requires the pinned service to be fully down. Under the endpoint reservation it starts a fresh process, checks listener ownership, probes twice for empty inventory and idle connections, and runs normal plugin preflight. It rechecks the listener before writing `recovered.sha256` beside the unchanged history. The interrupted request has unknown outcome and is never replayed.
+
+If the service survived, resolve outstanding work and shut it down normally when safe before retrying. Closing its HTTP listener alone is insufficient. Preserve all journals. Multiple unfinished runs, torn records, receipt mismatches and unverified backends require independent review.
+
+After launch authentication, check `operator-<Unix milliseconds>-<PID>.log` beside the executable for timestamped startup, recovery, ready, block, drain, panic location and exit events. Forced termination may leave no exit event. This alone cannot identify the cause. Keep logs private with the run folders.
+
 ## Operator timeouts and recovery
 
 The v2.4 operator starts a fresh preparation window at admission. A long queue wait leaves the full inference window available.
@@ -182,7 +192,7 @@ Use `modelrelay status`, tray Details or the `blocked_reason` field in status JS
 | No running instance | Check the original terminal. A server that already exited has no control pipe. |
 | Multiple candidates | Use the run ID from the startup hint. Verify the listener and mode with `status --run RUN_ID`. |
 | Unverified or disconnected | Use the same executable path and Windows account that started the server. A copied binary is a separate controller. |
-| Blocked after restart | Keep the directory and history intact. Inspect the previous operation before considering recovery. |
+| Blocked after restart | Keep history intact. See [forced exit recovery](#recovery-after-a-forced-exit). |
 | Port in use | Choose a different simulation port or omit `--port` for automatic selection. |
 
 ## Live qualification
