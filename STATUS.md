@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## Ignored baseline deployed | 2026-12-18
+
+After pilot project Architect and descendants settled, backed up the previous binaries and user receipt. Updated the user command and portable verifier from 7e4cd47. Both installed hashes and command resolution from pilot project matched SHA-256 `93729995dd7e8b64973690a45e6ee30dd84def44972b3a8c818e74a3cc35fe21`.
+
+Live standalone OpenCode 2.5.1 used the existing local Architect route in a disposable Git project with ignored skills and a build fixture. With permissions limited to the Architect skill and exact preflight command, the model loaded v2.6 and invoked the verifier by name. Shell output and the final reply matched the independently computed plan ID. Two completed requests, two reuses, zero failures and zero transitions. Separate synthetic completion evidence passed before a same-size ignored file change caused rejection. Removed the temporary project. Relay and independent backend checks showed idle, zero queued, unblocked. T3 delegation and live Developer settlement NOT RUN.
+
 ## Ignored baseline candidate | 2026-12-18
 
 The staged Windows verifier accepted two read-only synthetic preflights in the existing pilot project checkout, including ignored assets, local tools and build output. They returned the same ID in 2.86 and 2.80 seconds. No dispatch or checkout edits. All 11 verifier groups, 15 Rust tests, formatting and strict Clippy passed. Real agent settlement NOT RUN. User command replacement deferred during active research. See [baseline requirements](docs/v26.md#freeze-before-dispatch).
