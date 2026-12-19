@@ -169,6 +169,77 @@ class Acceptance(unittest.TestCase):
         self.plan["firstDispatch"] -= 60
         self.invoke(2, True)
 
+    def ignored_tree(self):
+        (self.repo / ".git/info/exclude").write_bytes(b"local/\n*.tmp\n")
+        local = self.repo / "local"
+        local.mkdir()
+        asset = local / "existing asset.bin"
+        asset.write_bytes(b"\0original")
+        return asset
+
+    def test_ignored_baseline_and_drift(self):
+        asset = self.ignored_tree()
+        before = self.invoke()["plan"]
+        self.implement()
+        self.assertEqual(before, self.pin)
+        self.invoke(result=True)
+        original = asset.stat()
+        asset.write_bytes(b"\0modified")
+        os.utime(asset, ns=(original.st_atime_ns, original.st_mtime_ns))
+        self.invoke(1, True)
+        asset.write_bytes(b"\0original")
+        renamed = asset.rename(asset.with_name("renamed"))
+        self.invoke(1, True)
+        renamed.unlink()
+        self.invoke(1, True)
+        asset.write_bytes(b"\0original")
+        extra = self.repo / "unexpected.tmp"
+        extra.write_bytes(b"extra")
+        self.invoke(1, True)
+        extra.unlink()
+        self.invoke(result=True)
+
+    def test_ignored_create_requires_absent_target(self):
+        self.ignored_tree()
+        for group in ("operations", "needs"):
+            self.plan[group][0]["path"] = "local/existing asset.bin"
+        self.invoke(1)
+        for group in ("operations", "needs"):
+            self.plan[group][0]["path"] = "local/new.cpp"
+        self.e["changes"] = self.plan["needs"]
+        self.pin = self.invoke()["plan"]
+        self.e["plan"] = self.pin
+        (self.repo / "local/new.cpp").write_bytes(b"suite")
+        (self.repo / "CMakeLists.txt").write_bytes(b"registered")
+        self.invoke(result=True)
+
+    @unittest.skipUnless(os.name == "nt", "Windows junction")
+    def test_ignored_junction_is_opaque(self):
+        asset = self.ignored_tree()
+        link = asset.parent / "junction"
+        outside = self.repo.parent / "outside"
+        outside.mkdir()
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                        "New-Item -ItemType Junction -Path local/junction -Target ../outside | Out-Null"],
+                       cwd=self.repo, check=True)
+        self.assertTrue(link.exists())
+        self.implement()
+        (outside / "other").write_bytes(b"outside")
+        self.invoke(result=True)
+        link.rmdir()
+        self.invoke(1, True)
+
+    def test_ordinary_dirt_remains_blocked(self):
+        self.ignored_tree()
+        extra = self.repo / "not-ignored"
+        extra.write_bytes(b"user")
+        self.invoke(1)
+        extra.unlink()
+        (self.repo / "old.cpp").write_bytes(b"user")
+        self.invoke(1)
+        self.git("add", "old.cpp")
+        self.invoke(1)
+
     def test_unauthorized_effects(self):
         self.implement()
         extra = self.repo / "extra"

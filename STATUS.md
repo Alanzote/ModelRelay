@@ -1,5 +1,9 @@
 # ModelRelay status
 
+## Ignored baseline candidate | 2026-12-18
+
+The staged Windows verifier accepted two read-only synthetic preflights in the existing pilot project checkout, including ignored assets, local tools and build output. They returned the same ID in 2.86 and 2.80 seconds. No dispatch or checkout edits. All 11 verifier groups, 15 Rust tests, formatting and strict Clippy passed. Real agent settlement NOT RUN. User command replacement deferred during active research. See [baseline requirements](docs/v26.md#freeze-before-dispatch).
+
 ## pilot project verifier discovery | 2026-12-18
 
 The portable bundle left the executable outside PATH. Installed the [user command](docs/v26.md#make-the-command-discoverable-on-windows) with a matching SHA-256 receipt. PowerShell and Git Bash resolved it from pilot project. The installed release passed a disposable plan and result check. Seven verifier groups and 15 workspace tests passed. The active research batch, project files and original portable release were untouched. Native agent invocation NOT RUN. The main pilot project checkout contains ignored local data that preflight treats as untracked. Implementation requires a clean isolated baseline.

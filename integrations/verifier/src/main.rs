@@ -95,27 +95,37 @@ fn git(args: &[&str]) -> Result<String> {
     require(out.status.success(), "git")?;
     String::from_utf8(out.stdout).map_err(|_| "encoding")
 }
-fn pin(bytes: &[u8]) -> Result<String> {
+// Drain stdout concurrently with the path list to avoid filling either pipe.
+fn git_input(args: &[&str], input: &[u8], no_match: bool) -> Result<String> {
     use std::process::Stdio;
     let mut child = Command::new("git")
-        .args(["hash-object", "--stdin"])
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|_| "git")?;
-    child
-        .stdin
-        .take()
-        .ok_or("pipe")?
-        .write_all(bytes)
-        .map_err(|_| "pipe")?;
-    let out = child.wait_with_output().map_err(|_| "git")?;
-    require(out.status.success(), "git")?;
-    Ok(String::from_utf8(out.stdout)
-        .map_err(|_| "encoding")?
+    let mut stdin = child.stdin.take().ok_or("pipe")?;
+    let out = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(input));
+        let out = child.wait_with_output().map_err(|_| "git")?;
+        writer.join().map_err(|_| "pipe")?.map_err(|_| "pipe")?;
+        Ok(out)
+    })?;
+    require(
+        out.status.success() || (no_match && out.status.code() == Some(1) && out.stdout.is_empty()),
+        "git",
+    )?;
+    String::from_utf8(out.stdout).map_err(|_| "encoding")
+}
+
+fn pin(bytes: &[u8]) -> Result<String> {
+    Ok(git_input(&["hash-object", "--stdin"], bytes, false)?
         .trim()
         .into())
 }
+
+mod baseline;
 
 fn regular(path: &str) -> Result<()> {
     for p in Path::new(path)
@@ -173,14 +183,6 @@ fn changes(cached: bool) -> Result<BTreeSet<Change>> {
             op: op.into(),
             path: fields.next().ok_or("git-format")?.into(),
         });
-    }
-    if !cached {
-        for path in git(&["ls-files", "--others", "-z"])?.split_terminator('\0') {
-            result.insert(Change {
-                op: "create".into(),
-                path: path.into(),
-            });
-        }
     }
     Ok(result)
 }
@@ -444,7 +446,7 @@ fn run() -> Result<(String, usize)> {
     let bytes = fs::read(&args[1]).map_err(|_| "input")?;
     let plans: Vec<Plan> = records(&bytes, "assignment-json")?;
     let now = args[2].parse().map_err(|_| "clock")?;
-    let id = pin(&bytes)?;
+
     validate_batch(
         &plans,
         if args.len() == 3 {
@@ -453,7 +455,20 @@ fn run() -> Result<(String, usize)> {
             plans.first().ok_or("empty")?.first_dispatch
         },
     )?;
-    let actual = changes(false)?;
+    if args.len() == 3 {
+        for grant in plans.iter().flat_map(|p| &p.operations) {
+            if grant.op == "create" {
+                // Check with the filesystem's own case and alias rules.
+                require(
+                    !Path::new(&grant.path)
+                        .try_exists()
+                        .map_err(|_| "metadata")?,
+                    "create-target-exists",
+                )?;
+            }
+        }
+    }
+    let mut actual = changes(false)?;
     let staged = changes(true)?;
     require(staged.is_subset(&actual), "index-divergence")?;
     if !staged.is_empty() {
@@ -472,11 +487,14 @@ fn run() -> Result<(String, usize)> {
             "index-divergence",
         )?;
     }
+    let snapshot = baseline::observe(&plans, &mut actual)?;
+    let id =
+        pin(&serde_json::to_vec(&("ignored-v1", pin(&bytes)?, snapshot)).map_err(|_| "encoding")?)?;
     if args.len() == 3 {
         require(actual.is_empty(), "dirty-baseline")?;
         return Ok((id, 0));
     }
-    require(args[3] == id, "plan-changed")?;
+    require(args[3] == id, "plan-or-ignored-baseline-changed")?;
     let evidence: Vec<Evidence> =
         records(&fs::read(&args[4]).map_err(|_| "input")?, "evidence-json")?;
     require(
@@ -499,11 +517,11 @@ fn run() -> Result<(String, usize)> {
     Ok((id, deviations))
 }
 const HELP: &str = "ModelRelay v2.6 standalone implementation verifier (shell executable)
-Root Architect only. Run from the clean, isolated Git root. Keep JSON outside it.
+Root Architect only. Run from the idle Git root with clean tracked files. Keep JSON outside it.
 Before dispatch: modelrelay-verify plan ASSIGNMENT.json UTC_SECONDS
 After settlement: modelrelay-verify result ASSIGNMENT.json UTC_SECONDS PLAN_ID EVIDENCE.json
 Use current Unix seconds each time. Preserve the original assignment bytes and
-the plan ID returned by preflight. Ignored untracked files also count.
+the plan ID returned by preflight. Existing ignored files are frozen. Use out-of-tree builds.
 Require exit 0 and JSON ok=true for each check. Stop on missing or failed
 verification. Manual review cannot replace either check. Independently verify
 authority, semantics, tests and native settlement. See docs/v26.md in ModelRelay.";
