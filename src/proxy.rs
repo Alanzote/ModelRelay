@@ -70,6 +70,15 @@ impl Deadline {
             partial_event: false,
         }
     }
+    // Never reset a disconnect observed during preparation when arming the
+    // inference timer. The caller holds the same lock as Downstream.
+    fn begin_inference(&mut self, now: Instant) -> bool {
+        if self.disconnected {
+            return false;
+        }
+        *self = Self::inference(now);
+        true
+    }
     fn progress(&mut self, now: Instant) {
         if let Some(end) = self.absolute
             && now < self.at
@@ -872,15 +881,12 @@ async fn handle(
     let instance = lease.prepare(target).await?;
     if clock
         .as_ref()
-        .is_some_and(|c| c.lock().unwrap().disconnected)
+        .is_some_and(|c| !c.lock().unwrap().begin_inference(Instant::now()))
     {
         lease.finish(true).await?;
         return Err(Error::Cancelled);
     }
     lease.reason = BlockReason::InferenceFailedOrCancelled;
-    if let Some(c) = &clock {
-        *c.lock().unwrap() = Deadline::inference(Instant::now());
-    }
     fields.insert("model".to_owned(), raw(instance)?);
     let body = serde_json::to_vec(&fields).map_err(|_| Error::Config)?;
     drop(fields);
@@ -1039,6 +1045,18 @@ impl<'de> Deserialize<'de> for Fields {
 #[cfg(test)]
 mod deadline_tests {
     use super::*;
+    #[test]
+    fn preparing_disconnect_survives_phase_change() {
+        let now = Instant::now();
+        let mut d = Deadline::preparation(now);
+        d.disconnected = true;
+        assert!(!d.begin_inference(now));
+        assert!(d.disconnected);
+        assert_eq!(d.reason, Some(BlockReason::PreparationTimeout));
+        let mut connected = Deadline::preparation(now);
+        assert!(connected.begin_inference(now));
+        assert_eq!(connected.reason, Some(BlockReason::FirstBodyTimeout));
+    }
     #[test]
     fn bounded_phases_and_no_late_refresh() {
         let now = Instant::now();
