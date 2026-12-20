@@ -51,6 +51,7 @@ pub(crate) struct Metrics {
     pub active_profile: Option<String>,
     pub phase: Phase,
     pub load_progress: Option<u8>,
+    pub phase_chunks: u64,
     #[serde(skip)]
     pub phase_since: Option<Instant>,
     pub failed: u64,
@@ -82,6 +83,7 @@ impl Metrics {
         } else {
             None
         };
+        self.phase_chunks = 0;
         self.phase_since = if phase == Phase::Idle {
             None
         } else {
@@ -510,6 +512,15 @@ impl Scheduler {
             m.set_phase(Phase::Generating, None);
         }
     }
+    pub fn add_generating_chunks(&self, count: u64) {
+        if count == 0 {
+            return;
+        }
+        let mut m = self.stats.lock().unwrap();
+        if m.phase == Phase::Generating {
+            m.phase_chunks = m.phase_chunks.saturating_add(count);
+        }
+    }
     pub fn begin_draining(&self) {
         let mut m = self.stats.lock().unwrap();
         if matches!(m.phase, Phase::PromptProcessing | Phase::Generating) {
@@ -635,23 +646,65 @@ mod tests {
         assert_eq!(m.load_progress, Some(0));
         m.load_progress = Some(42);
         assert_eq!(
-            format_phase(m.phase, m.active_profile.as_deref(), m.load_progress, 9500).as_deref(),
+            format_phase(
+                m.phase,
+                m.active_profile.as_deref(),
+                m.load_progress,
+                m.phase_chunks,
+                9500
+            )
+            .as_deref(),
             Some("loading developer 42% (9s)")
         );
         m.set_phase(Phase::PromptProcessing, None);
         assert_eq!(m.active_profile.as_deref(), Some("developer"));
         assert_eq!(m.load_progress, None);
+        assert_eq!(m.phase_chunks, 0);
         assert_eq!(
-            format_phase(m.phase, m.active_profile.as_deref(), m.load_progress, 12000).as_deref(),
+            format_phase(
+                m.phase,
+                m.active_profile.as_deref(),
+                m.load_progress,
+                m.phase_chunks,
+                12000
+            )
+            .as_deref(),
             Some("prompt processing developer (12s)")
         );
+        m.set_phase(Phase::Generating, None);
+        m.phase_chunks = 1;
+        assert_eq!(
+            format_phase(
+                m.phase,
+                m.active_profile.as_deref(),
+                m.load_progress,
+                m.phase_chunks,
+                400
+            )
+            .as_deref(),
+            Some("generating developer (1 chunk)")
+        );
+        m.phase_chunks = 142;
+        assert_eq!(
+            format_phase(
+                m.phase,
+                m.active_profile.as_deref(),
+                m.load_progress,
+                m.phase_chunks,
+                18_200
+            )
+            .as_deref(),
+            Some("generating developer (142 chunks, 18s)")
+        );
         let snap = m.snapshot_json();
-        assert_eq!(snap["phase"], "prompt_processing");
+        assert_eq!(snap["phase"], "generating");
         assert_eq!(snap["active_profile"], "developer");
+        assert_eq!(snap["phase_chunks"], 142);
         assert!(snap["phase_elapsed_ms"].is_u64());
         m.set_phase(Phase::Idle, None);
         assert_eq!(m.active_profile, None);
         assert_eq!(m.load_progress, None);
-        assert_eq!(format_phase(m.phase, None, None, 0), None);
+        assert_eq!(m.phase_chunks, 0);
+        assert_eq!(format_phase(m.phase, None, None, 0, 0), None);
     }
 }

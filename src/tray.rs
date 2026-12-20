@@ -140,6 +140,7 @@ fn describe(view: &Snapshot) -> (String, TrayIcon, String) {
                 s.phase,
                 s.active_profile.as_deref(),
                 s.load_progress,
+                s.phase_chunks,
                 s.phase_elapsed_ms,
             );
             let (name, icon) = if s.draining {
@@ -582,6 +583,7 @@ mod tests {
             active_profile: None,
             phase: control::Phase::Idle,
             load_progress: None,
+            phase_chunks: 0,
             phase_elapsed_ms: 0,
             active,
             queued,
@@ -616,6 +618,18 @@ mod tests {
         assert_eq!(actual, "Busy (loading developer 64% (12s))");
         assert_eq!(icon as u16, 2);
         assert!(details.contains("Activity: loading developer 64% (12s)"));
+
+        let mut generating = state(1, 0, false, false);
+        if let Ok(Some(ref mut s)) = generating {
+            s.active_profile = Some("architect".into());
+            s.phase = control::Phase::Generating;
+            s.phase_chunks = 58;
+            s.phase_elapsed_ms = 7_400;
+        }
+        let (actual, icon, details) = describe(&generating);
+        assert_eq!(actual, "Busy (generating architect (58 chunks, 7s))");
+        assert_eq!(icon as u16, 2);
+        assert!(details.contains("Activity: generating architect (58 chunks, 7s)"));
     }
 
     #[test]

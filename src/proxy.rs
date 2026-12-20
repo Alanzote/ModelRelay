@@ -242,7 +242,13 @@ fn terminal_choice(choice: &serde_json::Value) -> bool {
 }
 // Qualification admits the single-choice OpenAI-compatible stream shape.
 // Usage can be attached to the final choice or sent in a separate event.
-fn event(line: &[u8], finished: &mut bool, done: &mut bool, progress: &mut bool) -> bool {
+fn event(
+    line: &[u8],
+    finished: &mut bool,
+    done: &mut bool,
+    progress: &mut bool,
+    chunks: &mut u64,
+) -> bool {
     let Some(data) = line.strip_prefix(b"data:") else {
         return false;
     };
@@ -262,26 +268,31 @@ fn event(line: &[u8], finished: &mut bool, done: &mut bool, progress: &mut bool)
         Some([choice]) if !*finished && choice.is_object() => {
             *finished = terminal_choice(choice);
             let delta = &choice["delta"];
-            *progress |= *finished
-                || ["content", "reasoning_content", "reasoning", "refusal"]
-                    .iter()
-                    .any(|key| delta[key].as_str().is_some_and(|s| !s.is_empty()))
+            let has_delta = ["content", "reasoning_content", "reasoning", "refusal"]
+                .iter()
+                .any(|key| delta[key].as_str().is_some_and(|s| !s.is_empty()))
                 || delta["tool_calls"]
                     .as_array()
                     .is_some_and(|v| !v.is_empty())
                 || delta["function_call"].is_object();
+            if has_delta {
+                *chunks = chunks.saturating_add(1);
+            }
+            *progress |= *finished || has_delta;
             *finished || (choice["finish_reason"].is_null() && choice["delta"].is_object())
         }
         _ => false,
     }
 }
 impl Completion {
-    fn observe(&mut self, bytes: &[u8]) -> bool {
+    fn observe(&mut self, bytes: &[u8]) -> (bool, u64) {
         let mut progress = false;
+        let mut chunks = 0u64;
         match self {
             Self::Invalid => (),
             Self::Json(body) if body.len() + bytes.len() <= 8 * 1024 * 1024 => {
                 progress = !bytes.trim_ascii().is_empty();
+                chunks = u64::from(progress);
                 body.extend_from_slice(bytes)
             }
             Self::Json(_) => *self = Self::Invalid,
@@ -297,22 +308,22 @@ impl Completion {
                         if data.is_empty() {
                             *terminated = *done;
                         } else if !data.starts_with(b":")
-                            && (*done || !event(data, finished, done, &mut progress))
+                            && (*done || !event(data, finished, done, &mut progress, &mut chunks))
                         {
                             *self = Self::Invalid;
-                            return false;
+                            return (false, 0);
                         }
                         line.clear();
                     } else if line.len() < 1024 * 1024 {
                         line.push(b)
                     } else {
                         *self = Self::Invalid;
-                        return false;
+                        return (false, 0);
                     }
                 }
             }
         }
-        progress
+        (progress, chunks)
     }
     fn complete(&self) -> bool {
         match self {
@@ -960,10 +971,13 @@ async fn handle(
     let body = body.map_frame(move |frame| {
         if let Some(bytes) = frame.data_ref() {
             if let Some(c) = &completion {
-                let progress = c.lock().unwrap().observe(bytes);
-                if progress && !generating {
-                    generating = true;
-                    scheduler_for_frame.begin_generating();
+                let (progress, chunks) = c.lock().unwrap().observe(bytes);
+                if progress {
+                    if !generating {
+                        generating = true;
+                        scheduler_for_frame.begin_generating();
+                    }
+                    scheduler_for_frame.add_generating_chunks(chunks);
                 }
                 if let Some(clock) = &clock {
                     let mut d = clock.lock().unwrap();
@@ -978,9 +992,12 @@ async fn handle(
                         d.bound_fragment();
                     }
                 }
-            } else if !generating && !bytes.is_empty() {
-                generating = true;
-                scheduler_for_frame.begin_generating();
+            } else if !bytes.is_empty() {
+                if !generating {
+                    generating = true;
+                    scheduler_for_frame.begin_generating();
+                }
+                scheduler_for_frame.add_generating_chunks(1);
             }
         }
         frame
@@ -1099,12 +1116,25 @@ mod deadline_tests {
             done: false,
             terminated: false,
         };
-        assert!(!c.observe(b": ping\r\n\r\ndata: {\"choices\":[{\"delta\":{}}]}\n\n"));
-        assert!(!c.observe(br#"data: {"choices":[{"delta":{"reasoning_content":"#));
-        assert!(c.observe(b"\"x\"}}]}\n\n"));
-        assert!(!c.observe(b": keepalive\n\n"));
-        assert!(
-            c.observe(b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+        assert_eq!(
+            c.observe(b": ping\r\n\r\ndata: {\"choices\":[{\"delta\":{}}]}\n\n"),
+            (false, 0)
+        );
+        assert_eq!(
+            c.observe(br#"data: {"choices":[{"delta":{"reasoning_content":"#),
+            (false, 0)
+        );
+        assert_eq!(c.observe(b"\"x\"}}]}\n\n"), (true, 1));
+        assert_eq!(
+            c.observe(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n"
+            ),
+            (true, 2)
+        );
+        assert_eq!(c.observe(b": keepalive\n\n"), (false, 0));
+        assert_eq!(
+            c.observe(b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
+            (true, 0)
         );
         assert!(c.complete());
     }

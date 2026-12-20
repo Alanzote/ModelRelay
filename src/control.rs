@@ -19,7 +19,7 @@ use tokio::{
     time::timeout,
 };
 use windows_sys::Win32::{
-    Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0},
+    Foundation::{ERROR_PIPE_BUSY, FILETIME, HANDLE, WAIT_OBJECT_0},
     Security::*,
     System::{Console::*, Pipes::*, Threading::*},
 };
@@ -164,6 +164,7 @@ pub fn format_phase(
     phase: Phase,
     profile: Option<&str>,
     load_progress: Option<u8>,
+    phase_chunks: u64,
     elapsed_ms: u64,
 ) -> Option<String> {
     let label = match phase {
@@ -186,7 +187,14 @@ pub fn format_phase(
         text.push_str(&format!(" {pct}%"));
     }
     let secs = elapsed_ms / 1000;
-    if secs > 0 {
+    if phase == Phase::Generating && phase_chunks > 0 {
+        let unit = if phase_chunks == 1 { "chunk" } else { "chunks" };
+        if secs > 0 {
+            text.push_str(&format!(" ({phase_chunks} {unit}, {secs}s)"));
+        } else {
+            text.push_str(&format!(" ({phase_chunks} {unit})"));
+        }
+    } else if secs > 0 {
         text.push_str(&format!(" ({secs}s)"));
     }
     Some(text)
@@ -207,6 +215,8 @@ pub struct Status {
     pub phase: Phase,
     #[serde(default)]
     pub load_progress: Option<u8>,
+    #[serde(default)]
+    pub phase_chunks: u64,
     #[serde(default)]
     pub phase_elapsed_ms: u64,
     pub active: usize,
@@ -257,6 +267,7 @@ impl Control {
         options.first_pipe_instance(false);
         let run = id.clone();
         let closing = s.closing.clone();
+        let slots = Arc::new(tokio::sync::Semaphore::new(8));
         let task = tokio::spawn(async move {
             loop {
                 if let Err(error) = pipe.connect().await {
@@ -272,12 +283,19 @@ impl Control {
                 let Ok(next) = options.create(&name) else {
                     break;
                 };
-                let _ = timeout(
-                    Duration::from_secs(1),
-                    exchange(&mut pipe, &run, &s, listener),
-                )
-                .await;
-                pipe = next;
+                let mut accepted = std::mem::replace(&mut pipe, next);
+                if let Ok(permit) = slots.clone().try_acquire_owned() {
+                    let run = run.clone();
+                    let s = s.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let _ = timeout(
+                            Duration::from_secs(1),
+                            exchange(&mut accepted, &run, &s, listener),
+                        )
+                        .await;
+                    });
+                }
             }
         });
         Ok(Self {
@@ -314,6 +332,7 @@ async fn exchange(
             active_profile: m.active_profile.clone(),
             phase: m.phase,
             load_progress: m.load_progress,
+            phase_chunks: m.phase_chunks,
             phase_elapsed_ms: m.phase_elapsed_ms(),
             active: m.active,
             queued: m.queued,
@@ -351,13 +370,28 @@ pub fn runs() -> Result<Vec<String>> {
     ids.dedup();
     Ok(ids)
 }
+async fn open_pipe_with_retry(
+    target: &str,
+) -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        match ClientOptions::new().open(target) {
+            Ok(pipe) => return Ok(pipe),
+            Err(error)
+                if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(_) => return Err(Error::Disconnected),
+        }
+    }
+}
 pub async fn request(id: &str, stop: bool) -> Result<Status> {
     if !runs()?.iter().any(|run| run == id) {
         return Err(Error::Unverified);
     }
-    let mut pipe = ClientOptions::new()
-        .open(pipe_name(id))
-        .map_err(|_| Error::Disconnected)?;
+    let mut pipe = open_pipe_with_retry(&pipe_name(id)).await?;
     let (process, actual) = peer(pipe.as_raw_handle(), true)?;
     if actual != id {
         return Err(Error::Unverified);
@@ -412,4 +446,40 @@ pub async fn request(id: &str, stop: bool) -> Result<Status> {
         .map_err(|_| Error::Launch)??;
     }
     Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_pipe_client_retries_and_succeeds() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let name = format!(r"\\.\pipe\ModelRelay-test-busy-{}", std::process::id());
+            let mut opts = ServerOptions::new();
+            opts.reject_remote_clients(true);
+            let mut s1 = opts.first_pipe_instance(true).create(&name).unwrap();
+            let server_name = name.clone();
+            let server = tokio::spawn(async move {
+                s1.connect().await.unwrap();
+                let mut s2 = opts
+                    .first_pipe_instance(false)
+                    .create(&server_name)
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                let _ = s1.write_u8(1).await;
+                s2.connect().await.unwrap();
+                let _ = s2.write_u8(2).await;
+            });
+            let c1 = ClientOptions::new().open(&name).unwrap();
+            let mut c2 = open_pipe_with_retry(&name).await.unwrap();
+            assert_eq!(c2.read_u8().await.unwrap(), 2);
+            drop(c1);
+            server.await.unwrap();
+        });
+    }
 }

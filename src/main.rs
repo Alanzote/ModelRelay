@@ -38,16 +38,40 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
     let rt = runtime()?;
     if action == "watch" {
         let mut last = std::collections::BTreeMap::new();
+        let mut transient_errors = 0u8;
         eprintln!(
             "Watching for changes. Ctrl+C exits the monitor and leaves the background relay running."
         );
         loop {
+            let mut retry_soon = false;
             for id in &targets {
-                let s = rt.block_on(control::request(id, false))?;
+                let s = match rt.block_on(control::request(id, false)) {
+                    Ok(status) => {
+                        transient_errors = 0;
+                        status
+                    }
+                    Err(err @ (Error::Disconnected | Error::Unverified | Error::Timeout)) => {
+                        let available = control::runs()?;
+                        if !targets.iter().all(|t| available.contains(t)) {
+                            println!(
+                                "Run no longer available. Check the stop result for cleanup status."
+                            );
+                            return Ok(());
+                        }
+                        transient_errors = transient_errors.saturating_add(1);
+                        if transient_errors >= 4 {
+                            return Err(err);
+                        }
+                        retry_soon = true;
+                        break;
+                    }
+                    Err(err) => return Err(err),
+                };
                 let phase = control::format_phase(
                     s.phase,
                     s.active_profile.as_deref(),
                     s.load_progress,
+                    s.phase_chunks,
                     s.phase_elapsed_ms,
                 )
                 .map(|p| format!(" | {p}"))
@@ -71,7 +95,11 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
                     last.insert(id, line);
                 }
             }
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(if retry_soon {
+                Duration::from_millis(250)
+            } else {
+                Duration::from_secs(1)
+            });
             let available = control::runs()?;
             if !targets.iter().all(|id| available.contains(id)) {
                 println!("Run no longer available. Check the stop result for cleanup status.");
@@ -112,6 +140,7 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
                 s.phase,
                 s.active_profile.as_deref(),
                 s.load_progress,
+                s.phase_chunks,
                 s.phase_elapsed_ms,
             )
             .map(|p| format!("\nActivity: {p}"))
