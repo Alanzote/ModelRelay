@@ -1,5 +1,17 @@
 # ModelRelay status
 
+## Local diagnostics offline implementation | 2026-12-20
+
+Implemented in `e0f7670` after the pilot project retrospective. [Usage and interpretation](docs/diagnostics.md). Off is the default. Standard records typed request and lifecycle rows. Detailed enables a built-in monitor through the public Rust sensor contract. Request timestamps and hardware sample timestamps share one monotonic origin. These changes do not establish why the historical cold requests were slower.
+
+**Measured with disposable fixtures.** Formatting, strict workspace Clippy, locked offline Rust tests, fixture/plugin checks, Windows resource tests, simulation, inspection, native routing, supervised routing, diagnostics, operator CLI in an isolated namespace, port bridge, role, verifier, Alpha, skills and receipt suites passed across separate invocations. Independent diagnostics checks used authenticated run IDs, temporary storage and synthetic peers. They verified byte-exact tool and reasoning SSE, numeric usage and cache extraction, absence of sentinels, startup, reuse, transition, storage failure, rotation, export and automatic shutdown summary. Unit tests covered reload, tray action mapping and pending state, CPU deltas, optional sensors, mock active-work sampling and a stalled channel (256 accepted and 9,744 dropped in 10,000 attempts).
+
+**Overhead smoke check.** One debug simulation used a 135,343-byte JSON request with 128 synthetic messages and fixed SSE. Four blocks each discarded the first request and timed 25 more from send through body read. Median times in sequence were Off 16.85 ms, Standard 16.72 ms, Standard 16.49 ms and Off 9.05 ms. Both Standard blocks reported zero drops. Concurrent test activity and changing baseline preclude a reliable overhead estimate.
+
+**Discrepancies.** The first full runner saw Windows error 10053 during the pre-admission upload timeout test. The individual test and subsequent full simulation runs passed without relaxing checks. The shared control namespace also contained a different installed executable, so global status correctly refused verification. The development job prevented independent background launch. With the disposable control prefix and a verified independent desktop process, all 2 diagnostics, 12 operator CLI, 18 synthetic background launch, 9 desktop and 6 scaled deadline tests passed. No existing operator was stopped.
+
+**NOT RUN.** Live inference, live capture, NVML on physical hardware, production cadence and overhead, interactive tray menu acceptance, deployment and live configuration changes. Detailed targets device zero and cannot attribute system load to an individual request. Backend timings or cache data absent from the original response remain unavailable.
+
 ## pilot project v3-alpha5 retrospective engine timings | 2026-12-20
 
 Matched 929 chat starts in the existing LM Studio logs to the operator window (11:52:39–18:14:50 local request starts), nine verified loads and 929 serving entries. Each request had a matching task ID across prompt evaluation, generation and release, with no truncation flags. Alternating 524288/65536 slot contexts identified 123 Architect and 806 Developer requests. Machine-local numeric extract in `local/pilot-project-alpha5-prefill/engine-timings.json`. No new inference.

@@ -1,5 +1,7 @@
 # ModelRelay
 
+[Local performance diagnostics](docs/diagnostics.md) are off by default. Use the CLI or operator tray to capture content-free timings and optional hardware samples on an existing workload. No extra inference is needed.
+
 [v3.0 Alpha offline guide](docs/agent-alpha.md) covers the experimental JSON agent CLI and opt-in skill package. The default contract remains v2.7. See the [design and live qualification gates](docs/v3-alpha.md).
 
 [v2.7 implementation assignments](docs/v27.md) use outcome evidence, native dispatch times and a standalone budget command. The Architect verifies unstaged changes before committing.

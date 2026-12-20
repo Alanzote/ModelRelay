@@ -1,5 +1,9 @@
 # Testing ModelRelay
 
+## Local diagnostics
+
+Build the workspace and offline mock and native-live fixtures as in `tools/test-offline.ps1`. Run `cargo test --workspace --locked --offline` and `python -B tests/diagnostics.py`. The black-box cases use disposable local data paths and explicitly targeted simulation and synthetic qualification runs. They cover Off, Standard, a storage fault, export, slot rotation, shutdown, lifecycle classification and opaque tool and reasoning bytes. The Rust tests use injected mock sensors, a disconnected or saturated writer queue and synthetic usage fields. Do not run Detailed on a real machine as part of offline validation. Use `tests/isolated_controls.py` from a desktop terminal for the control namespace and launcher checks when a live relay exists.
+
 The [Alpha comparison report](docs/alpha-comparison.md) documents the disposable fixture builders, matched standalone runs, native Coordinator trials and SDK versus relay probes. These are opt-in live tests. Use a fresh exclusive window, pinned local dependencies, isolated projects and an owned Developer resident. Never interleave SDK inference with relay clients. Do not use the direct HTTP abort harness as a cleanup-safe test.
 
 For [Alpha](docs/agent-alpha.md) build the workspace with `cargo build --workspace --locked --offline`. Run `python -B tests/agent3.py` and `python -B tests/skills3.py` alongside the existing installer and both verifier suites. The new tests are included in the offline runner. Use `cargo test --workspace --locked --offline` and workspace-wide Clippy to include integration binaries. The opt-in isolated `tests/opencode_roles.py` now exercises Alpha installation and actual skill delivery with synthetic responses. Use the separate desktop launcher and `tests/isolated_controls.py` for operator checks when a live control namespace exists.

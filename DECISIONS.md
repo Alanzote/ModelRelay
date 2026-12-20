@@ -1,5 +1,11 @@
 # Architecture decisions
 
+## Opt-in performance diagnostics | 2026-12-20
+
+Use one per-supervisor recorder behind the existing authenticated control pipe. Recording starts only on explicit request. Reuse the operator response validator and sample verified lifecycle counter deltas under the existing lease. Only typed numeric observations and fixed labels cross a bounded channel. The request path never waits for sensors or storage. Stop cuts off unfinished work, and export reads the sealed handle for the current session. Keep eight local slots and a bounded export per slot. A full queue loses observations and reports drops. An unavailable writer leaves relay operation intact.
+
+Use a public Rust monitor contract with a separately compiled Windows plugin linked into the binary. Detailed opts in to this known implementation only. Add no discovery path for arbitrary executables. No backend API, lifecycle settings, client payloads or approval contracts change. Use the configured profile index, context and output cap instead of copying arbitrary config or names. Record returned engine rates separately from estimates. Missing cache counts cannot establish cold prefill. See the [field guide](docs/diagnostics.md).
+
 ## Alpha 6 unchanged declarations, flag-based root gates, and content-free chunk telemetry | 2026-12-20
 
 Based on pilot project's live `v3-alpha5` batches (`S5`–`S8`), allow `needs: []` for verify-or-fix tasks with non-empty `operations` and add `--unchanged PATH=REASON` (plus JSON `unchanged`) to `modelrelay-agent submit` so Developers never make cosmetic edits to pass `missing_change`. Undeclared omissions on `needs` paths still fail closed with `missing_change`, while declared unchanged paths are cross-checked against scope and disk reality and emitted as non-blocking `unchanged_claimed` `info` records in `AG review` for Architect judgment. Add explicit flag-based `approve`, `accept`, and `abandon` (requiring explicit boolean attestations, never silently defaulting them true) and an `action` reminder on `verified` batches so root closes `current.json` before committing. Keep `v3-alpha` through `v3-alpha5` immutable and promote `roles/v3-alpha6` (`294fbb1`) as the current opt-in `--alpha` candidate.
