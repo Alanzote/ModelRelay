@@ -72,6 +72,14 @@ fn clean() -> Result<bool> {
 fn head() -> Result<String> {
     Ok(git(&["rev-parse", "HEAD"])?.trim().into())
 }
+fn is_ancestor(ancestor: &str, descendant: &str) -> Result<bool> {
+    use std::process::Command;
+    let status = Command::new("git")
+        .args(["merge-base", "--is-ancestor", ancestor, descendant])
+        .status()
+        .map_err(|_| "git")?;
+    Ok(status.success())
+}
 fn info(s: &State, i: usize) -> Value {
     let r = &s.records[i];
     json!({"assignment":s.assignment(i),"state":if i<s.cursor{"verified"}else{s.phase()},"activated":r.activated,"scratch":r.scratch,"skillHash":HASH,"route":"modelrelay/developer","task":s.plan.tasks[i],"progress":r.progress,"protected":s.plan.protected,"binding":s.binding,"baseline":s.head})
@@ -635,10 +643,12 @@ fn run(args: &[String]) -> Result<Value> {
             }
             s.records[j].approved.insert(s.plan.tasks[i].id.clone(), a);
         } else {
+            let head_ok = current == s.head || (clean()? && is_ancestor(&s.head, &current)?);
             require(
-                assignment.is_none() && s.phase() == "verified" && current == s.head,
+                assignment.is_none() && s.phase() == "verified" && head_ok,
                 "acceptance",
             )?;
+            s.head = current;
             s.acceptance = Some(a);
             s.closed = true;
         }

@@ -378,9 +378,26 @@ class Contract(unittest.TestCase):
         self.assertEqual(accepted["state"], "accepted")
         self.assertEqual(self.call("review", "B")["acceptance"]["reason"], "independent checks passed")
 
-        # Flag abandon on a blocked batch.
+        # Flag accept on a verified batch whose exact verified tree was already committed cleanly.
         self.git("add", "src")
         self.git("-c", "user.name=Test", "-c", "user.email=a@example.invalid", "commit", "-qm", "landed")
+        new_head = self.git("rev-parse", "HEAD").strip()
+        self.call("plan", self.file(dict(self.plan, batch="B_POST", baseline=new_head, tasks=[self.task])))
+        ap = self.call("activate-next", "B_POST")
+        self.write("src", "post-commit verified")
+        self.call("submit", "B_POST.T1", "--outcome", "verified", "--check", "test=0", "--deliver", "renderer=src")
+        self.call("settle", "B_POST.T1", "--permit", ap["permit"], "--native", "np1", "--child", "cp1", "--hash", ap["skillHash"])
+        self.git("add", "src")
+        self.git("-c", "user.name=Test", "-c", "user.email=a@example.invalid", "commit", "-qm", "post-verify commit")
+        # Dirty extra edit after commit still fails closed (files != s.base).
+        self.write("src", "post-commit drift")
+        self.call("accept", "B_POST", "--native-settled", "--scope-reviewed", "--checks-passed", "--reason", "drifted", ok=False)
+        # Restoring exact verified tree allows post-commit accept cleanly.
+        self.write("src", "post-commit verified")
+        post_ok = self.call("accept", "B_POST", "--native-settled", "--scope-reviewed", "--checks-passed", "--reason", "exact verified tree committed")
+        self.assertEqual(post_ok["state"], "accepted")
+
+        # Flag abandon on a blocked batch.
         new_head = self.git("rev-parse", "HEAD").strip()
         self.call("plan", self.file(dict(self.plan, batch="B2", baseline=new_head, tasks=[self.task])))
         self.call("activate-next", "B2")
