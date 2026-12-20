@@ -1,5 +1,9 @@
 # ModelRelay status
 
+## Alpha 3 timing validation & variance repeat | 2026-12-20
+
+[Round 4](docs/alpha-comparison.md#round-4-timing-validation--v27-vs-v3-alpha3-reversed-order--variance-pass--2026-12-20) added a reversed-order native T3 sequential trial (`v2.7` 83.51 s / 22 reqs Accepted vs `v3-alpha3` 311.15 s / 32 reqs CLI-Accepted, with Coordinator extra `task_status` calls and a T2 `READY`-before-`HASH` order finding) plus a second 10-trial standalone OpenCode pass (Alpha 3 **10/10** across Rounds 3–4 with zero tool errors; v2.7 8/10, rejecting all generated-artifact trials). Clean happy-path standalone runs average +5.1 s for Alpha 3 (24.76 s vs 19.66 s); Alpha 3's timing advantage comes from avoiding v2.7's build-artifact/budget exception round trips (~54 s unload/load transition plus Architect turnaround). Cleanup verified (`stop` exit 0, port 1236 closed, `lms ps` empty). pilot project remains on v2.7.
+
 ## Alpha 3 standalone sweep & live phase telemetry | 2026-12-20
 
 [Alpha 3](docs/alpha-comparison.md#round-3-repeat--alpha-3-v3-alpha3-and-live-progress-telemetry--2026-12-20) (`3c89a89`, `c25b9a5`) tightened the Developer blocker stop rule and skill-only hashing in `roles/v3-alpha3` and added generic live request phase (`unloading`, `loading` with `0–100%` backend IPC progress, `verifying`, `prompt_processing`, `generating`, `draining`) plus elapsed time to `GET /metrics`, `modelrelay status`, `modelrelay watch`, and the Windows tray without altering raw HTTP/SSE.

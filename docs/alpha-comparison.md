@@ -143,3 +143,30 @@ All five Alpha 3 scenarios passed (`receipt: true`, `terminal: true`, `correct: 
 ### Cleanup verification
 
 `local/operator/modelrelay.exe stop` exited `0` ("Verified empty at shutdown. External backend left running."). Port `127.0.0.1:1236` closed, zero `modelrelay` processes remained, `lms ps` reported no loaded models, and the pre-existing LM Studio server-only runtime stayed open on `127.0.0.1:1234`. pilot project remains on v2.7 pending explicit rollout approval.
+
+## Round 4 timing validation — `v2.7` vs `v3-alpha3` (reversed order + variance pass) | 2026-12-20
+
+To close the remaining `v3-alpha3` native T3 gap and measure standalone variance, both workloads were repeated on the warm loopback operator (`127.0.0.1:1236`, Developer profile warmed once in 23.70 s, LM Studio 0.4.31, zero profile transitions). No installed release or pilot project configuration changed.
+
+### Native T3 sequential trial (`v2.7` first, then `v3-alpha3`)
+
+| Version | Total | Developer 1 / 2 | Outside Developer intervals | Relay requests | Independent observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| v2.7 | 83.51 s | 13.70 / 14.31 s | 55.50 s | 22 | Exact `42` and `84`, clean Git, `modelrelay-verify result` passed (`minorDeviations: 0`) |
+| Alpha 3 | 311.15 s | 25.67 / 54.38 s | 231.10 s | 32 | Exact `42` and `84`, clean Git, zero self-settlement, `modelrelay-agent accept` passed; **independent review findings**: Coordinator called `task_status` twice before settling (driving most of the 231 s overhead) and T2 emitted `READY` before its `Get-FileHash` call |
+
+### Standalone OpenCode pass 2 (`v2.7` vs `v3-alpha3`)
+
+| Case in run order | v2.7 seconds / requests | Alpha 3 seconds / requests | Independent observation |
+| --- | ---: | ---: | --- |
+| Simple, v2.7 first | 18.34 / 7 | 13.44 / 8 | Both passed (`gate: pass`, 0 tool errors) |
+| Simple, Alpha first | 21.69 / 7 | 31.53 / 8 | Both passed (`gate: pass`, 0 tool errors) |
+| Missing operands, v2.7 first | 17.69 / 5 | 23.55 / 5 | Both stopped cleanly (`FAILED`, 0 checks, 0 tool errors, `gate: blocked`) |
+| First write deliberately wrong, Alpha first | 36.05 / 9 | 41.50 / 10 | Both corrected (`FAIL` → `PASS`) and passed (`gate: pass`, 0 tool errors) |
+| Check generates ignored build/data, v2.7 first | 30.41 / 7 | 20.73 / 8 | v2.7 rejected; Alpha 3 passed with declared generated workspace (0 tool errors) |
+
+Across Rounds 3 + 4 (20 warm standalone trials), Alpha 3 passed **10/10** with zero tool errors (`v2.7`: 8/10, rejecting both `generated` trials). On clean happy-path runs where v2.7 hits no exception, Alpha 3 averages **+5.1 s** on simple tasks (24.76 s vs 19.66 s, +1 request) and **+1.3 s** on correction (40.17 s vs 38.85 s), while avoiding v2.7's generated-artifact rejections (and the associated ~54 s+ Architect transition/exception loop).
+
+### Cleanup verification
+
+Both disposable T3 projects were deleted, both temp fixtures and disposable Alpha state were removed, `local/operator/modelrelay.exe stop` exited `0`, port `127.0.0.1:1236` closed, zero `modelrelay` processes remained, and `lms ps` reported no loaded models.
