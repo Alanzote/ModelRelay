@@ -1,5 +1,7 @@
 # Testing ModelRelay
 
+The [v3 Alpha qualification sequence](docs/v3-alpha.md#implementation-and-acceptance-order) defines future offline regressions, matched disposable trials and a separate cancellation experiment. Planning approval does not authorize disruptive live runs.
+
 Start with [current status](STATUS.md), [decisions](DECISIONS.md) and the
 [roadmap acceptance matrix](docs/roadmap.md). The two Rust spikes have separate
 manifests and lockfiles. Their offline tests use fixtures and local loopback

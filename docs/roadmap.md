@@ -1,5 +1,7 @@
 # Roadmap and acceptance criteria
 
+The [approved v3.0 Alpha plan](v3-alpha.md) defines the next agent contract generation and separate backend cancellation work. Retain the existing hardware, installation and safety gates below.
+
 [Status](../STATUS.md) tracks evidence for each gate. [Decisions](../DECISIONS.md) records design choices. [Testing](../TESTING.md) gives the reproducible offline checks and approval boundaries. The original [discovery report](phase0-discovery.md) is a dated baseline.
 
 ## Delivery milestones

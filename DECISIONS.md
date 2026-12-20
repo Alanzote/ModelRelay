@@ -1,5 +1,9 @@
 # Architecture decisions
 
+## Third experimental generation | 2026-12-20
+
+Adopt the [v3.0 Alpha plan](docs/v3-alpha.md) for future work. Move assignment validation, execution records and actionable JSON findings into an independently deployable agent CLI. Preserve native delegation and settlement, Architect acceptance and the FIFO inference gate. Separate elapsed estimates from correctness. Qualify backend cancellation independently. Existing contracts remain in force until explicitly upgraded.
+
 ## Windows executable identity
 
 Use the installed Windows SDK resource compiler on MSVC builds. The CLI and console-free launcher share a checked-in, multi-size application icon and use distinct file descriptions. Cargo supplies the application version. Project skills have their own version. These resources make the files identifiable in Explorer. Publisher verification and release security checks remain separate.

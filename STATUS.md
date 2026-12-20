@@ -1,5 +1,9 @@
 # ModelRelay status
 
+## v3.0 Alpha direction approved | 2026-12-20
+
+The [plan and pilot project audit](docs/v3-alpha.md) record three v2.7 implementation batches, three user exceptions and three incorrect reconstructed hash receipts. Keep v2.7 active. Alpha implementation, comparison, HTTP cancellation qualification and rollout are **NOT RUN**. Start with the offline contract fixtures.
+
 ## Manual prefill harness prepared | 2026-12-19
 
 [Engine comparison instructions](docs/prefill.md) cover isolated Windows runs, progress, resume and local JSON reports. Both profile plans and six offline tests passed. Four installed binaries advertised the required flags. CUDA 13 was absent. Read-only checks verified process refusal, DLL inspection and CPU, GPU and PCIe sampling. Harness model loading, live requests and performance comparison **NOT RUN**.

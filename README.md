@@ -1,5 +1,7 @@
 # ModelRelay
 
+[v3.0 Alpha plan](docs/v3-alpha.md) is approved for future development. The current skill contract remains v2.7.
+
 [v2.7 implementation assignments](docs/v27.md) use outcome evidence, native dispatch times and a standalone budget command. The Architect verifies unstaged changes before committing.
 
 **Windows tray companion** ? Double-click `modelrelay-tray.exe` beside the matching CLI or run `modelrelay tray`. Click the M icon to inspect, start, stop or restart the operator. Opening the tray leaves the relay state unchanged. Start, Stop and Restart act immediately. Use `modelrelay doctor` to review the plan offline. The [server-only preset](docs/operator-cli.md#background-server-control) starts the local server without opening the LM Studio GUI. Stop preserves an existing listener and leaves the background runtime open. [Controls and setup](docs/operator-cli.md#windows-tray)
