@@ -1,5 +1,13 @@
 # ModelRelay status
 
+## v3.0 Alpha offline candidate | 2026-12-20
+
+The [agent CLI and migration guide](docs/agent-alpha.md) covers the separate release executable, opt-in pinned skills and managed rollback. No default route, live skills or inference behavior changed.
+
+Passed workspace formatting, strict all-target Clippy, 17 Rust tests, 12 Alpha CLI cases, the Alpha installer migration, 27 existing installer tests, 11 v2.6 and 4 v2.7 verifier cases. The release binary returned valid help. Isolated OpenCode passed 7 role tests including Alpha delivery and 3 compatibility tests. HTTP transport with experimental harness passed 24 tests and the LM Studio spike passed 72 offline tests. The Windows shell job failed launcher independence in the first isolated run. The independent desktop rerun passed all 12 operator, 18 synthetic live CLI and 9 desktop cases.
+
+**NOT RUN** — matched native T3 workload, actual model tokenization or performance comparison, active upstream cancellation, native Stop and live Alpha deployment. Full-tree hashing cost and human/model interpretation need real qualification. Current pilot project skills remain v2.7. Keep [live stages](docs/v3-alpha.md#implementation-and-acceptance-order) separately approved.
+
 ## v3.0 Alpha direction approved | 2026-12-20
 
 The [plan and pilot project audit](docs/v3-alpha.md) record three v2.7 implementation batches, three user exceptions and three incorrect reconstructed hash receipts. Keep v2.7 active. Alpha implementation, comparison, HTTP cancellation qualification and rollout are **NOT RUN**. Start with the offline contract fixtures.

@@ -1,5 +1,7 @@
 # ModelRelay v3.0 Alpha
 
+The [offline candidate guide](agent-alpha.md) documents the implemented commands, constraints and rollback. Live gates remain open.
+
 Approved 2026-12-20 for future implementation. [v2.7](v27.md) remains active. This is the third experimental design generation, following initial delegation and structured verification. Continue incrementing development versions. Reserve v1.0 Stable for the eventual public release after qualification. Track generation, release channel, package version, skill release and schema compatibility explicitly so that the eventual stable migration cannot be mistaken for an automatic downgrade. Command spellings and storage layout below are design examples.
 
 ## Why change the contract

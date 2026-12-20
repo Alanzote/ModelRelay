@@ -1,5 +1,11 @@
 # Architecture decisions
 
+## Alpha implementation boundaries | 2026-12-20
+
+Build a second binary in the existing verifier integration. Share only low-level Git and path utilities with the legacy verifier. Keep legacy entry points and opt in to Alpha through explicit package selection. Use a single locked project snapshot with atomic replacement, plan binding and a corruption checksum. Agent inputs and native receipts remain declarations requiring independent corroboration.
+
+Require ordered tasks and explicit dependencies for repeated writes. Both completed and verified edges wait for deterministic verification and native settlement in this first Alpha. Root approvals apply to individual dependency edges. A three-times-estimate advisory on unfinished work is an experimental default. Never invalidate a successful receipt for elapsed overrun alone. Keep text capture opt-in, bounded and external. The passive CLI provides no asynchronous intervention or permission enforcement.
+
 ## Third experimental generation | 2026-12-20
 
 Adopt the [v3.0 Alpha plan](docs/v3-alpha.md) for future work. Move assignment validation, execution records and actionable JSON findings into an independently deployable agent CLI. Preserve native delegation and settlement, Architect acceptance and the FIFO inference gate. Separate elapsed estimates from correctness. Qualify backend cancellation independently. Existing contracts remain in force until explicitly upgraded.

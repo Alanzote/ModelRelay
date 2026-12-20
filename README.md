@@ -1,6 +1,6 @@
 # ModelRelay
 
-[v3.0 Alpha plan](docs/v3-alpha.md) is approved for future development. The current skill contract remains v2.7.
+[v3.0 Alpha offline guide](docs/agent-alpha.md) covers the experimental JSON agent CLI and opt-in skill package. The default contract remains v2.7. See the [design and live qualification gates](docs/v3-alpha.md).
 
 [v2.7 implementation assignments](docs/v27.md) use outcome evidence, native dispatch times and a standalone budget command. The Architect verifies unstaged changes before committing.
 
