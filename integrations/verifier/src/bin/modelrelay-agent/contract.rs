@@ -54,8 +54,8 @@ pub struct Receipt {
     pub child_id: String,
     pub settled: bool,
     pub pending: u32,
-    pub dispatched: u64,
-    pub finished: u64,
+    #[serde(default, skip_serializing)]
+    pub permit: String,
     pub route: String,
     pub hash: String,
     pub events: Vec<String>,
@@ -73,6 +73,9 @@ pub struct Approval {
 #[derive(Serialize, Deserialize)]
 pub struct Record {
     pub activated: u64,
+    pub permit_digest: String,
+    pub submitted_at: Option<u64>,
+    pub settled_at: Option<u64>,
     pub progress: Vec<(String, u64)>,
     pub submitted: Option<Submission>,
     pub seal: Option<String>,
@@ -195,20 +198,30 @@ pub fn receipt_findings(s: &State, r: &Receipt, now: u64) -> Vec<Value> {
     if r.route != "modelrelay/developer" || r.events != ["HASH", "READY", "WORK", "DONE"] {
         f.push(finding("receipt"))
     }
-    if r.child_id.trim().is_empty()
+    if r.child_id.trim() == r.native_id.trim()
+        || r.child_id.starts_with("ses_")
+        || r.native_id.starts_with("ses_")
+        || r.child_id.trim().is_empty()
         || r.native_id.trim().is_empty()
         || s.records
             .iter()
             .filter_map(|v| v.receipt.as_ref())
-            .any(|v| v.native_id == r.native_id || v.child_id == r.child_id)
+            .any(|v| {
+                [&v.native_id, &v.child_id]
+                    .iter()
+                    .any(|id| **id == r.native_id || **id == r.child_id)
+            })
     {
         f.push(finding("native_identity"))
     }
-    if r.dispatched < a || r.finished < r.dispatched || r.finished > now {
+    let Some(end) = s.records[s.cursor].submitted_at else {
+        f.push(finding("missing_submission"));
+        return f;
+    };
+    if end < a || end > now {
         f.push(finding("clock"))
     } else {
-        let excess = (r.finished - r.dispatched)
-            .saturating_sub(u64::from(s.plan.tasks[s.cursor].estimate) * 60);
+        let excess = (end - a).saturating_sub(u64::from(s.plan.tasks[s.cursor].estimate) * 60);
         if excess > 0 {
             f.push(json!({"code":"estimate_exceeded","seconds":excess,"severity":"info"}))
         }
@@ -223,8 +236,8 @@ mod tests {
     fn overrun_advisory_receipt_still_mandatory() {
         let t:Task=serde_json::from_value(json!({"id":"T","operations":[],"needs":[],"checks":[],"deliverables":[],"dependencies":[],"objective":"test"})).unwrap();
         let mut s:State=serde_json::from_value(json!({"plan":{"schema":SCHEMA,"batch":"B","tasks":[t],"baseline":"","protected":[]},"binding":"","started":1,"cursor":0,"records":[],"base":{},"blocked":false,"closed":false,"head":""})).unwrap();
-        s.records.push(serde_json::from_value(json!({"activated":2,"progress":[],"changes":[],"findings":[],"scratch":"","approved":{},"before":{},"after":{}})).unwrap());
-        let mut r:Receipt=serde_json::from_value(json!({"assignment":"B.T","nativeId":"N","childId":"C","dispatched":3,"finished":3400,"route":"modelrelay/developer","events":["HASH","READY","WORK","DONE"],"settled":true,"pending":0,"hash":HASH})).unwrap();
+        s.records.push(serde_json::from_value(json!({"activated":2,"submitted_at":3400,"permit_digest":"test","progress":[],"changes":[],"findings":[],"scratch":"","approved":{},"before":{},"after":{}})).unwrap());
+        let mut r:Receipt=serde_json::from_value(json!({"assignment":"B.T","nativeId":"N","childId":"C","route":"modelrelay/developer","events":["HASH","READY","WORK","DONE"],"settled":true,"pending":0,"hash":HASH})).unwrap();
         let f = receipt_findings(&s, &r, 9000);
         assert_eq!(f.len(), 1);
         assert_eq!(f[0]["severity"], "info");

@@ -63,7 +63,7 @@ class Contract(unittest.TestCase):
         self.assertTrue(Path(active["scratch"]).is_dir())
         self.assertEqual(active["assignment"], "B.T1")
         self.receipt = dict(assignment="B.T1", nativeId="n1", childId="c1", settled=True, pending=0,
-                            dispatched=active["activated"], finished=int(time.time()),
+                            permit=active["permit"],
                             route="modelrelay/developer", hash=active["skillHash"],
                             events=["HASH", "READY", "WORK", "DONE"])
 
@@ -83,6 +83,22 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.call("activate-next", "B")["assignment"], "B.T2")
         self.call("submit", "B.T1", self.file(self.result), ok=False)
         self.call("submit", "B.T2", self.file(dict(self.result, assignment="B.T2")), ok=False)
+
+    def test_self_settlement_and_clock_injection(self):
+        self.activate()
+        self.write("src", "delta")
+        response = self.call("submit", "B.T1", self.file(self.result))
+        self.assertEqual(response["next"], "stop_and_return_done")
+        for view in (self.call("task","B.T1"),self.call("review","B"),response):
+            self.assertNotIn(self.receipt["permit"],json.dumps(view))
+        for bad in (dict(permit=""),dict(permit="0"*32),dict(dispatched=1,finished=1)):
+            self.call("settle","B.T1",self.file({**self.receipt,**bad}),ok=False)
+            self.assertEqual(self.call("status","B")["state"],"submitted")
+        self.call("settle","B.T1",self.file(self.receipt))
+        r = self.call("review","B.T1")["records"]
+        self.assertLessEqual(r["activated"],r["submitted_at"])
+        self.assertLessEqual(r["submitted_at"],r["settled_at"])
+        self.assertNotIn(self.receipt["permit"],json.dumps(r))
 
     def test_masked_receipt(self):
         self.activate()
@@ -168,10 +184,10 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.finish()["state"], "review_required")
         self.call("activate-next", "B", ok=False)
         self.call("approve", "B.T1", self.approval())
-        self.call("activate-next", "B")
+        active = self.call("activate-next", "B")
         self.write("src", "second")
         self.call("submit", "B.T2", self.file(dict(self.result, assignment="B.T2")))
-        bad = dict(self.receipt, assignment="B.T2", dispatched=int(time.time()), finished=int(time.time()))
+        bad = dict(self.receipt, assignment="B.T2", permit=active["permit"])
         v = self.call("settle", "B.T2", self.file(bad), ok=False)
         self.assertIn("native_identity", [f["code"] for f in v["findings"]])
 
@@ -196,8 +212,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(active["assignment"], "B.T2")
         self.write("src", "independent second change")
         self.call("submit", "B.T2", self.file(dict(self.result, assignment="B.T2")))
-        receipt = dict(self.receipt, assignment="B.T2", dispatched=active["activated"],
-                       finished=int(time.time()), nativeId="n2", childId="c2")
+        receipt = dict(self.receipt, assignment="B.T2", permit=active["permit"], nativeId="n2", childId="c2")
         self.assertEqual(self.call("settle", "B.T2", self.file(receipt))["state"], "verified")
         self.write("stray", "unexpected")
         self.assertEqual(self.call("review", "B", ok=False)["drift"][0]["path"], "stray")

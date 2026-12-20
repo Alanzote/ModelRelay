@@ -15,11 +15,21 @@ mod store;
 use contract::*;
 use scope::*;
 const SCHEMA: &str = "v3-alpha";
-const HASH: &str = "b6020a34a1ff86c4d61f9bee01b3c022684a3e2cc9dde6d707b417beb35443b3";
+const HASH: &str = "843b52509cf51de94a83c3c49428f4102379223639b7661540ffc39c621dc955";
 fn digest<T: Serialize>(t: &T) -> Result<String> {
     pin(&serde_json::to_vec(t).map_err(|_| "json")?)
 }
 fn input<T: DeserializeOwned>(name: &str) -> Result<T> {
+    if name == "-" {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .take(1048577)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "input")?;
+        require(bytes.len() <= 1048576, "input")?;
+        return serde_json::from_slice(&bytes).map_err(|_| "schema");
+    }
     let p = Path::new(name);
     store::outside(p)?;
     require(
@@ -27,6 +37,34 @@ fn input<T: DeserializeOwned>(name: &str) -> Result<T> {
         "input",
     )?;
     serde_json::from_slice(&fs::read(p).map_err(|_| "input")?).map_err(|_| "schema")
+}
+// Only the activation caller sees this one-use capability. The worker receives dispatch alone.
+fn issue_permit() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Security::Cryptography::{
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+        };
+        // SAFETY: the system RNG needs no algorithm handle and writes exactly the buffer length.
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                bytes.as_mut_ptr(),
+                bytes.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        require(status == 0, "entropy")?;
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Read;
+        fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut bytes))
+            .map_err(|_| "entropy")?;
+    }
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 fn clean() -> Result<bool> {
     Ok(git(&["status", "--porcelain", "-uall"])?.is_empty())
@@ -174,6 +212,7 @@ fn run(args: &[String]) -> Result<Value> {
         };
         fn redact(record: &mut Value) {
             if let Some(r) = record.as_object_mut() {
+                r.remove("permit_digest");
                 r.remove("before");
                 r.remove("after");
             }
@@ -306,7 +345,11 @@ fn run(args: &[String]) -> Result<Value> {
                 "scratch_conflict",
             )?;
         }
+        let permit = issue_permit()?;
         s.records.push(Record {
+            permit_digest: pin(permit.as_bytes())?,
+            submitted_at: None,
+            settled_at: None,
             activated: now,
             scratch: scratch.to_str().ok_or("encoding")?.into(),
             progress: vec![],
@@ -326,7 +369,14 @@ fn run(args: &[String]) -> Result<Value> {
         v["skillHash"] = json!(HASH);
         v["scratch"] = json!(s.records[i].scratch);
         v["next"] = json!("delegate");
-        v["dispatch"] = json!({"role":"developer","assignment":s.assignment(i),"skillHash":HASH});
+        v["permit"] = json!(permit);
+        let reference = s.assignment(i);
+        let brief = format!(
+            "Load modelrelay-developer via native skill first. Assignment {reference}, modelrelay/developer. Verify SHA256 {HASH}. Exact standalone first commentary: READY v3-alpha {reference} developer modelrelay/developer {}. Immediately retrieve task. Submit and stop. Never settle.",
+            &HASH[..8]
+        );
+        v["dispatch"] =
+            json!({"role":"developer","assignment":reference,"skillHash":HASH,"brief":brief});
         return Ok(v);
     }
     require(assignment == Some(i) && i < s.records.len(), "inactive")?;
@@ -360,12 +410,19 @@ fn run(args: &[String]) -> Result<Value> {
             require(sub.assignment == id, "reference")?;
             f.extend(inspect(&s, &changes, &sub));
             if f.is_empty() {
+                s.records[i].submitted_at = Some(now);
                 s.records[i].submitted = Some(sub);
                 s.records[i].seal = Some(digest(&files)?);
             }
         }
         "settle" if s.phase() == "submitted" => {
-            let receipt: Receipt = input(file()?)?;
+            let mut receipt: Receipt = input(file()?)?;
+            require(
+                receipt.permit.len() == 32
+                    && pin(receipt.permit.as_bytes())? == s.records[i].permit_digest,
+                "dispatcher_required",
+            )?;
+            receipt.permit.clear();
             require(receipt.assignment == id, "reference")?;
             if s.records[i].seal != Some(digest(&files)?) {
                 f.push(json!({"code":"post_submission_drift","severity":"critical"}));
@@ -379,6 +436,7 @@ fn run(args: &[String]) -> Result<Value> {
             if !receipt.settled || receipt.pending != 0 {
                 f.push(finding("unsettled"))
             } else {
+                s.records[i].settled_at = Some(now);
                 s.records[i].receipt = Some(receipt);
             }
         }
@@ -395,6 +453,9 @@ fn run(args: &[String]) -> Result<Value> {
         s.base = files;
     }
     db.save(&s)?;
+    if ok && cmd == "submit" {
+        return Ok(json!({"assignment":id,"state":"submitted","next":"stop_and_return_done"}));
+    }
     let mut v = summary(&s);
     v["ok"] = json!(ok);
     v["findings"] = json!(f);

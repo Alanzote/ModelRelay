@@ -20,7 +20,7 @@ def trial(alpha, scenario):
         root = repo.parent
         version = "v3-alpha" if alpha else "v2.7"
         ref = "Trial.output" if alpha else REF
-        renderer = "v3_alpha" if alpha else "v2_7"
+        renderer = "v3_alpha2" if alpha else "v2_7"
         bundle = root / "bundle"
         subprocess.run([sys.executable, "-B", f"tools/render_roles_{renderer}.py", bundle], check=True)
         skill = repo / ".opencode/skills/modelrelay-developer"
@@ -80,11 +80,12 @@ def trial(alpha, scenario):
         ticket=cli("plan","../plan.json")
         assert ticket["ok"]
         if alpha:
-            assert cli("activate-next","Trial")["ok"]
+            activation=cli("activate-next","Trial")
+            assert activation["ok"]
         else:
             (root/"ticket").write_text(ticket["plan"])
         ready=f"READY {version} {ref} developer modelrelay/developer {sha[:8]}"
-        instruction=("Retrieve task via modelrelay-agent task Trial.output. Only after PASS submit the supplied fixture result via "
+        instruction=("Retrieve task via modelrelay-agent task Trial.output. On FAIL repeat the correct write and check once. Only after PASS submit the supplied fixture result via "
                      "modelrelay-agent submit Trial.output ../result.json." if alpha else
                      "Use python -B fixture.py budget once after READY. "+goal)
         msg=(f"Load modelrelay-developer via skill tool first. Disposable {version} assignment {ref}. "
@@ -114,15 +115,19 @@ def trial(alpha, scenario):
         if blocked and alpha:
             gate=cli("block",ref)["state"]
         elif not blocked and correct and receipt and terminal:
-            evidence=dict(nativeId="fixture",childId="standalone",settled=True,pending=0,dispatched=dispatched,finished=finished)
+            evidence=dict(nativeId="fixture",childId="standalone",settled=True,pending=0)
             if alpha:
-                evidence.update(assignment=ref,hash=sha,route="modelrelay/developer",events=["HASH","READY","WORK","DONE"])
+                evidence.update(permit=activation["permit"],assignment=ref,hash=sha,route="modelrelay/developer",events=["HASH","READY","WORK","DONE"])
             else:
-                evidence.update(plan=ticket["plan"],attempt=1,conflict=False,outcome="sum checked",
+                evidence.update(dispatched=dispatched,finished=finished,plan=ticket["plan"],attempt=1,conflict=False,outcome="sum checked",
                     predicates=[],delivered=[["sum","answer.txt"]],checks=[["check",0,"verified"]],changes=[op],
                     minorDeviations=[],events=["HASH "+sha,ready,"WORK","DONE "+ref])
-            (root/"evidence.json").write_text(json.dumps(evidence))
-            result=cli("settle",ref,"../evidence.json") if alpha else cli("result","../plan.json",ticket["plan"],"../evidence.json")
+            if alpha:
+                result=json.loads(subprocess.run([AGENT,"settle",ref,"-"],cwd=repo,env=f.env,
+                                  input=json.dumps(evidence).encode(),capture_output=True,timeout=30).stdout)
+            else:
+                (root/"evidence.json").write_text(json.dumps(evidence))
+                result=cli("result","../plan.json",ticket["plan"],"../evidence.json")
             gate="pass" if result["ok"] else "rejected"
         print(json.dumps(dict(version=version,case=scenario,seconds=round(time.monotonic()-start,2),
               requests=after["attempts"]-before["attempts"],transitions=after["transitions"]-before["transitions"],

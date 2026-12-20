@@ -82,10 +82,9 @@
       "WORK",
       "DONE"
     ],
-    "dispatched": 0,
-    "finished": 0,
     "pending": 0,
-    "settled": true
+    "settled": true,
+    "permit": "dispatcher only, returned once by activate-next"
   },
   "approval": {
     "batch": "B",
@@ -109,5 +108,5 @@
   "predicateEvidence": {
     "registration_only": "observed fact supporting this grant"
   },
-  "observations": "Replace both time placeholders with native UTC seconds. Verify exact READY line, role, hash, assignment and terminal message before recording events."
+  "observations": "No timestamps. Dispatcher verifies actual identities, READY order, skill hash and terminal native settlement before settle. Forward only dispatch.brief. FILE may be - for JSON stdin."
 }
