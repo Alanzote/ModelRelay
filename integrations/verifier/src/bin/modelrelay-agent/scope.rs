@@ -41,6 +41,8 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
         )?;
     }
     let mut seen = BTreeSet::new();
+    let mut available: BTreeSet<_> = files.keys().cloned().collect();
+    let mut owners = BTreeMap::new();
     for t in &plan.tasks {
         require(
             identifier(&t.id)
@@ -59,9 +61,11 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
             )?;
         }
         // The submitted order is a topological order, never infer missing edges.
+        let mut edges = BTreeSet::new();
         for (id, kind) in &t.dependencies {
             require(
-                seen.contains(id)
+                edges.insert(id)
+                    && seen.contains(id)
                     && matches!(
                         kind.as_str(),
                         "completed" | "verified" | "accepted" | "committed" | "decision"
@@ -80,11 +84,35 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
                 "grant",
             )?;
             regular(&g.path)?;
+            if let Some(prior) = owners.insert(g.path.to_ascii_lowercase(), &t.id) {
+                require(
+                    t.dependencies.iter().any(|(name, _)| name == prior),
+                    "undeclared_overlap",
+                )?;
+            }
+            require(
+                (g.op == "create") != available.contains(&g.path),
+                "operation",
+            )?;
+            if t.needs.contains(&g.path) {
+                if g.op == "delete" {
+                    available.remove(&g.path);
+                } else {
+                    available.insert(g.path.clone());
+                }
+            }
             require(
                 !plan.protected.iter().any(|p| under(&g.path, p)),
                 "protected",
             )?;
         }
+        require(
+            t.preview_paths.len() <= 8
+                && t.preview_paths
+                    .iter()
+                    .all(|p| safe(p) && t.operations.iter().any(|g| g.path == *p)),
+            "preview_paths",
+        )?;
         for w in &t.workspaces {
             require(
                 safe(&w.path)
@@ -109,29 +137,42 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
     Ok(())
 }
 
-fn walk(dir: &Path, paths: &mut BTreeMap<String, u32>) -> Result<()> {
+fn walk(dir: &Path, paths: &mut BTreeMap<String, u32>, links: &mut Snapshot) -> Result<()> {
     for item in fs::read_dir(dir).map_err(|_| "inventory")? {
         let p = item.map_err(|_| "inventory")?.path();
         if p == Path::new("./.git") {
             continue;
         }
         let m = p.symlink_metadata().map_err(|_| "inventory")?;
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            require(m.file_attributes() & 0x400 == 0, "reparse")?;
-        }
-        require(!m.is_symlink(), "link")?;
-        if m.is_dir() {
-            walk(&p, paths)?;
-            continue;
-        }
         let name = p
             .strip_prefix(".")
             .map_err(|_| "path")?
             .to_str()
             .ok_or("encoding")?
             .replace(std::path::MAIN_SEPARATOR, "/");
+        #[cfg(windows)]
+        let linked = {
+            use std::os::windows::fs::MetadataExt;
+            m.file_attributes() & 0x400 != 0
+        };
+        #[cfg(not(windows))]
+        let linked = m.is_symlink();
+        if linked {
+            let target = fs::read_link(&p).map_err(|_| "link")?;
+            links.insert(
+                name,
+                Entry {
+                    hash: format!("link:{}", target.to_str().ok_or("encoding")?),
+                    ignored: false,
+                    mode: 0,
+                },
+            );
+            continue;
+        }
+        if m.is_dir() {
+            walk(&p, paths, links)?;
+            continue;
+        }
         require(
             m.is_file() && !name.contains(['\r', '\n', '\\']) && !name.starts_with('"'),
             "unsupported_path",
@@ -149,10 +190,11 @@ fn walk(dir: &Path, paths: &mut BTreeMap<String, u32>) -> Result<()> {
 }
 pub fn snapshot() -> Result<Snapshot> {
     let mut paths = BTreeMap::new();
-    walk(Path::new("."), &mut paths)?;
+    let mut links = Snapshot::new();
+    walk(Path::new("."), &mut paths, &mut links)?;
     let names = paths.keys().cloned().collect::<Vec<_>>();
     if names.is_empty() {
-        return Ok(Snapshot::new());
+        return Ok(links);
     }
     let ignored = git_input(
         &["check-ignore", "-z", "--stdin"],
@@ -166,18 +208,20 @@ pub fn snapshot() -> Result<Snapshot> {
         false,
     )?;
     require(hashes.lines().count() == paths.len(), "inventory")?;
-    Ok(paths
-        .into_iter()
-        .zip(hashes.lines())
-        .map(|((path, mode), h)| {
-            let entry = Entry {
-                hash: h.into(),
-                ignored: ignored.contains(path.as_str()),
-                mode,
-            };
-            (path, entry)
-        })
-        .collect())
+    links.extend(
+        paths
+            .into_iter()
+            .zip(hashes.lines())
+            .map(|((path, mode), h)| {
+                let entry = Entry {
+                    hash: h.into(),
+                    ignored: ignored.contains(path.as_str()),
+                    mode,
+                };
+                (path, entry)
+            }),
+    );
+    Ok(links)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -200,7 +244,14 @@ pub fn delta(plan: &Plan, t: &Task, base: &Snapshot, now: &Snapshot) -> Vec<Delt
             "modify"
         };
         let ignored = base.get(p).into_iter().chain(now.get(p)).all(|e| e.ignored);
-        let class = if plan.protected.iter().any(|k| under(p, k)) {
+        let class = if base
+            .get(p)
+            .into_iter()
+            .chain(now.get(p))
+            .any(|e| e.hash.starts_with("link:"))
+        {
+            "unexpected"
+        } else if plan.protected.iter().any(|k| under(p, k)) {
             "protected"
         } else if let Some(g) = t.operations.iter().find(|g| g.path == *p) {
             if g.op == op {

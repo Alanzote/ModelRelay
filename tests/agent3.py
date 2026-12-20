@@ -114,5 +114,80 @@ class Contract(unittest.TestCase):
         self.call("plan", self.file(dict(self.plan, batch="other")), ok=False)
 
 
+    def approval(self, **overrides):
+        a = dict(batch="B", nativeSettled=True, pending=0, scopeReviewed=True,
+                 checksPassed=True, reason="independent tests and diff")
+        return self.file({**a, **overrides})
+
+    def finish(self):
+        self.write("src", "delta")
+        self.call("submit", "B.T1", self.file(self.result))
+        return self.call("settle", "B.T1", self.file(self.receipt))
+
+    def test_acceptance_and_previews(self):
+        self.task["previewPaths"] = ["src"]
+        self.activate()
+        self.assertEqual(self.finish()["state"], "verified")
+        self.assertNotIn("before", self.call("review", "B.T1")["records"])
+        patch = self.call("diff", "B.T1")["patches"][0]
+        self.assertIn("-initial", patch)
+        self.assertIn("+delta", patch)
+        self.assertEqual(subprocess.check_output([CLI, "diff", "B.T1", "--raw"],
+                         cwd=self.repo, env=self.env, text=True), patch)
+        self.call("accept", "B", self.approval(checksPassed=False), ok=False)
+        self.assertEqual(self.call("accept", "B", self.approval())["state"], "accepted")
+        self.call("activate-next", "B", ok=False)
+        self.assertEqual(self.git("rev-parse", "HEAD").strip(), self.head)
+
+    def test_cancel_and_recovery(self):
+        self.activate()
+        state = next((self.base / "state").glob("*/current.json"))
+        state.with_name("pending.json").write_text("partial")
+        self.call("block", "B.T1")
+        self.call("abandon", "B", self.approval(pending=1), ok=False)
+        self.call("abandon", "B", self.approval())
+        self.call("plan", self.file(dict(self.plan, batch="new")))
+        self.call("activate-next", "B", ok=False)
+        state.write_text("broken")
+        self.call("activate-next", "new", ok=False)
+
+    def test_conditional_and_drift(self):
+        self.task["operations"][0]["predicate"] = "registration_only"
+        self.activate()
+        self.write("src", "registered")
+        self.call("submit", "B.T1", self.file(self.result), ok=False)
+        self.result["predicates"] = {"registration_only": "one entry"}
+        self.call("submit", "B.T1", self.file(self.result))
+        self.write("src", "unreviewed change")
+        v = self.call("settle", "B.T1", self.file(self.receipt), ok=False)
+        self.assertIn("post_submission_drift", [f["code"] for f in v["findings"]])
+
+    def test_decision_dependency(self):
+        self.plan["tasks"].append(dict(self.task, id="T2", dependencies=[["T1", "decision"]]))
+        self.activate()
+        self.assertEqual(self.finish()["state"], "review_required")
+        self.call("activate-next", "B", ok=False)
+        self.call("approve", "B.T1", self.approval())
+        self.call("activate-next", "B")
+        self.write("src", "second")
+        self.call("submit", "B.T2", self.file(dict(self.result, assignment="B.T2")))
+        bad = dict(self.receipt, assignment="B.T2", dispatched=int(time.time()), finished=int(time.time()))
+        v = self.call("settle", "B.T2", self.file(bad), ok=False)
+        self.assertIn("native_identity", [f["code"] for f in v["findings"]])
+
+    def test_rename_and_untracked(self):
+        self.activate()
+        (self.repo / "src").rename(self.repo / "renamed")
+        self.write("stray", "unexpected")
+        v = self.call("submit", "B.T1", self.file(self.result), ok=False)
+        self.assertEqual(v["state"], "blocked")
+        self.assertEqual({c["path"] for c in self.call("diff", "B.T1", "--unexpected")["changes"]},
+                         {"src", "renamed", "stray"})
+
+    def test_outside_and_dirty(self):
+        self.write("input.json", json.dumps(self.plan))
+        self.call("plan", "input.json", ok=False)
+        self.call("plan", self.file(self.plan), ok=False)
+
 if __name__ == "__main__":
     unittest.main()

@@ -39,7 +39,7 @@ def manage(action, source, directory, expected):
             "user bin must already be on PATH")
     target = directory / NAME
     receipt = directory / (NAME + ".modelrelay.json")
-    existing = shutil.which("modelrelay-verify") or shutil.which(NAME)
+    existing = shutil.which(Path(NAME).stem) or shutil.which(NAME)
     require(not existing or Path(existing) == target, "another verifier shadows this command")
     if os.path.lexists(receipt):
         check(receipt)
@@ -81,7 +81,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("plan", "install", "remove"))
     parser.add_argument("--sha256", default="")
+    parser.add_argument("--agent", action="store_true", help="Select the standalone Alpha agent CLI")
     args = parser.parse_args()
+    if args.agent:
+        NAME = "modelrelay-agent.exe"
     try:
         require(os.name == "nt", "Windows only")
         print(manage(args.action, ROOT / "target/release" / NAME,

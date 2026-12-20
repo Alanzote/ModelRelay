@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 
 import opencode_compat
@@ -169,10 +170,18 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
         self.deliver({role: route.split("/")[1] for role, route in mapping.items()},
                      ("architect", "coordinator", "architect", "architect"), 0)
 
-    def deliver(self, routes, sequence, transitions):
+    def test_alpha_skill_delivery(self):
+        self.deliver(ROLES, ("architect", "coordinator", "developer", "architect"), 2, alpha=True)
+
+    def deliver(self, routes, sequence, transitions, alpha=False):
         directory = self.repo / ".opencode" / "skills"
         cli, bundle = skills_cli.package(self.repo.parent / "operator")
         skills_cli.command(cli, "install", self.repo, "APPLY\n")
+        if alpha:
+            bundle = cli.parent / "skills-v3-alpha"
+            subprocess.run([sys.executable, "-B", "tools/render_roles_v3_alpha.py", bundle], check=True)
+            subprocess.run([cli, "skills", "update", "--alpha", self.repo], input="APPLY\n",
+                           capture_output=True, text=True, check=True)
         for path in skills_cli.FILES:
             self.assertEqual((directory / path).read_bytes(), (bundle / path).read_bytes())
         with setup(8) as (backend, argv):

@@ -34,6 +34,8 @@ pub struct Task {
     pub facts: Vec<String>,
     #[serde(default)]
     pub milestones: Vec<String>,
+    #[serde(default)]
+    pub preview_paths: Vec<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,10 +75,13 @@ pub struct Record {
     pub activated: u64,
     pub progress: Vec<(String, u64)>,
     pub submitted: Option<Submission>,
+    pub seal: Option<String>,
+    pub before: preview::Images,
+    pub after: preview::Images,
     pub receipt: Option<Receipt>,
     pub changes: Vec<Delta>,
     pub findings: Vec<Value>,
-    pub approved: Option<Approval>,
+    pub approved: BTreeMap<String, Approval>,
     pub scratch: String,
 }
 #[derive(Serialize, Deserialize)]
@@ -123,7 +128,7 @@ impl State {
             for (id, kind) in &t.dependencies {
                 let i = self.plan.tasks.iter().position(|t| t.id == *id).unwrap();
                 if matches!(kind.as_str(), "accepted" | "decision" | "committed")
-                    && self.records[i].approved.is_none()
+                    && !self.records[i].approved.contains_key(&t.id)
                 {
                     result.push(id.as_str());
                 }
@@ -209,4 +214,21 @@ pub fn receipt_findings(s: &State, r: &Receipt, now: u64) -> Vec<Value> {
         }
     }
     f
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn overrun_advisory_receipt_still_mandatory() {
+        let t:Task=serde_json::from_value(json!({"id":"T","operations":[],"needs":[],"checks":[],"deliverables":[],"dependencies":[],"objective":"test"})).unwrap();
+        let mut s:State=serde_json::from_value(json!({"plan":{"schema":SCHEMA,"batch":"B","tasks":[t],"baseline":"","protected":[]},"binding":"","started":1,"cursor":0,"records":[],"base":{},"blocked":false,"closed":false,"head":""})).unwrap();
+        s.records.push(serde_json::from_value(json!({"activated":2,"progress":[],"changes":[],"findings":[],"scratch":"","approved":{},"before":{},"after":{}})).unwrap());
+        let mut r:Receipt=serde_json::from_value(json!({"assignment":"B.T","nativeId":"N","childId":"C","dispatched":3,"finished":3400,"route":"modelrelay/developer","events":["HASH","READY","WORK","DONE"],"settled":true,"pending":0,"hash":HASH})).unwrap();
+        let f = receipt_findings(&s, &r, 9000);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0]["severity"], "info");
+        r.hash = "wrong".into();
+        assert_eq!(receipt_findings(&s, &r, 9000).len(), 2);
+    }
 }

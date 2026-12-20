@@ -54,9 +54,10 @@ impl Store {
         if !io(p.try_exists())? {
             return Ok(None);
         }
-        let s: State = serde_json::from_slice(&io(fs::read(p))?).map_err(|_| "corrupt_state")?;
+        let (checksum, s): (String, State) =
+            serde_json::from_slice(&io(fs::read(p))?).map_err(|_| "corrupt_state")?;
         require(
-            s.plan.schema == SCHEMA && s.binding == digest(&s.plan)?,
+            checksum == digest(&s)? && s.plan.schema == SCHEMA && s.binding == digest(&s.plan)?,
             "binding",
         )?;
         Ok(Some(s))
@@ -67,7 +68,7 @@ impl Store {
             io(fs::remove_file(&tmp))?;
         }
         let mut file = io(File::create_new(&tmp))?;
-        io(file.write_all(&serde_json::to_vec(s).map_err(|_| "json")?))?;
+        io(file.write_all(&serde_json::to_vec(&(digest(s)?, s)).map_err(|_| "json")?))?;
         io(file.sync_all())?;
         drop(file);
         io(fs::rename(tmp, self.dir.join("current.json")))

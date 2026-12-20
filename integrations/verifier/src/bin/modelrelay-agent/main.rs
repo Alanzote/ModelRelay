@@ -9,6 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 mod contract;
+mod preview;
 mod scope;
 mod store;
 use contract::*;
@@ -59,7 +60,22 @@ fn summary(s: &State) -> Value {
         "blocked" => "escalate",
         _ => "none",
     };
-    json!({"state":phase,"batch":s.plan.batch,"binding":s.binding,"completed":s.cursor,"total":s.plan.tasks.len(),"pendingApproval":s.pending(),"current":s.plan.tasks.get(s.cursor).map(|_|s.assignment(s.cursor)),"next":next})
+    let mut v = json!({"state":phase,"batch":s.plan.batch,"binding":s.binding,"completed":s.cursor,"total":s.plan.tasks.len(),"pendingApproval":s.pending(),"current":s.plan.tasks.get(s.cursor).map(|_|s.assignment(s.cursor)),"next":next});
+    if let Some(r) = s.records.get(s.cursor) {
+        let elapsed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .saturating_sub(r.activated);
+        let estimate = u64::from(s.plan.tasks[s.cursor].estimate) * 60;
+        v["elapsedSinceActivationSec"] = json!(elapsed);
+        v["estimateSec"] = json!(estimate);
+        v["lastMilestone"] = json!(r.progress.last());
+        if phase == "active" && elapsed >= estimate * 3 {
+            v["advisory"] = json!("stop_new_work_and_review_progress");
+        }
+    }
+    v
 }
 fn run(args: &[String]) -> Result<Value> {
     if args.is_empty() || matches!(args[0].as_str(), "help" | "--help") {
@@ -71,6 +87,19 @@ fn run(args: &[String]) -> Result<Value> {
     let (cmd, id) = (args[0].as_str(), args[1].as_str());
     let extra = args.get(2).map(String::as_str);
     let file = || extra.ok_or("usage");
+    match cmd {
+        "plan" | "activate-next" | "status" | "review" | "resume" | "task" | "block" => {
+            require(extra.is_none(), "usage")?
+        }
+        "diff" => require(
+            matches!(extra, None | Some("--unexpected" | "--research")),
+            "usage",
+        )?,
+        "approve" | "accept" | "abandon" | "submit" | "settle" | "progress" => {
+            require(extra.is_some(), "usage")?
+        }
+        _ => return Err("usage"),
+    }
     let db = store::open()?;
     let old = db.load()?;
     let now = SystemTime::now()
@@ -134,6 +163,19 @@ fn run(args: &[String]) -> Result<Value> {
         } else {
             json!(s.records)
         };
+        fn redact(record: &mut Value) {
+            if let Some(r) = record.as_object_mut() {
+                r.remove("before");
+                r.remove("after");
+            }
+        }
+        if let Some(list) = v["records"].as_array_mut() {
+            for r in list {
+                redact(r);
+            }
+        } else {
+            redact(&mut v["records"]);
+        }
         return Ok(v);
     }
     if cmd == "task" || cmd == "resume" {
@@ -158,7 +200,18 @@ fn run(args: &[String]) -> Result<Value> {
                 _ => true,
             })
             .collect();
-        return Ok(json!({"changes":selected,"preimages":"unavailable"}));
+        let live_after;
+        let after = if j == i && !s.closed {
+            live_after = preview::capture(&s.plan.tasks[j]);
+            &live_after
+        } else {
+            &record.after
+        };
+        let patches: Vec<_> = selected
+            .iter()
+            .map(|c| preview::patch(c, &record.before, after))
+            .collect();
+        return Ok(json!({"changes":selected,"patches":patches}));
     }
     require(!s.closed, "closed")?;
     if cmd == "abandon" {
@@ -204,7 +257,7 @@ fn run(args: &[String]) -> Result<Value> {
             } else {
                 require(current == s.head, "baseline")?;
             }
-            s.records[j].approved = Some(a)
+            s.records[j].approved.insert(s.plan.tasks[i].id.clone(), a);
         } else {
             require(
                 assignment.is_none() && s.phase() == "verified" && current == s.head,
@@ -230,19 +283,40 @@ fn run(args: &[String]) -> Result<Value> {
             )?;
         }
         let scratch = db.dir.join(format!("scratch-{}", s.assignment(i)));
-        fs::create_dir(&scratch).map_err(|_| "scratch_conflict")?;
+        // A crash after mkdir but before the atomic reservation can leave an empty directory.
+        if let Err(e) = fs::create_dir(&scratch) {
+            require(
+                e.kind() == std::io::ErrorKind::AlreadyExists
+                    && scratch.canonicalize().ok()
+                        == db
+                            .dir
+                            .canonicalize()
+                            .ok()
+                            .map(|p| p.join(scratch.file_name().unwrap()))
+                    && fs::read_dir(&scratch).is_ok_and(|mut d| d.next().is_none()),
+                "scratch_conflict",
+            )?;
+        }
         s.records.push(Record {
             activated: now,
             scratch: scratch.to_str().ok_or("encoding")?.into(),
             progress: vec![],
             submitted: None,
+            seal: None,
+            before: preview::capture(t),
+            after: preview::Images::new(),
             receipt: None,
             changes: vec![],
             findings: vec![],
-            approved: None,
+            approved: BTreeMap::new(),
         });
         db.save(&s)?;
-        let mut v = info(&s, i);
+        let mut v = summary(&s);
+        v["assignment"] = json!(s.assignment(i));
+        v["activated"] = json!(now);
+        v["skillHash"] = json!(HASH);
+        v["scratch"] = json!(s.records[i].scratch);
+        v["next"] = json!("delegate");
         v["dispatch"] = json!({"role":"developer","assignment":s.assignment(i),"skillHash":HASH});
         return Ok(v);
     }
@@ -255,6 +329,14 @@ fn run(args: &[String]) -> Result<Value> {
     match cmd {
         "progress" if s.phase() == "active" => {
             require(identifier(file()?), "milestone")?;
+            let milestone = file()?;
+            require(
+                !s.records[i]
+                    .progress
+                    .iter()
+                    .any(|(name, _)| name == milestone),
+                "repeated_milestone",
+            )?;
             for c in &changes {
                 if matches!(c.class.as_str(), "unexpected" | "protected") {
                     f.push(json!({"code":c.class,"path":c.path,"severity":"critical"}))
@@ -270,11 +352,15 @@ fn run(args: &[String]) -> Result<Value> {
             f.extend(inspect(&s, &changes, &sub));
             if f.is_empty() {
                 s.records[i].submitted = Some(sub);
+                s.records[i].seal = Some(digest(&files)?);
             }
         }
         "settle" if s.phase() == "submitted" => {
             let receipt: Receipt = input(file()?)?;
             require(receipt.assignment == id, "reference")?;
+            if s.records[i].seal != Some(digest(&files)?) {
+                f.push(json!({"code":"post_submission_drift","severity":"critical"}));
+            }
             f.extend(receipt_findings(&s, &receipt, now));
             f.extend(inspect(
                 &s,
@@ -295,6 +381,7 @@ fn run(args: &[String]) -> Result<Value> {
     s.records[i].changes = changes;
     s.records[i].findings = f.clone();
     if ok && cmd == "settle" {
+        s.records[i].after = preview::capture(&s.plan.tasks[i]);
         s.cursor += 1;
         s.base = files;
     }
@@ -309,6 +396,11 @@ fn run(args: &[String]) -> Result<Value> {
 }
 fn main() -> std::process::ExitCode {
     let mut args: Vec<_> = env::args().skip(1).collect();
+    let raw =
+        args.first().is_some_and(|v| v == "diff") && args.last().is_some_and(|v| v == "--raw");
+    if raw {
+        args.pop();
+    }
     let human = args.last().is_some_and(|s| s == "--human");
     if human {
         args.pop();
@@ -319,6 +411,17 @@ fn main() -> std::process::ExitCode {
     v["schema"] = json!(SCHEMA);
     if v.get("ok").is_none() {
         v["ok"] = json!(true)
+    }
+    if raw && v["ok"] == true {
+        if let Some(patches) = v["patches"].as_array()
+            && patches.iter().all(Value::is_string)
+        {
+            for patch in patches {
+                print!("{}", patch.as_str().unwrap());
+            }
+            return std::process::ExitCode::SUCCESS;
+        }
+        v = json!({"schema":SCHEMA,"ok":false,"code":"preimage_unavailable"});
     }
     if human {
         println!("{v:#}")
