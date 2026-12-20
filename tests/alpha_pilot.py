@@ -20,7 +20,7 @@ def trial(alpha, scenario):
         root = repo.parent
         version = "v3-alpha" if alpha else "v2.7"
         ref = "Trial.output" if alpha else REF
-        renderer = "v3_alpha3" if alpha else "v2_7"
+        renderer = "v3_alpha4" if alpha else "v2_7"
         bundle = root / "bundle"
         subprocess.run([sys.executable, "-B", f"tools/render_roles_{renderer}.py", bundle], check=True)
         skill = repo / ".opencode/skills/modelrelay-developer"

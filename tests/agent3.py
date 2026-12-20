@@ -223,6 +223,43 @@ class Contract(unittest.TestCase):
         self.assertEqual(v["plan"]["schema"], "v3-alpha")
         self.assertIn("settle", v)
 
+    def test_settle_next_chains_activation_and_respects_gates(self):
+        self.plan["tasks"].append(dict(self.task, id="T2", dependencies=[["T1", "verified"]]))
+        self.activate()
+        p1 = self.receipt["permit"]
+        self.write("src", "step 1")
+        self.call("submit", "B.T1", self.file(self.result))
+        # Invalid permit fails closed and never advances or activates T2.
+        bad = dict(self.receipt, permit="0" * 32)
+        self.call("settle", "B.T1", self.file(bad), "--next", ok=False)
+        self.assertEqual(self.call("status", "B")["state"], "submitted")
+        # Valid settle --next atomically settles T1 and activates T2 with a fresh permit.
+        chained = self.call("settle", "B.T1", self.file(self.receipt), "--next")
+        self.assertEqual(chained["settled"], "B.T1")
+        self.assertEqual(chained["assignment"], "B.T2")
+        self.assertEqual(chained["next"], "delegate")
+        self.assertNotEqual(chained["permit"], p1)
+        self.assertIn("1) Load modelrelay-developer", chained["dispatch"]["brief"])
+        # Reusing T1's permit for T2 must fail.
+        self.write("src", "step 2")
+        self.call("submit", "B.T2", self.file(dict(self.result, assignment="B.T2")))
+        self.call("settle", "B.T2", self.file(dict(self.receipt, assignment="B.T2", permit=p1, nativeId="n2", childId="c2")), "--next", ok=False)
+        # Final task with --next settles cleanly and stops at independent_review.
+        done = self.call("settle", "B.T2", self.file(dict(self.receipt, assignment="B.T2", permit=chained["permit"], nativeId="n2", childId="c2")), "--next")
+        self.assertEqual(done["state"], "verified")
+        self.assertEqual(done["next"], "independent_review")
+        self.assertNotIn("permit", done)
+
+    def test_settle_next_stops_at_approval_gate(self):
+        self.plan["tasks"].append(dict(self.task, id="T2", dependencies=[["T1", "accepted"]]))
+        self.activate()
+        self.write("src", "step 1")
+        self.call("submit", "B.T1", self.file(self.result))
+        waiting = self.call("settle", "B.T1", self.file(self.receipt), "--next")
+        self.assertEqual(waiting["state"], "review_required")
+        self.assertEqual(waiting["next"], "architect_approval")
+        self.assertNotIn("permit", waiting)
+
     def test_outside_and_dirty(self):
         self.write("input.json", json.dumps(self.plan))
         self.call("plan", "input.json", ok=False)

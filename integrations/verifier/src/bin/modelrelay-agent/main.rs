@@ -15,7 +15,7 @@ mod store;
 use contract::*;
 use scope::*;
 const SCHEMA: &str = "v3-alpha";
-const HASH: &str = "310f58a763a5d2c5341d3246772177b7572b226fec3b389ded4c326fc8864011";
+const HASH: &str = "9b4f37413f3bfb5f18882f4babbba08863f2ee1a1c814d04dc6cceca913fe29b";
 fn digest<T: Serialize>(t: &T) -> Result<String> {
     pin(&serde_json::to_vec(t).map_err(|_| "json")?)
 }
@@ -115,11 +115,83 @@ fn summary(s: &State) -> Value {
     }
     v
 }
+fn activate_current(
+    s: &mut State,
+    db: &store::Store,
+    files: Option<&BTreeMap<String, Entry>>,
+    current: &str,
+    staged: bool,
+    now: u64,
+) -> Result<Value> {
+    let i = s.cursor;
+    require(s.phase() == "eligible", "pending_work")?;
+    require(
+        !staged && current == s.head && files.is_none_or(|f| *f == s.base),
+        "drift",
+    )?;
+    let t = &s.plan.tasks[i];
+    for g in &t.operations {
+        require(
+            (g.op == "create") != s.base.contains_key(&g.path),
+            "operation",
+        )?;
+    }
+    let scratch = db.dir.join(format!("scratch-{}", s.assignment(i)));
+    // A crash after mkdir but before the atomic reservation can leave an empty directory.
+    if let Err(e) = fs::create_dir(&scratch) {
+        require(
+            e.kind() == std::io::ErrorKind::AlreadyExists
+                && scratch.canonicalize().ok()
+                    == db
+                        .dir
+                        .canonicalize()
+                        .ok()
+                        .map(|p| p.join(scratch.file_name().unwrap()))
+                && fs::read_dir(&scratch).is_ok_and(|mut d| d.next().is_none()),
+            "scratch_conflict",
+        )?;
+    }
+    let permit = issue_permit()?;
+    s.records.push(Record {
+        permit_digest: pin(permit.as_bytes())?,
+        submitted_at: None,
+        settled_at: None,
+        activated: now,
+        scratch: scratch.to_str().ok_or("encoding")?.into(),
+        progress: vec![],
+        submitted: None,
+        seal: None,
+        before: preview::capture(t),
+        after: preview::Images::new(),
+        receipt: None,
+        changes: vec![],
+        findings: vec![],
+        approved: BTreeMap::new(),
+    });
+    db.save(s)?;
+    let mut v = summary(s);
+    v["assignment"] = json!(s.assignment(i));
+    v["activated"] = json!(now);
+    v["skillHash"] = json!(HASH);
+    v["scratch"] = json!(s.records[i].scratch);
+    v["next"] = json!("delegate");
+    v["permit"] = json!(permit);
+    let reference = s.assignment(i);
+    let brief = format!(
+        "1) Load modelrelay-developer via native skill. 2) Hash ONLY .opencode/skills/modelrelay-developer/SKILL.md via PowerShell and match SHA256 {HASH}. 3) ONLY AFTER matching hash, emit exact standalone commentary: READY v3-alpha {reference} developer modelrelay/developer {}. 4) Call AG task {reference}. On success submit and stop; on blocker stop immediately and return FAILED without writing or submitting. Never settle.",
+        &HASH[..8]
+    );
+    v["dispatch"] =
+        json!({"role":"developer","assignment":reference,"skillHash":HASH,"brief":brief});
+    Ok(v)
+}
+
 fn run(args: &[String]) -> Result<Value> {
     if args.is_empty() || matches!(args[0].as_str(), "help" | "--help") {
         return serde_json::from_str(include_str!("help.json")).map_err(|_| "help");
     }
-    require((2..=3).contains(&args.len()), "usage")?;
+    let chain_next = args.len() == 4 && args[0] == "settle" && args[3] == "--next";
+    require((2..=3).contains(&args.len()) || chain_next, "usage")?;
     let (cmd, id) = (args[0].as_str(), args[1].as_str());
     let extra = args.get(2).map(String::as_str);
     let file = || extra.ok_or("usage");
@@ -318,66 +390,8 @@ fn run(args: &[String]) -> Result<Value> {
         return Ok(summary(&s));
     }
     if cmd == "activate-next" {
-        require(
-            assignment.is_none() && s.phase() == "eligible",
-            "pending_work",
-        )?;
-        require(!staged && current == s.head && files == s.base, "drift")?;
-        let t = &s.plan.tasks[i];
-        for g in &t.operations {
-            require(
-                (g.op == "create") != files.contains_key(&g.path),
-                "operation",
-            )?;
-        }
-        let scratch = db.dir.join(format!("scratch-{}", s.assignment(i)));
-        // A crash after mkdir but before the atomic reservation can leave an empty directory.
-        if let Err(e) = fs::create_dir(&scratch) {
-            require(
-                e.kind() == std::io::ErrorKind::AlreadyExists
-                    && scratch.canonicalize().ok()
-                        == db
-                            .dir
-                            .canonicalize()
-                            .ok()
-                            .map(|p| p.join(scratch.file_name().unwrap()))
-                    && fs::read_dir(&scratch).is_ok_and(|mut d| d.next().is_none()),
-                "scratch_conflict",
-            )?;
-        }
-        let permit = issue_permit()?;
-        s.records.push(Record {
-            permit_digest: pin(permit.as_bytes())?,
-            submitted_at: None,
-            settled_at: None,
-            activated: now,
-            scratch: scratch.to_str().ok_or("encoding")?.into(),
-            progress: vec![],
-            submitted: None,
-            seal: None,
-            before: preview::capture(t),
-            after: preview::Images::new(),
-            receipt: None,
-            changes: vec![],
-            findings: vec![],
-            approved: BTreeMap::new(),
-        });
-        db.save(&s)?;
-        let mut v = summary(&s);
-        v["assignment"] = json!(s.assignment(i));
-        v["activated"] = json!(now);
-        v["skillHash"] = json!(HASH);
-        v["scratch"] = json!(s.records[i].scratch);
-        v["next"] = json!("delegate");
-        v["permit"] = json!(permit);
-        let reference = s.assignment(i);
-        let brief = format!(
-            "Load modelrelay-developer via native skill first. Assignment {reference}, modelrelay/developer. Verify SHA256 {HASH}. Exact standalone first commentary: READY v3-alpha {reference} developer modelrelay/developer {}. Immediately retrieve task. On success submit and stop; on blocker stop immediately and return FAILED without writing or submitting. Never settle.",
-            &HASH[..8]
-        );
-        v["dispatch"] =
-            json!({"role":"developer","assignment":reference,"skillHash":HASH,"brief":brief});
-        return Ok(v);
+        require(assignment.is_none(), "pending_work")?;
+        return activate_current(&mut s, &db, Some(&files), &current, staged, now);
     }
     require(assignment == Some(i) && i < s.records.len(), "inactive")?;
     let changes = delta(&s.plan, &s.plan.tasks[i], &s.base, &files);
@@ -453,6 +467,13 @@ fn run(args: &[String]) -> Result<Value> {
         s.base = files;
     }
     db.save(&s)?;
+    if ok && chain_next && s.phase() == "eligible" {
+        let mut v = activate_current(&mut s, &db, None, &current, staged, now)?;
+        v["settled"] = json!(id);
+        v["ok"] = json!(true);
+        v["findings"] = json!(f);
+        return Ok(v);
+    }
     if ok && cmd == "submit" {
         return Ok(json!({"assignment":id,"state":"submitted","next":"stop_and_return_done"}));
     }
