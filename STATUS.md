@@ -1,5 +1,9 @@
 # ModelRelay status
 
+## Manual prefill harness prepared | 2026-12-19
+
+[Engine comparison instructions](docs/prefill.md) cover isolated Windows runs, progress, resume and local JSON reports. Both profile plans and six offline tests passed. Four installed binaries advertised the required flags. CUDA 13 was absent. Read-only checks verified process refusal, DLL inspection and CPU, GPU and PCIe sampling. Harness model loading, live requests and performance comparison **NOT RUN**.
+
 ## pilot project v2.7 deployed | 2026-12-19
 
 The [comparison report](docs/v27.md#disposable-timing-comparison--2026-12-19) covers 12 live disposable OpenCode trials. Both v2.7 default runs passed each scenario. Initial A and C blocked-task receipt failures are retained. All six warm trials passed. Workspace formatting, strict Clippy, 16 Rust tests, 27 installer tests, 11 legacy and 4 current verifier groups, 6 isolated role tests and 3 compatibility tests passed.
