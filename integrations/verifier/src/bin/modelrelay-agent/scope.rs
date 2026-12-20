@@ -41,12 +41,13 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
         )?;
     }
     let mut seen = BTreeSet::new();
+    let mut ids = BTreeSet::new();
     let mut available: BTreeSet<_> = files.keys().cloned().collect();
     let mut owners = BTreeMap::new();
     for t in &plan.tasks {
         require(
             identifier(&t.id)
-                && !seen.contains(&t.id)
+                && ids.insert(t.id.to_ascii_lowercase())
                 && !t.objective.trim().is_empty()
                 && t.estimate > 0
                 && t.attempts == 1,
@@ -75,6 +76,7 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
         }
         seen.insert(t.id.clone());
         let mut paths = BTreeSet::new();
+        require(t.milestones.iter().all(|m| identifier(m)), "milestone")?;
         for g in &t.operations {
             require(
                 safe(&g.path)

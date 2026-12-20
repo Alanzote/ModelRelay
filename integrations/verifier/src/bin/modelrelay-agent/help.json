@@ -1,0 +1,113 @@
+{
+  "commands": [
+    "plan FILE",
+    "activate-next BATCH",
+    "task|resume ASSIGNMENT",
+    "progress ASSIGNMENT MILESTONE",
+    "submit|settle ASSIGNMENT FILE",
+    "status BATCH",
+    "review BATCH|ASSIGNMENT",
+    "diff ASSIGNMENT [--unexpected|--research] [--raw]",
+    "block ASSIGNMENT|BATCH",
+    "approve ASSIGNMENT FILE",
+    "accept|abandon BATCH FILE"
+  ],
+  "plan": {
+    "schema": "v3-alpha",
+    "batch": "B",
+    "baseline": "HEAD_SHA",
+    "protected": [],
+    "tasks": [
+      {
+        "id": "T",
+        "objective": "edit",
+        "operations": [
+          {
+            "path": "src",
+            "op": "modify"
+          }
+        ],
+        "needs": [
+          "src"
+        ],
+        "dependencies": [],
+        "checks": [
+          "test"
+        ],
+        "deliverables": [
+          "feature"
+        ],
+        "estimateMinutes": 30,
+        "attempts": 1,
+        "workspaces": [
+          {
+            "path": "build",
+            "kind": "generated",
+            "ops": [
+              "create",
+              "modify",
+              "delete"
+            ]
+          }
+        ],
+        "previewPaths": [],
+        "milestones": [
+          "implemented",
+          "validated"
+        ],
+        "facts": []
+      }
+    ]
+  },
+  "submit": {
+    "assignment": "B.T",
+    "checks": {
+      "test": 0
+    },
+    "delivered": {
+      "feature": "src"
+    },
+    "predicates": {},
+    "outcome": "summary"
+  },
+  "settle": {
+    "assignment": "B.T",
+    "nativeId": "observed",
+    "childId": "observed",
+    "hash": "full observed Developer SHA-256",
+    "route": "modelrelay/developer",
+    "events": [
+      "HASH",
+      "READY",
+      "WORK",
+      "DONE"
+    ],
+    "dispatched": 0,
+    "finished": 0,
+    "pending": 0,
+    "settled": true
+  },
+  "approval": {
+    "batch": "B",
+    "nativeSettled": true,
+    "pending": 0,
+    "scopeReviewed": true,
+    "checksPassed": true,
+    "reason": "independent evidence"
+  },
+  "dependency": [
+    "earlierTaskId",
+    "completed|verified|decision|accepted|committed"
+  ],
+  "paths": "Git root, exact create/modify/delete. Include all mandatory changed paths in needs. Workspace ops only cover ignored files. Generated and research directories require explicit bounds.",
+  "input": "External UTF-8 JSON. Use observed values only. A settled native receipt is required after submit. Approval requires independent Architect evidence.",
+  "operation": {
+    "path": "CMakeLists.txt",
+    "op": "modify",
+    "predicate": "registration_only"
+  },
+  "predicateEvidence": {
+    "registration_only": "observed fact supporting this grant"
+  },
+  "observations": "Replace both time placeholders with native UTC seconds. Verify exact READY line, role, hash, assignment and terminal message before recording events."
+}

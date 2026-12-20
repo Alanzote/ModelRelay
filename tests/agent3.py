@@ -184,6 +184,30 @@ class Contract(unittest.TestCase):
         self.assertEqual({c["path"] for c in self.call("diff", "B.T1", "--unexpected")["changes"]},
                          {"src", "renamed", "stray"})
 
+    def test_committed_dependency(self):
+        self.plan["tasks"].append(dict(self.task, id="T2", dependencies=[["T1", "committed"]]))
+        self.activate()
+        self.finish()
+        self.call("approve", "B.T1", self.approval(), ok=False)
+        self.git("add", "src")
+        self.git("-c", "user.name=Test", "-c", "user.email=a@example.invalid", "commit", "-qm", "verified")
+        self.call("approve", "B.T1", self.approval())
+        active = self.call("activate-next", "B")
+        self.assertEqual(active["assignment"], "B.T2")
+        self.write("src", "independent second change")
+        self.call("submit", "B.T2", self.file(dict(self.result, assignment="B.T2")))
+        receipt = dict(self.receipt, assignment="B.T2", dispatched=active["activated"],
+                       finished=int(time.time()), nativeId="n2", childId="c2")
+        self.assertEqual(self.call("settle", "B.T2", self.file(receipt))["state"], "verified")
+        self.write("stray", "unexpected")
+        self.assertEqual(self.call("review", "B", ok=False)["drift"][0]["path"], "stray")
+        self.call("accept", "B", self.approval(), ok=False)
+
+    def test_help(self):
+        v = self.call("help")
+        self.assertEqual(v["plan"]["schema"], "v3-alpha")
+        self.assertIn("settle", v)
+
     def test_outside_and_dirty(self):
         self.write("input.json", json.dumps(self.plan))
         self.call("plan", "input.json", ok=False)

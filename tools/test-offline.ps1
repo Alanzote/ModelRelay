@@ -25,6 +25,7 @@ try {
         Invoke-RelayCargo @('fmt', '--manifest-path', $manifest, '--', '--check')
         $common = @('--locked', '--offline', '--manifest-path', $manifest,
                     '--target-dir', $suites[$manifest])
+        if ($manifest -eq 'Cargo.toml') { $common += '--workspace' }
         $modes = @('default')
         if ($manifest -eq 'spikes/http-transport/Cargo.toml') { $modes += 'experimental-harness' }
         foreach ($mode in $modes) {

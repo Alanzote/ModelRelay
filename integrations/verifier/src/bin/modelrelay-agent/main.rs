@@ -79,9 +79,7 @@ fn summary(s: &State) -> Value {
 }
 fn run(args: &[String]) -> Result<Value> {
     if args.is_empty() || matches!(args[0].as_str(), "help" | "--help") {
-        return Ok(
-            json!({"commands":["plan FILE","activate-next BATCH","task|resume ASSIGNMENT","progress ASSIGNMENT MILESTONE","submit|settle ASSIGNMENT FILE","status BATCH","review BATCH|ASSIGNMENT","diff ASSIGNMENT [--unexpected|--research]","block ASSIGNMENT","approve ASSIGNMENT FILE","accept|abandon BATCH FILE"],"plan":{"schema":SCHEMA,"batch":"B","baseline":"HEAD_SHA","protected":[],"tasks":[{"id":"T","objective":"edit","operations":[{"path":"src","op":"modify"}],"needs":["src"],"dependencies":[],"checks":["test"],"deliverables":["feature"]}]},"submit":{"assignment":"B.T","checks":{"test":0},"delivered":{"feature":"src"},"predicates":{},"outcome":"summary"},"settle":{"assignment":"B.T","nativeId":"observed","childId":"observed","hash":"observed SHA256","route":"modelrelay/developer","events":["HASH","READY","WORK","DONE"],"dispatched":"UTC seconds","finished":"UTC seconds","pending":0,"settled":true},"approval":{"batch":"B","nativeSettled":true,"pending":0,"scopeReviewed":true,"checksPassed":true,"reason":"independent evidence"}}),
-        );
+        return serde_json::from_str(include_str!("help.json")).map_err(|_| "help");
     }
     require((2..=3).contains(&args.len()), "usage")?;
     let (cmd, id) = (args[0].as_str(), args[1].as_str());
@@ -158,6 +156,17 @@ fn run(args: &[String]) -> Result<Value> {
     }
     if cmd == "review" {
         let mut v = summary(&s);
+        v["acceptance"] = json!(s.acceptance);
+        if !s.closed {
+            let current = snapshot()?;
+            let task = &s.plan.tasks[i.min(s.plan.tasks.len() - 1)];
+            let drift = delta(&s.plan, task, &s.base, &current);
+            if i == s.records.len() && !drift.is_empty() {
+                v["ok"] = json!(false);
+                v["next"] = json!("inspect_drift");
+                v["drift"] = json!(drift);
+            }
+        }
         v["records"] = if let Some(j) = assignment {
             json!(s.records.get(j).ok_or("inactive")?)
         } else {
