@@ -1,5 +1,9 @@
 # Architecture decisions
 
+## Live Alpha hold | 2026-12-20
+
+Withhold rollout until a worker cannot advance its own assignment using uncorroborated settlement. Keep independent root verification. A native SDK prediction handle supports prompt and generation cancellation. That capability does not establish a safe stop for HTTP-originated requests. Retain FIFO drain until a matching terminal signal and backend idle can both be demonstrated. See [observations](docs/alpha-comparison.md).
+
 ## Alpha implementation boundaries | 2026-12-20
 
 Build a second binary in the existing verifier integration. Share only low-level Git and path utilities with the legacy verifier. Keep legacy entry points and opt in to Alpha through explicit package selection. Use a single locked project snapshot with atomic replacement, plan binding and a corruption checksum. Agent inputs and native receipts remain declarations requiring independent corroboration.

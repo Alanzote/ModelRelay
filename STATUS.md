@@ -1,5 +1,9 @@
 # ModelRelay status
 
+## Alpha live comparison blocked | 2026-12-20
+
+The [disposable trials](docs/alpha-comparison.md) found a Developer could settle its own assignment before DONE. The Coordinator caught it, but the CLI had already advanced. Alpha also failed the injected correction. Both native projects produced correct files. Neither passed independent contract review. No deployment. The native SDK cancelled generation and prompt processing with terminal evidence. The relay continued to drain. Direct upstream abort was excluded by request. Operator shutdown verified empty.
+
 ## v3.0 Alpha offline candidate | 2026-12-20
 
 The [agent CLI and migration guide](docs/agent-alpha.md) covers the separate release executable, opt-in pinned skills and managed rollback. No default route, live skills or inference behavior changed.

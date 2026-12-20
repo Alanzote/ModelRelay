@@ -1,5 +1,7 @@
 # Testing ModelRelay
 
+The [Alpha comparison report](docs/alpha-comparison.md) documents the disposable fixture builders, matched standalone runs, native Coordinator trials and SDK versus relay probes. These are opt-in live tests. Use a fresh exclusive window, pinned local dependencies, isolated projects and an owned Developer resident. Never interleave SDK inference with relay clients. Do not use the direct HTTP abort harness as a cleanup-safe test.
+
 For [Alpha](docs/agent-alpha.md) build the workspace with `cargo build --workspace --locked --offline`. Run `python -B tests/agent3.py` and `python -B tests/skills3.py` alongside the existing installer and both verifier suites. The new tests are included in the offline runner. Use `cargo test --workspace --locked --offline` and workspace-wide Clippy to include integration binaries. The opt-in isolated `tests/opencode_roles.py` now exercises Alpha installation and actual skill delivery with synthetic responses. Use the separate desktop launcher and `tests/isolated_controls.py` for operator checks when a live control namespace exists.
 
 The [v3 Alpha qualification sequence](docs/v3-alpha.md#implementation-and-acceptance-order) defines future offline regressions, matched disposable trials and a separate cancellation experiment. Planning approval does not authorize disruptive live runs.
