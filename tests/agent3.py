@@ -1,0 +1,118 @@
+﻿"""Offline black-box contract for the alpha. No installed operator or platform."""
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import unittest
+
+CLI = Path("target/debug/modelrelay-agent.exe" if os.name == "nt" else "target/debug/modelrelay-agent").resolve()
+
+
+class Contract(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.repo = self.base / "project"
+        self.repo.mkdir()
+        self.env = dict(os.environ, MODELRELAY_AGENT_HOME=str(self.base / "state"))
+        self.git("init", "-q")
+        self.write(".gitignore", "build/\n.tools/\n_rea/\n")
+        self.write("src", "initial")
+        self.write("original", "pin")
+        self.git("add", ".")
+        self.git("-c", "user.name=Test", "-c", "user.email=a@example.invalid", "commit", "-qm", "base")
+        self.head = self.git("rev-parse", "HEAD").strip()
+        self.task = dict(id="T1", objective="Update renderer", operations=[dict(path="src", op="modify")],
+                         checks=["test"], deliverables=["renderer"], dependencies=[], needs=["src"],
+                         workspaces=[dict(path="build", kind="generated", ops=["create", "modify"]),
+                                     dict(path="_rea/probes", kind="research", ops=["create"])])
+        self.plan = dict(schema="v3-alpha", batch="B", baseline=self.head,
+                         protected=["original"], tasks=[self.task])
+        self.result = dict(assignment="B.T1", outcome="updated", checks={"test": 0},
+                           delivered={"renderer": "src"}, predicates={})
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.repo, text=True)
+
+    def write(self, name, data):
+        path = self.repo / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(data)
+
+    def file(self, data):
+        p = self.base / "input.json"
+        p.write_text(json.dumps(data))
+        return str(p)
+
+    def call(self, *args, ok=True):
+        p = subprocess.run([CLI, *args], cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=30)
+        v = json.loads(p.stdout)
+        self.assertEqual(v["schema"], "v3-alpha")
+        self.assertEqual(v["ok"], p.returncode == 0)
+        if ok is not None:
+            self.assertEqual(v["ok"], ok, v)
+        return v
+
+    def activate(self):
+        self.call("plan", self.file(self.plan))
+        active = self.call("activate-next", "B")
+        self.assertTrue(Path(active["scratch"]).is_dir())
+        self.assertEqual(active["assignment"], "B.T1")
+        self.receipt = dict(assignment="B.T1", nativeId="n1", childId="c1", settled=True, pending=0,
+                            dispatched=active["activated"], finished=int(time.time()),
+                            route="modelrelay/developer", hash=active["skillHash"],
+                            events=["HASH", "READY", "WORK", "DONE"])
+
+    def test_sequential(self):
+        self.plan["tasks"].append(dict(self.task, id="T2", dependencies=[["T1", "verified"]]))
+        self.activate()
+        self.call("activate-next", "B", ok=False)
+        self.write("src", "delta")
+        self.write("build/output", "generated")
+        self.write("_rea/probes/test.py", "pass")
+        self.call("progress", "B.T1", "implemented")
+        self.call("submit", "B.T1", self.file(dict(self.result, checks={})), ok=False)
+        self.call("submit", "B.T1", self.file(self.result))
+        self.call("settle", "B.T1", self.file(dict(self.receipt, pending=1)), ok=False)
+        self.call("activate-next", "B", ok=False)
+        self.call("settle", "B.T1", self.file(self.receipt))
+        self.assertEqual(self.call("activate-next", "B")["assignment"], "B.T2")
+        self.call("submit", "B.T1", self.file(self.result), ok=False)
+        self.call("submit", "B.T2", self.file(dict(self.result, assignment="B.T2")), ok=False)
+
+    def test_masked_receipt(self):
+        self.activate()
+        self.write("src", "done")
+        self.call("submit", "B.T1", self.file(self.result))
+        self.write(".tools/cmake-deps/sdl.obj", "churn")
+        self.write("original", "changed")
+        v = self.call("settle", "B.T1", self.file(dict(self.receipt, hash=self.head)), ok=False)
+        codes = {i["code"] for i in v["findings"]}
+        self.assertTrue({"protected", "unexpected", "skill_hash"} <= codes)
+        self.call("activate-next", "B", ok=False)
+
+    def test_preflight(self):
+        self.task["needs"].append("CMakeLists.txt")
+        self.call("plan", self.file(self.plan), ok=False)
+        self.task["needs"].pop()
+        self.task["dependencies"] = [["T1", "verified"]]
+        self.call("plan", self.file(self.plan), ok=False)
+        self.task["dependencies"] = []
+        self.task["workspaces"][0]["path"] = "../escape"
+        self.call("plan", self.file(self.plan), ok=False)
+
+    def test_reservation(self):
+        self.call("plan", self.file(self.plan))
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: self.call("activate-next", "B", ok=None), range(2)))
+        self.assertEqual(sum(r["ok"] for r in results), 1)
+        self.assertEqual(self.call("resume", "B.T1")["state"], "active")
+        self.call("plan", self.file(dict(self.plan, batch="other")), ok=False)
+
+
+if __name__ == "__main__":
+    unittest.main()
