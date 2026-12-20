@@ -1,5 +1,9 @@
 # Architecture decisions
 
+## Alpha 5 inline frozen briefs and flag-based submit/settle | 2026-12-20
+
+Inline compact frozen task details (`Objective`, `Ops`, `Checks`, `Deliverables`, `Protected`, `Workspaces`, `Facts`, `Scratch`, never `permit`) directly in `dispatch.brief` so Developers begin work immediately after `READY` (retaining `task` and `resume` for recovery), and support plain CLI flags on `modelrelay-agent submit` and `settle` alongside `FILE`/`-` JSON to avoid PowerShell JSON quoting overhead. Keep `v3-alpha` through `v3-alpha4` immutable and promote `roles/v3-alpha5` (`6313153`) as the current opt-in `--alpha` candidate. See [Round 6 observations](docs/alpha-comparison.md#round-6-optimization--v3-alpha5-inline-frozen-brief--flag-based-submitsettle-vs-v27--2026-12-20).
+
 ## Alpha 4 atomic settle-and-activate chaining | 2026-12-20
 
 Support `modelrelay-agent settle ASSIGNMENT FILE --next` to atomically settle the finished task and—only when settlement passes all checks and the next task is immediately `eligible` with no approval gate—activate the next task with a fresh private permit in the same locked transaction. Keep `v3-alpha`, `v3-alpha2`, and `v3-alpha3` immutable and promote `roles/v3-alpha4` (`07bf745`) as the current opt-in `--alpha` candidate. See [Round 5 observations](docs/alpha-comparison.md#round-5-optimization--v3-alpha4-settle---next--concise-dispatch-vs-v27--2026-12-20).

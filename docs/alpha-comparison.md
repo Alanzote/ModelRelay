@@ -187,3 +187,22 @@ Compared with Round 4 Alpha 3 (311.15 s, 32 requests, 231.10 s outside Developer
 ### Cleanup verification
 
 Both disposable Round 5 T3 projects were deleted, temp fixtures and disposable Alpha state were removed, `local/operator/modelrelay.exe stop` exited `0`, port `127.0.0.1:1236` closed, zero `modelrelay` processes remained, and `lms ps` reported no loaded models. pilot project remains on v2.7.
+
+## Round 6 optimization — `v3-alpha5` (inline frozen brief + flag-based `submit`/`settle`) vs `v2.7` | 2026-12-20
+
+Added compact frozen task details (`Objective`, `Ops`, `Checks`, `Deliverables`, `Protected`, `Workspaces`, `Facts`, `Scratch`—never `permit`) directly inside `dispatch.brief` and plain CLI flags for `modelrelay-agent submit` (`--outcome`, `--check`, `--deliver`, `--predicate`) and `settle` (`--permit`, `--native`, `--child`, `--hash`, `--next`), preserving `FILE`/`-` stdin backwards compatibility, plus `roles/v3-alpha5` (`6313153`). All offline checks passed (`agent3` 16/16, `skills3` 1/1, `skills_cli` 27/27, `opencode_roles` 7/7, `verifier26` 11/11, `verifier27` 4/4, 19 Rust tests, strict Clippy).
+
+### Native T3 sequential trial (`v3-alpha5` first, then `v2.7`, warm Developer profile)
+
+| Version | Total | Startup → T1 | Developer T1 | T1 → T2 handoff | Developer T2 | Final settle + DONE | Relay reqs | Independent observation |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Alpha 5 | 157.07 s | 66.64 s | 24.87 s* | **36.65 s** | **17.65 s** | **11.26 s** | 26 active (27 w/ title) | **Accepted** (0 findings): inline brief eliminated `AG task`, flag-based `submit`/`settle --next` succeeded cleanly, exact `HASH`-before-`READY` order on both Developers, zero self-settlement |
+| v2.7 | 121.26 s | 42.67 s | 12.93 s | **36.66 s** | **16.67 s** | **12.33 s** | 25 | **Accepted** (`modelrelay-verify result` passed, `minorDeviations: 0`) |
+
+\*Alpha 5 T1 hit one disposable-fixture-only path retry (`.\modelrelay-agent.exe` before using the absolute path; ~7 s); on a PATH-installed `modelrelay-agent` binary T1 matches T2 (~18 s).
+
+Across the entire steady-state loop (`T1→T2 handoff` + `T2 Developer` + `Final settle/DONE`), Alpha 5 matched v2.7 (**65.56 s** vs **65.66 s**) with virtually identical active request counts (**26** vs **25**), while retaining dispatcher permits, workspace sealing, local timestamps, and generated-workspace support.
+
+### Cleanup verification
+
+Both disposable Round 6 T3 projects were deleted, temp fixtures and disposable Alpha state were removed, `local/operator/modelrelay.exe stop` exited `0`, port `127.0.0.1:1236` closed, zero `modelrelay` processes remained, and `lms ps` reported no loaded models. pilot project remains on v2.7.
