@@ -1,5 +1,20 @@
 # ModelRelay status
 
+## Isolated Q6_K_XL prefill comparison | 2026-12-20
+
+User executed the [Windows harness](docs/prefill.md) on an RTX 4090 with driver 621.47. Recomputed both summaries from 48 cold/warm pairs (96 requests). Developer run `20261220185607194224` and Architect run `20261220190230062335` matched on harness, input digest, model file metadata and runtime binaries. Only context allocation (64K vs 512K) and CPU expert layers (17 vs 31) differed in flags. CUDA 13 was unavailable.
+
+Cold engine prompt tokens/s, median of two passes in opposite runtime orders.
+
+| LM Studio runtime | Developer 4K | 16K | 32K | Architect 4K | 16K | 32K |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2.86.0 CUDA 11 | 2205 | 3490 | 3530 | 1557 | 2193 | 2251 |
+| 2.87.1 CUDA 11 | 2255 | 3563 | 3729 | 1567 | 2236 | 2371 |
+| 2.89.0 CUDA 11 | 2409 | 3616 | 3711 | 1569 | 2185 | 2349 |
+| 2.89.0 CUDA 12 | 2754 | 3723 | 3846 | 1832 | 2293 | 2401 |
+
+No large cold prefill regression reproduced. All six zero GPU readings were first samples of the initial 4K request after load. None occurred in 446 cold samples at 16K/32K. Sampling can miss short stalls. Warm requests evaluated 33 tokens each after a 64-token extension. The deterministic continuation could overlap previously generated tokens. At 32K, CUDA 12 saved 0.30/0.32 s to first text versus current CUDA 11, with slower generation (69.4/49.2 vs 72.3/50.6 tokens/s). Compiler versions differ. No runtime change recommended from two passes. The harness bypasses live chat rendering and ModelRelay, and did not test prior host or prompts above 32K.
+
 ## pilot project v3-alpha6 deployed & live watch/accept verified | 2026-12-20
 
 Added verified-tree post-commit `AG accept` (`cb17492`, still requiring `files == s.base`, `!staged`, clean tree, and `is_ancestor(s.head, HEAD)`) and `#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]` on `Submission.unchanged` (`a8db60d`) so `alpha5`-era `current.json` checksums verify byte-for-byte identically. Offline `agent3` passed 18/18 with both regressions added.
