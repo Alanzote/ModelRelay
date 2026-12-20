@@ -15,7 +15,7 @@ mod store;
 use contract::*;
 use scope::*;
 const SCHEMA: &str = "v3-alpha";
-const HASH: &str = "843b52509cf51de94a83c3c49428f4102379223639b7661540ffc39c621dc955";
+const HASH: &str = "310f58a763a5d2c5341d3246772177b7572b226fec3b389ded4c326fc8864011";
 fn digest<T: Serialize>(t: &T) -> Result<String> {
     pin(&serde_json::to_vec(t).map_err(|_| "json")?)
 }
@@ -372,7 +372,7 @@ fn run(args: &[String]) -> Result<Value> {
         v["permit"] = json!(permit);
         let reference = s.assignment(i);
         let brief = format!(
-            "Load modelrelay-developer via native skill first. Assignment {reference}, modelrelay/developer. Verify SHA256 {HASH}. Exact standalone first commentary: READY v3-alpha {reference} developer modelrelay/developer {}. Immediately retrieve task. Submit and stop. Never settle.",
+            "Load modelrelay-developer via native skill first. Assignment {reference}, modelrelay/developer. Verify SHA256 {HASH}. Exact standalone first commentary: READY v3-alpha {reference} developer modelrelay/developer {}. Immediately retrieve task. On success submit and stop; on blocker stop immediately and return FAILED without writing or submitting. Never settle.",
             &HASH[..8]
         );
         v["dispatch"] =

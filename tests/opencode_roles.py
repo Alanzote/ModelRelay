@@ -178,8 +178,8 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
         cli, bundle = skills_cli.package(self.repo.parent / "operator")
         skills_cli.command(cli, "install", self.repo, "APPLY\n")
         if alpha:
-            bundle = cli.parent / "skills-v3-alpha2"
-            subprocess.run([sys.executable, "-B", "tools/render_roles_v3_alpha2.py", bundle], check=True)
+            bundle = cli.parent / "skills-v3-alpha3"
+            subprocess.run([sys.executable, "-B", "tools/render_roles_v3_alpha3.py", bundle], check=True)
             subprocess.run([cli, "skills", "update", "--alpha", self.repo], input="APPLY\n",
                            capture_output=True, text=True, check=True)
         for path in skills_cli.FILES:

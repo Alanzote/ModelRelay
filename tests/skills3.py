@@ -16,8 +16,8 @@ class Upgrade(unittest.TestCase):
             project.mkdir()
             command(cli, "install", project, "APPLY\n")
             before = snapshot(project)
-            bundle = cli.parent / "skills-v3-alpha2"
-            subprocess.run([sys.executable, "-B", "tools/render_roles_v3_alpha2.py", bundle], check=True)
+            bundle = cli.parent / "skills-v3-alpha3"
+            subprocess.run([sys.executable, "-B", "tools/render_roles_v3_alpha3.py", bundle], check=True)
 
             def alpha(action, answer="", ok=True):
                 p = subprocess.run([cli, "skills", action, "--alpha", project], input=answer,

@@ -11,7 +11,7 @@ import uuid
 
 def prepare(alpha):
     version = "v3-alpha" if alpha else "v2.7"
-    renderer = "v3_alpha2" if alpha else "v2_7"
+    renderer = "v3_alpha3" if alpha else "v2_7"
     root = Path(tempfile.mkdtemp(prefix="MRTrial-"))
     repo = root / "repo"
     repo.mkdir()
