@@ -15,7 +15,7 @@ mod store;
 use contract::*;
 use scope::*;
 const SCHEMA: &str = "v3-alpha";
-const HASH: &str = "9b4f37413f3bfb5f18882f4babbba08863f2ee1a1c814d04dc6cceca913fe29b";
+const HASH: &str = "daf85610ba5a8dd6bde64085915dba1c0b9696fc2f293b5e761eed1702d9fceb";
 fn digest<T: Serialize>(t: &T) -> Result<String> {
     pin(&serde_json::to_vec(t).map_err(|_| "json")?)
 }
@@ -115,6 +115,166 @@ fn summary(s: &State) -> Value {
     }
     v
 }
+fn parse_kv(raw: &str) -> Result<(&str, &str)> {
+    let (k, v) = raw.split_once('=').ok_or("usage")?;
+    require(!k.is_empty() && !v.is_empty(), "usage")?;
+    Ok((k, v))
+}
+fn parse_submit_flags(id: &str, rest: &[String]) -> Result<Submission> {
+    let mut outcome = None;
+    let mut checks = BTreeMap::new();
+    let mut delivered = BTreeMap::new();
+    let mut predicates = BTreeMap::new();
+    let mut idx = 0;
+    while idx < rest.len() {
+        let flag = rest[idx].as_str();
+        let val = rest.get(idx + 1).ok_or("usage")?.as_str();
+        idx += 2;
+        match flag {
+            "--outcome" => {
+                require(outcome.replace(val.to_owned()).is_none(), "usage")?;
+            }
+            "--check" => {
+                let (k, v) = parse_kv(val)?;
+                let code: i32 = v.parse().map_err(|_| "schema")?;
+                require(checks.insert(k.to_owned(), code).is_none(), "usage")?;
+            }
+            "--deliver" => {
+                let (k, v) = parse_kv(val)?;
+                require(
+                    delivered.insert(k.to_owned(), v.to_owned()).is_none(),
+                    "usage",
+                )?;
+            }
+            "--predicate" => {
+                let (k, v) = parse_kv(val)?;
+                require(
+                    predicates.insert(k.to_owned(), v.to_owned()).is_none(),
+                    "usage",
+                )?;
+            }
+            _ => return Err("usage"),
+        }
+    }
+    Ok(Submission {
+        assignment: id.to_owned(),
+        outcome: outcome.ok_or("schema")?,
+        checks,
+        delivered,
+        predicates,
+    })
+}
+fn parse_settle_flags(id: &str, rest: &[String]) -> Result<(Receipt, bool)> {
+    let mut permit = None;
+    let mut native_id = None;
+    let mut child_id = None;
+    let mut hash = None;
+    let mut route = None;
+    let mut events = None;
+    let mut pending = None;
+    let mut settled = true;
+    let mut chain_next = false;
+    let mut idx = 0;
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--next" => {
+                require(!chain_next, "usage")?;
+                chain_next = true;
+                idx += 1;
+            }
+            "--unsettled" => {
+                require(settled, "usage")?;
+                settled = false;
+                idx += 1;
+            }
+            flag => {
+                let val = rest.get(idx + 1).ok_or("usage")?.as_str();
+                idx += 2;
+                match flag {
+                    "--permit" => require(permit.replace(val.to_owned()).is_none(), "usage")?,
+                    "--native" => require(native_id.replace(val.to_owned()).is_none(), "usage")?,
+                    "--child" => require(child_id.replace(val.to_owned()).is_none(), "usage")?,
+                    "--hash" => require(hash.replace(val.to_owned()).is_none(), "usage")?,
+                    "--route" => require(route.replace(val.to_owned()).is_none(), "usage")?,
+                    "--pending" => {
+                        let n: u32 = val.parse().map_err(|_| "schema")?;
+                        require(pending.replace(n).is_none(), "usage")?;
+                    }
+                    "--events" => {
+                        let list: Vec<String> = val
+                            .split(',')
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect();
+                        require(!list.is_empty() && events.replace(list).is_none(), "usage")?;
+                    }
+                    _ => return Err("usage"),
+                }
+            }
+        }
+    }
+    Ok((
+        Receipt {
+            assignment: id.to_owned(),
+            native_id: native_id.ok_or("schema")?,
+            child_id: child_id.ok_or("schema")?,
+            settled,
+            pending: pending.unwrap_or(0),
+            permit: permit.ok_or("dispatcher_required")?,
+            route: route.unwrap_or_else(|| "modelrelay/developer".to_owned()),
+            hash: hash.ok_or("schema")?,
+            events: events.unwrap_or_else(|| {
+                ["HASH", "READY", "WORK", "DONE"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            }),
+        },
+        chain_next,
+    ))
+}
+fn inline_brief(s: &State, i: usize) -> String {
+    let t = &s.plan.tasks[i];
+    let reference = s.assignment(i);
+    let ops = t
+        .operations
+        .iter()
+        .map(|g| match &g.predicate {
+            Some(p) => format!("{} {}[predicate:{}]", g.op, g.path, p),
+            None => format!("{} {}", g.op, g.path),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut lines = vec![
+        format!(
+            "1) Load modelrelay-developer via native skill. 2) Hash ONLY .opencode/skills/modelrelay-developer/SKILL.md via PowerShell and match SHA256 {HASH}. 3) ONLY AFTER matching hash, emit exact standalone commentary: READY v3-alpha {reference} developer modelrelay/developer {}. 4) Start work immediately using the frozen task below (no AG task call needed; use AG resume {reference} only after context loss). On success call AG submit {reference} --outcome \"...\" --check name=0 --deliver key=path and stop; on blocker stop immediately and return FAILED {reference} without writing or submitting. Never settle.",
+            &HASH[..8]
+        ),
+        format!("Objective: {}", t.objective),
+        format!(
+            "Ops: {ops} | Checks: {} | Deliverables: {}",
+            t.checks.join(", "),
+            t.deliverables.join(", ")
+        ),
+    ];
+    if !s.plan.protected.is_empty() {
+        lines.push(format!("Protected: {}", s.plan.protected.join(", ")));
+    }
+    if !t.workspaces.is_empty() {
+        let ws = t
+            .workspaces
+            .iter()
+            .map(|w| format!("{}({}:{})", w.path, w.kind, w.ops.join(",")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!("Workspaces: {ws}"));
+    }
+    if !t.facts.is_empty() {
+        lines.push(format!("Facts: {}", t.facts.join("; ")));
+    }
+    lines.push(format!("Scratch: {}", s.records[i].scratch));
+    lines.join("\n")
+}
 fn activate_current(
     s: &mut State,
     db: &store::Store,
@@ -177,10 +337,7 @@ fn activate_current(
     v["next"] = json!("delegate");
     v["permit"] = json!(permit);
     let reference = s.assignment(i);
-    let brief = format!(
-        "1) Load modelrelay-developer via native skill. 2) Hash ONLY .opencode/skills/modelrelay-developer/SKILL.md via PowerShell and match SHA256 {HASH}. 3) ONLY AFTER matching hash, emit exact standalone commentary: READY v3-alpha {reference} developer modelrelay/developer {}. 4) Call AG task {reference}. On success submit and stop; on blocker stop immediately and return FAILED without writing or submitting. Never settle.",
-        &HASH[..8]
-    );
+    let brief = inline_brief(s, i);
     v["dispatch"] =
         json!({"role":"developer","assignment":reference,"skillHash":HASH,"brief":brief});
     Ok(v)
@@ -190,9 +347,15 @@ fn run(args: &[String]) -> Result<Value> {
     if args.is_empty() || matches!(args[0].as_str(), "help" | "--help") {
         return serde_json::from_str(include_str!("help.json")).map_err(|_| "help");
     }
-    let chain_next = args.len() == 4 && args[0] == "settle" && args[3] == "--next";
-    require((2..=3).contains(&args.len()) || chain_next, "usage")?;
+    require(args.len() >= 2, "usage")?;
     let (cmd, id) = (args[0].as_str(), args[1].as_str());
+    let flag_mode =
+        matches!(cmd, "submit" | "settle") && args.get(2).is_some_and(|v| v.starts_with("--"));
+    let chain_file_next = !flag_mode && args.len() == 4 && cmd == "settle" && args[3] == "--next";
+    require(
+        flag_mode || (2..=3).contains(&args.len()) || chain_file_next,
+        "usage",
+    )?;
     let extra = args.get(2).map(String::as_str);
     let file = || extra.ok_or("usage");
     match cmd {
@@ -399,6 +562,7 @@ fn run(args: &[String]) -> Result<Value> {
     if staged || current != s.head {
         f.push(json!({"code":"git_drift","severity":"critical"}))
     }
+    let mut chain_next = chain_file_next;
     match cmd {
         "progress" if s.phase() == "active" => {
             require(identifier(file()?), "milestone")?;
@@ -420,7 +584,11 @@ fn run(args: &[String]) -> Result<Value> {
             }
         }
         "submit" if s.phase() == "active" => {
-            let sub: Submission = input(file()?)?;
+            let sub: Submission = if flag_mode {
+                parse_submit_flags(id, &args[2..])?
+            } else {
+                input(file()?)?
+            };
             require(sub.assignment == id, "reference")?;
             f.extend(inspect(&s, &changes, &sub));
             if f.is_empty() {
@@ -430,7 +598,13 @@ fn run(args: &[String]) -> Result<Value> {
             }
         }
         "settle" if s.phase() == "submitted" => {
-            let mut receipt: Receipt = input(file()?)?;
+            let mut receipt: Receipt = if flag_mode {
+                let (r, next) = parse_settle_flags(id, &args[2..])?;
+                chain_next = next;
+                r
+            } else {
+                input(file()?)?
+            };
             require(
                 receipt.permit.len() == 32
                     && pin(receipt.permit.as_bytes())? == s.records[i].permit_digest,

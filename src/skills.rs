@@ -13,8 +13,14 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
-const ALPHA: &str = "1dc16f94564d203a81af9057f71e835844f8cba3ec968a2d54d802e01a2e5c84";
+const ALPHA: &str = "4ff85b10ff4d258f54a5fbb35589e853895e81caf56ce4807a76529085b7d323";
 const ALPHA_OUTPUTS: [&str; 3] = [
+    "241baf0a1e90dcaacd71a1af8b7776d711988d05b80b0f468d109588320aed73",
+    "a2666d109bfd4d7a07619127f61fb30843bac487d56434aedcf6da7683d1ba9a",
+    "daf85610ba5a8dd6bde64085915dba1c0b9696fc2f293b5e761eed1702d9fceb",
+];
+const ALPHA4: &str = "1dc16f94564d203a81af9057f71e835844f8cba3ec968a2d54d802e01a2e5c84";
+const ALPHA4_OUTPUTS: [&str; 3] = [
     "0d4007e36b3e41f2227fdf2a8f2b1c669014aaa378b0636b15c67f431391d56e",
     "4edaf47748d06923d8cc8c2678cd35e32c43fa298c1bfe28db8f4e99ca681afa",
     "9b4f37413f3bfb5f18882f4babbba08863f2ee1a1c814d04dc6cceca913fe29b",
@@ -43,7 +49,7 @@ const V27_OUTPUTS: [&str; 3] = [
     "504629cbd03c3731c1af1a1f04c2d78f4de33a139636ded9eda277fa31b5dd74",
 ];
 fn release_pin(path: &Path) -> &'static str {
-    if path.ends_with("skills-v3-alpha4") {
+    if path.ends_with("skills-v3-alpha5") {
         ALPHA
     } else {
         PIN
@@ -212,6 +218,7 @@ impl Bundle {
         }
         let expected = match self.manifest.as_str() {
             ALPHA => ALPHA_OUTPUTS,
+            ALPHA4 => ALPHA4_OUTPUTS,
             ALPHA3 => ALPHA3_OUTPUTS,
             ALPHA2 => ALPHA2_OUTPUTS,
             ALPHA1 => ALPHA1_OUTPUTS,
@@ -334,13 +341,14 @@ impl Paths {
         let home = home.canonicalize()?;
         let state = home.join("skill-state");
         let package = home.join(if alpha {
-            "skills-v3-alpha4"
+            "skills-v3-alpha5"
         } else {
             "skills-v2.7"
         });
         if home.starts_with(&project)
             || project.starts_with(&state)
             || project.starts_with(home.join("skills-v2.7"))
+            || project.starts_with(home.join("skills-v3-alpha5"))
             || project.starts_with(home.join("skills-v3-alpha4"))
             || project.starts_with(home.join("skills-v3-alpha3"))
             || project.starts_with(home.join("skills-v3-alpha2"))
@@ -590,7 +598,8 @@ fn installed_version(bundle: &Option<Bundle>) {
         Some(b) if b.manifest == V2_4_PIN => println!("Installed v2.4  {V2_4_PIN}"),
         Some(b) if b.manifest == V2_5_PIN => println!("Installed v2.5  {V2_5_PIN}"),
         Some(b) if b.manifest == V2_6_PIN => println!("Installed v2.6  {V2_6_PIN}"),
-        Some(b) if b.manifest == ALPHA => println!("Installed v3-alpha4  {ALPHA}"),
+        Some(b) if b.manifest == ALPHA => println!("Installed v3-alpha5  {ALPHA}"),
+        Some(b) if b.manifest == ALPHA4 => println!("Installed v3-alpha4  {ALPHA4}"),
         Some(b) if b.manifest == ALPHA3 => println!("Installed v3-alpha3  {ALPHA3}"),
         Some(b) if b.manifest == ALPHA2 => println!("Installed v3-alpha2  {ALPHA2}"),
         Some(b) if b.manifest == ALPHA1 => println!("Installed v3-alpha  {ALPHA1}"),
@@ -608,7 +617,7 @@ pub fn run(action: Action) -> Result<()> {
     println!("Skills directory  {}", paths.skills.display());
     let source = package(&paths.package)?;
     if arg.alpha {
-        println!("Available release v3-alpha4  {ALPHA}");
+        println!("Available release v3-alpha5  {ALPHA}");
     } else {
         println!("Available release v2.7  {PIN}");
     }
@@ -622,9 +631,15 @@ pub fn run(action: Action) -> Result<()> {
     let old = paths.receipt(&source)?;
     if matches!(action, Update(_))
         && old.current.as_ref().is_some_and(|b| {
-            matches!(b.manifest.as_str(), ALPHA | ALPHA3 | ALPHA2 | ALPHA1) && !arg.alpha
+            matches!(
+                b.manifest.as_str(),
+                ALPHA | ALPHA4 | ALPHA3 | ALPHA2 | ALPHA1
+            ) && !arg.alpha
                 || arg.alpha
-                    && !matches!(b.manifest.as_str(), PIN | ALPHA1 | ALPHA2 | ALPHA3 | ALPHA)
+                    && !matches!(
+                        b.manifest.as_str(),
+                        PIN | ALPHA1 | ALPHA2 | ALPHA3 | ALPHA4 | ALPHA
+                    )
         })
     {
         return Err("Use explicit v2.7 to Alpha upgrade or rollback".into());

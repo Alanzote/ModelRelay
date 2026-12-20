@@ -12,9 +12,9 @@ pub struct Grant {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workspace {
-    path: String,
-    kind: String,
-    ops: Vec<String>,
+    pub path: String,
+    pub kind: String,
+    pub ops: Vec<String>,
 }
 #[derive(Deserialize, Serialize, PartialEq)]
 pub struct Entry {

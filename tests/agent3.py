@@ -260,6 +260,41 @@ class Contract(unittest.TestCase):
         self.assertEqual(waiting["next"], "architect_approval")
         self.assertNotIn("permit", waiting)
 
+    def test_flag_submit_settle_and_inline_brief(self):
+        self.plan["tasks"].append(dict(self.task, id="T2", dependencies=[["T1", "verified"]]))
+        self.call("plan", self.file(self.plan))
+        a1 = self.call("activate-next", "B")
+        brief = a1["dispatch"]["brief"]
+        self.assertIn("Objective: Update renderer", brief)
+        self.assertIn("Ops: modify src", brief)
+        self.assertIn("Checks: test", brief)
+        self.assertIn("Deliverables: renderer", brief)
+        self.assertIn("Protected: original", brief)
+        self.assertIn("Workspaces: build(generated:create,modify)", brief)
+        self.assertNotIn(a1["permit"], brief)
+        self.write("src", "flag step 1")
+        # Reject missing outcome or invalid check exit code.
+        self.call("submit", "B.T1", "--check", "test=0", "--deliver", "renderer=src", ok=False)
+        self.call("submit", "B.T1", "--outcome", "ok", "--check", "test=bad", "--deliver", "renderer=src", ok=False)
+        # Flag-based submit succeeds.
+        sub1 = self.call("submit", "B.T1", "--outcome", "flag step 1", "--check", "test=0", "--deliver", "renderer=src")
+        self.assertEqual(sub1["next"], "stop_and_return_done")
+        # Flag-based settle rejects bad permit and unsettled flag.
+        h = a1["skillHash"]
+        self.call("settle", "B.T1", "--permit", "0" * 32, "--native", "n1", "--child", "c1", "--hash", h, "--next", ok=False)
+        self.call("settle", "B.T1", "--permit", a1["permit"], "--native", "n1", "--child", "c1", "--hash", h, "--unsettled", ok=False)
+        # Flag-based settle --next atomically settles T1 and activates T2.
+        a2 = self.call("settle", "B.T1", "--permit", a1["permit"], "--native", "n1", "--child", "c1", "--hash", h, "--next")
+        self.assertEqual(a2["settled"], "B.T1")
+        self.assertEqual(a2["assignment"], "B.T2")
+        self.assertEqual(a2["next"], "delegate")
+        self.assertNotIn(a2["permit"], a2["dispatch"]["brief"])
+        self.write("src", "flag step 2")
+        self.call("submit", "B.T2", "--outcome", "flag step 2", "--check", "test=0", "--deliver", "renderer=src")
+        done = self.call("settle", "B.T2", "--permit", a2["permit"], "--native", "n2", "--child", "c2", "--hash", h, "--next")
+        self.assertEqual(done["state"], "verified")
+        self.assertEqual(done["next"], "independent_review")
+
     def test_outside_and_dirty(self):
         self.write("input.json", json.dumps(self.plan))
         self.call("plan", "input.json", ok=False)
