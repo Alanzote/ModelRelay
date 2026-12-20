@@ -56,3 +56,60 @@ Alpha held T2 until the Coordinator verified T1. T1 initially used an incorrect 
 v2.7 Coordinator reported complete, but T1 prefixed READY with prose and substituted a timing tuple for its assigned reference. The verifier rejected the actual receipt. Two initial evidence serialization errors in the external review were corrected from native records without changing the plan or task outputs. Keep exact native checks independent of summary claims.
 
 The two temporary project registrations were removed. Fixture files and Alpha state were cleared. The owned operator verified empty at shutdown, both listeners closed and a separate inventory showed no model. The LM Studio service-mode runtime stayed open. No installed release or pilot project setting changed.
+
+## Round 2 repeat — Alpha 2 (`v3-alpha2`) vs v2.7 | 2026-12-20
+
+After committing the Alpha 2 settlement boundary, local CLI timestamping and pinned tool recipes (`1b442c2`) plus the preparation-phase disconnect fix (`20d1b64`), all three live disposable suites were repeated sequentially on the warm loopback operator (`127.0.0.1:1236`, Developer profile, LM Studio 0.4.31, zero profile transitions). No pilot project or installed configuration changed.
+
+### Standalone OpenCode (Alpha 2 vs v2.7)
+
+[Comparison fixture](../tests/alpha_pilot.py) ran ten fresh disposable Git projects with exact shell allowlists (`stdin` closed via `DEVNULL`). All ten trials loaded the pinned skill, verified its SHA-256, emitted the exact `READY`, inspected input once and exited zero with zero transitions. All passing Alpha 2 cases settled with the one-use dispatcher `permit` and automatic CLI timestamps.
+
+| Case in run order | v2.7 seconds / requests | Alpha 2 seconds / requests | Independent observation |
+| --- | --- | --- | --- |
+| Simple, v2.7 first | 13.92 / 7 | 27.72 / 8 | Both returned 42 and passed (`gate: pass`) |
+| Simple, Alpha first | 57.36 / 7 | 45.26 / 8 | Both returned 42 and passed (`gate: pass`) |
+| Missing operands, v2.7 first | 16.19 / 5 | 123.00 / 11 | v2.7 stopped cleanly with FAILED and no changes. Alpha 2 hit 2 tool errors, ran 1 check and failed `correct` and `terminal` (`gate: blocked`) |
+| First write deliberately wrong, Alpha first | 44.12 / 9 | 37.39 / 11 | Both corrected (FAIL then PASS) and passed (`gate: pass`); Alpha 2 hit 1 tool error during recovery |
+| Check generates ignored build/data, v2.7 first | 14.17 / 7 | 23.95 / 8 | Both produced 42. v2.7 rejected. Alpha 2 passed with declared generated workspace |
+
+Alpha 2 resolved the Round 1 correction failure but introduced a regression on the missing-operands (`blocked`) scenario. Treat that `blocked` failure as an open Alpha 2 issue before rollout.
+
+### Active cancellation and verified HTTP handoff
+
+[SDK experiment](../tests/cancel_sdk.mjs) repeated the pinned SDK 2.1.0 cancellations on the active `mr-*` Developer resident while the relay was quiescent, and added an isolated HTTP `POST /v1/chat/completions` follow-up through ModelRelay (`127.0.0.1:1236`) strictly after matching `userStopped` and verified idle/identity proof. Baseline hit 256 tokens in 4.297 seconds. Tokenizer counts matched Round 1 (`compact: 58`, `pretty: 113`, `human: 47`).
+
+| Native trigger | Cancel to `userStopped` | Additional time to verified idle | Cancel to verified HTTP follow-up |
+| --- | ---: | ---: | ---: |
+| First token, trial 1 | 2 ms | 12 ms | 261 ms |
+| First token, trial 2 | 1 ms | 11 ms | 219 ms |
+| Prompt progress 25.53%, before first token | 1 ms | 8 ms | 1023 ms |
+
+All three handoffs completed on the exact same `mr-*` resident with zero transitions and zero failures. However, the `prediction.cancel()` handle still belongs exclusively to the SDK prediction that initiated it; ModelRelay's HTTP `/v1/chat/completions` proxy cannot cancel an HTTP-originated request via that handle without either qualifying direct upstream HTTP abort plus termination evidence or migrating inference transport to the native prediction channel with full parity qualification. In [proxy.rs](../src/proxy.rs), `begin_inference` now preserves disconnects observed during preparation so pre-dispatch cancellations skip inference reliably (`20d1b64`).
+
+[Relay queue test](../tests/cancel_queue.py) repeated the HTTP disconnect drain check on the same operator (baseline 256 tokens in 3.844 seconds):
+
+| Disconnect | Observed settled after disconnect | Follow-up finished after disconnect |
+| --- | ---: | ---: |
+| First streamed content, trial 1 | 3.688 s | 3.891 s |
+| First streamed content, trial 2 | 3.625 s | 3.844 s |
+| Nonstreaming before response, 203 ms from send | 3.469 s | 3.703 s |
+
+Each follow-up queued behind one active request and settled with zero failures and zero pending work. Keep the existing FIFO gate and drain policy for HTTP-dispatched inference.
+
+### Native T3 sequential trial (Alpha 2 vs v2.7)
+
+One temporary T3 project per version, Alpha 2 first, on the same warm Developer profile. Each Coordinator dispatched two Developers sequentially through native async delegation (`19 + 23 = 42`, then `42 * 2 = 84`). Independent checks verified exact untracked deliverables, unchanged `input.txt`, zero overlapping children, zero pending background work and zero profile transitions.
+
+| Version | Total | Developer 1 / 2 | Outside Developer intervals | Relay requests | Root decision |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Alpha 2 | 152.15 s | 28.79 / 34.32 s | 89.04 s | 29 | Accepted |
+| v2.7 | 128.17 s | 28.36 / 13.97 s | 85.84 s | 19 | Accepted |
+
+Compared with Round 1 Alpha (636.61 s, 45 requests, 456.97 s outside Developer intervals, Blocked), Alpha 2 cut total wall-clock time by 4.18×, cut non-Developer overhead by 5.13× (within 3.2 s of v2.7) and reduced relay requests by 36%. Both Alpha 2 Developers loaded `v3 Alpha 2`, verified the exact skill hash, emitted exact standalone `READY`, called `task`, submitted compact JSON via PowerShell stdin, stopped immediately on `next: "stop_and_return_done"` and never attempted settlement. The Coordinator settled both assignments using its private one-use permits, real `node:` / `thread:` native IDs and zero manual timestamp fields (`activated`, `submitted_at` and `settled_at` recorded locally by the CLI). Root independently verified all receipts, Git scope and deliverables and closed the batch via `modelrelay-agent accept` (`state: "accepted"`). Minor observations: Alpha 2 T2 also hashed `modelrelay-agent.exe` alongside `SKILL.md` in its hash command and wrote `84\n` (trailing newline).
+
+The matched v2.7 control also passed independent contract review (`modelrelay-verify result` returned `ok: true, minorDeviations: 0`). Alpha 2 still required 10 more relay requests than v2.7 (29 vs 19) due to explicit `activate-next`, `task`, `submit` and `settle` calls.
+
+### Cleanup verification
+
+Both temporary T3 project registrations were deleted (`t3_project_delete`). Both temp fixture directories and the disposable Alpha agent state directory were removed. Stopping the owned test operator drained cleanly (`drain_complete`, `exit_DesktopClose`, exit 3 because the pre-existing LM Studio server-only listener on `127.0.0.1:1234` remained open). Port `127.0.0.1:1236` closed, zero `modelrelay` processes remained and `lms ps` reported no loaded models. pilot project and all installed releases remained unchanged on v2.7.

@@ -64,7 +64,34 @@ async function run(mode){
         cancelMs:cancelAt===undefined?null:Math.round(cancelAt-start),progressAtCancel,
         terminalAfterCancelMs:cancelAt===undefined?null:Math.round(end-cancelAt),
         idleVerifiedAfterEndMs:Math.round(finish-end),queued:0,sameInstance:true}));
-    if(cancelAt!==undefined)assert(stopped);
+    if(cancelAt!==undefined){
+        assert(stopped);
+        // Only a matched SDK terminal plus the idle/identity proof above permits
+        // this isolated follow-up. Never infer completion from cancel() alone.
+        stage=mode+'-handoff';
+        const before=await (await fetch('http://127.0.0.1:1236/metrics')).json();
+        assert(before.attempts===count&&!before.active&&!before.queued&&!before.blocked&&!before.draining);
+        const response=await fetch('http://127.0.0.1:1236/v1/chat/completions',{
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({model:'developer',stream:false,max_tokens:8,
+                messages:[{role:'user',content:'Say OK.'}]})});
+        assert(response.ok && (await response.json()).choices.length);
+        const returned=performance.now();
+        for(let i=0;i<100;i++){
+            const m=await (await fetch('http://127.0.0.1:1236/metrics')).json();
+            assert(!m.blocked&&!m.draining&&!m.queued&&m.failed===before.failed);
+            if(!m.active&&m.completed===before.completed+1){
+                assert(m.attempts===count+1&&m.transitions===before.transitions);
+                count=m.attempts;
+                await idle();
+                console.log(JSON.stringify({mode,verifiedHandoff:true,
+                    cancelToFollowupMs:Math.round(returned-cancelAt),sameInstance:true}));
+                return;
+            }
+            await new Promise(resolve=>setTimeout(resolve,50));
+        }
+        throw Error();
+    }
 }
 try{
     stage='tokenization';

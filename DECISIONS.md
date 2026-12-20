@@ -1,5 +1,9 @@
 # Architecture decisions
 
+## Alpha 2 dispatcher permit, local timing and HTTP cancellation boundary | 2026-12-20
+
+Require a private one-use dispatcher `permit` (returned once by `activate-next` and excluded from `dispatch.brief` and redacted from `review`/`status`) before `settle` advances ownership, reject `ses_` and equal task/child IDs, and direct Developers to stop immediately after `submit` (`stop_and_return_done`). Remove manual timestamp fields from `Receipt`; record `activated`, `submitted_at` and `settled_at` locally inside `modelrelay-agent`. Preserve preparation-phase disconnects across the transition into inference deadlines in `src/proxy.rs`. Keep FIFO drain for HTTP-dispatched inference: although native SDK cancellation plus idle/identity proof hands off cleanly to a same-instance HTTP follow-up, the SDK handle cannot cancel requests originated over `/v1/chat/completions`, and replacing the HTTP transport with a native prediction bridge requires separate parity qualification. Hold pilot project rollout until the standalone Alpha 2 missing-operands (`blocked`) regression is resolved. See [Round 2 observations](docs/alpha-comparison.md#round-2-repeat--alpha-2-v3-alpha2-vs-v27--2026-12-20).
+
 ## Live Alpha hold | 2026-12-20
 
 Withhold rollout until a worker cannot advance its own assignment using uncorroborated settlement. Keep independent root verification. A native SDK prediction handle supports prompt and generation cancellation. That capability does not establish a safe stop for HTTP-originated requests. Retain FIFO drain until a matching terminal signal and backend idle can both be demonstrated. See [observations](docs/alpha-comparison.md).

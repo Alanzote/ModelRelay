@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## Alpha 2 live comparison | 2026-12-20
+
+[Alpha 2](docs/alpha-comparison.md#round-2-repeat--alpha-2-v3-alpha2-vs-v27--2026-12-20) (`1b442c2`, `20d1b64`) bound settlement to a private one-use dispatcher permit, replaced manual timestamps with local CLI timestamps (`activated`, `submitted_at`, `settled_at`), added JSON stdin (`-`) and pinned exact tool call recipes in `roles/v3-alpha2`. Offline checks passed: formatting, strict Clippy, 18 Rust tests (including preparation-disconnect preservation), 13 Alpha CLI tests, Alpha upgrade/rollback, 27 installer tests, 11 v2.6 and 4 v2.7 verifier tests, 12 supervised proxy tests and 10 isolated OpenCode tests (`stdin` closed).
+
+In the matched native T3 sequential trial, Alpha 2 dropped from 636.61 s / 45 requests (Blocked) to **152.15 s / 29 requests (Accepted)** with zero transitions, zero self-settlements and non-Developer overhead within 3.2 s of the v2.7 control (128.17 s / 19 requests, Accepted). In the 10-trial standalone OpenCode comparison, Alpha 2 fixed the injected correction case (37.39 s vs v2.7's 44.12 s) and passed simple and generated-workspace cases, but **failed the missing-operands (`blocked`) case** (123.00 s, 2 tool errors, `correct: false`). Native SDK cancellation with verified idle/identity proof handed off to a same-instance HTTP follow-up through ModelRelay in 219–261 ms (generation) and 1023 ms (prefill at 25.5%), while HTTP disconnect drain remained 3.47–3.69 s. Disposable projects, temp files and agent state were removed, port 1236 closed and `lms ps` verified empty (pre-existing LM Studio service-mode listener on 1234 preserved). **pilot project remains on v2.7**; resolve the standalone `blocked` regression before rollout.
+
 ## Alpha live comparison blocked | 2026-12-20
 
 The [disposable trials](docs/alpha-comparison.md) found a Developer could settle its own assignment before DONE. The Coordinator caught it, but the CLI had already advanced. Alpha also failed the injected correction. Both native projects produced correct files. Neither passed independent contract review. No deployment. The native SDK cancelled generation and prompt processing with terminal evidence. The relay continued to drain. Direct upstream abort was excluded by request. Operator shutdown verified empty.
