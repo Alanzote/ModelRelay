@@ -207,3 +207,9 @@ Provide an explicit user-bin install with a digest receipt. Avoid changing globa
 T62 exposed a reported contradiction between required registration and forbidden build edits. Freeze required operations separately from permission grants and reject missing coverage before dispatch. Treat predicate evidence as an assertion requiring semantic review. Preserve the native one-writer flow and keep ordinary corrections inside the same attempt. Escalate authority conflicts immediately. Two switches remain a target.
 
 Use a standalone Rust verifier with existing locked dependencies, Git and supplied compact evidence. Limit the first verifier to clean roots, disjoint file ownership, a single attempt per task, fixed budget origins and ordered implementation records. Reject ambiguity instead of modifying the checkout. No lifecycle, transport, tray, provider or supervisor changes. See [boundaries and pilot](docs/v26.md).
+
+## v2.7 outcome evidence | 2026-12-19
+
+The RGB565 documentation task finished within its overall allowance. Using a commit as the first timed milestone led to a revised plan and a second commit with identical tree contents. Keep the original task and batch limits, drop intermediate time gates and require an observed outcome. Only the Architect commits after independent verification. Preserve v2.6 assignment and evidence checks for old records.
+
+Bind the batch origin to the preflight ID. Use corroborated native dispatch and terminal timestamps to charge each worker, including waits. A missing dispatch time in a budget query uses the earlier batch origin conservatively. No shell queries by Coordinators. The verifier cannot authenticate native observations or stop a process. Repeated investigation without evidence remains an immediate stop condition. Retain initial preflight IDs independently. No retrospective reissue.

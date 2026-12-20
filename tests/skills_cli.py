@@ -16,14 +16,15 @@ V2_PIN = "62a3c54a4c392c82f9e9667587e6d6ec3d86aacef6a54e6c16562dc942e7b61b"
 V21_PIN = "39aa80710691904feed7709ccf4a6c31832ed8166cd8825a10e472e31206c3b4"
 V23_PIN = "3a3281fc587c41062bb1b4631b9709eff044b3b1185558a4d0281e3e94f29015"
 V22_PIN = "115ae400aed18d79a7d75d563a2b1f1570d1e6351307d7c2357c6b2d8b77c2df"
-PIN = "76d3efe225bdbb9be5ba0d824b458cb32fce715cbf76d0a2d8ddbfd3b486d368"
+PIN = "9bcaa9713446e39962a578344a0a33b67355284be3b7e7776744fc9bfc7c8dc9"
+V26_PIN = "76d3efe225bdbb9be5ba0d824b458cb32fce715cbf76d0a2d8ddbfd3b486d368"
 V25_PIN = "adc539a38bd45a2fba3ad68ab8b72c2e24505432aabe0dcbca46eb84310cf3de"
 V24_PIN = "62ef46abf332c0466e0bbcdf742cb4481e15ff40e609cf5f71651625370ac952"
 ROLES = ("architect", "coordinator", "developer")
 FILES = tuple(Path("modelrelay-" + role) / "SKILL.md" for role in ROLES)
 
 
-def package(directory, binary=Path("target/debug/modelrelay.exe"), *, version="v2.6"):
+def package(directory, binary=Path("target/debug/modelrelay.exe"), *, version="v2.7"):
     directory.mkdir()
     cli = directory / "modelrelay.exe"
     shutil.copyfile(binary, cli)
@@ -32,12 +33,12 @@ def package(directory, binary=Path("target/debug/modelrelay.exe"), *, version="v
     subprocess.run([sys.executable, "-B", renderer, bundle],
                    check=True, capture_output=True, timeout=10)
     raw = (bundle / "manifest.json").read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == {"v2.1": V21_PIN, "v2.2": V22_PIN, "v2.3": V23_PIN, "v2.4": V24_PIN, "v2.5": V25_PIN, "v2.6": PIN}[version]
+    assert hashlib.sha256(raw).hexdigest() == {"v2.1": V21_PIN, "v2.2": V22_PIN, "v2.3": V23_PIN, "v2.4": V24_PIN, "v2.5": V25_PIN, "v2.6": V26_PIN, "v2.7": PIN}[version]
     manifest = json.loads(raw)
     assert manifest["version"] == version
     routes = dict(architect="modelrelay/architect", developer="modelrelay/developer",
                   coordinator="modelrelay/developer")
-    if version in ("v2.3", "v2.4", "v2.5", "v2.6"):
+    if version in ("v2.3", "v2.4", "v2.5", "v2.6", "v2.7"):
         routes["research"] = dict(architect="modelrelay/architect",
                                   coordinator="modelrelay/architect")
     assert manifest["routes"] == routes
@@ -112,8 +113,9 @@ class Skills(unittest.TestCase):
         self.assertIn("one independently verifiable outcome", architect)
 
     def test_v26_standalone_roles(self):
-        self.check_completion_roles(self.bundle, "v2.6")
-        architect, coord, dev = [(self.bundle / f).read_text(encoding="utf8") for f in FILES]
+        _, old = package(self.root / "historical", version="v2.6")
+        self.check_completion_roles(old, "v2.6")
+        architect, coord, dev = [(old / f).read_text(encoding="utf8") for f in FILES]
         for doc in (architect, coord, dev):
             for field in ("deadlineUtc", "workMinutes", "investigateMinutes", "checkpointMinutes"):
                 self.assertIn(field, doc)
@@ -130,6 +132,20 @@ class Skills(unittest.TestCase):
         self.assertIn("Self-correct ordinary", dev)
         self.assertIn("Critical conflicts stop", coord)
         self.assertIn("CTest suite", architect)
+
+    def test_v27_roles(self):
+        self.check_completion_roles(self.bundle, "v2.7")
+        architect, coord, dev = [(self.bundle / f).read_text(encoding="utf8") for f in FILES]
+        for doc in (architect, coord, dev):
+            self.assertNotIn("investigateMinutes", doc)
+            self.assertIn("batchMinutes", doc)
+            self.assertIn("without new evidence", doc)
+        self.assertIn("modelrelay-verify result FILE ID EVIDENCE", architect)
+        self.assertIn("Never commit, stage or reset", dev)
+        self.assertIn("Do not run the verifier", coord)
+
+    def test_v26_update_and_rollback(self):
+        self.previous_release("v2.6", "tools/render_roles_v2_6.py", V26_PIN)
 
     def test_v25_update_and_rollback(self):
         self.previous_release("v2.5", "tools/render_roles_v2_5.py", V25_PIN)
@@ -353,7 +369,7 @@ class Skills(unittest.TestCase):
         self.assertEqual(snapshot(self.skills), previous)
         self.cmd("update", "APPLY\n")
         self.check_installed()
-        self.assertIn("Installed v2.6  " + PIN, self.cmd("status"))
+        self.assertIn("Installed v2.7  " + PIN, self.cmd("status"))
         # A forged backup with a self-consistent digest must still fail release verification.
         saved = path.read_bytes()
         modified = json.loads(saved)

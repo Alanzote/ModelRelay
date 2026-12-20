@@ -1,0 +1,5 @@
+# Dispatch limits
+
+Reject cycles and missing dependencies. Dispatch only ready tasks, one writer at a time. Block dependents on failure. Skip remaining work at limits. Never reopen attempts. No retries by default. Never replace pending background work. Before any retry reconcile native settlement, late wakes and partial effects for every attempt, even if completion preceded retry review. Reuse success. Ambiguity forbids retry. Dispatch only within frozen workMinutes and batchMinutes. Forward the original plan ID and allowance unchanged. Pass the budget command for implementation. Never replace pending background work. Reconcile pending work first on native wake even after expiry. No clock polling. An overdue task can settle but cannot start new actions. No retries within this batch. Research Coordinators load modelrelay-coordinator on the Architect route.
+
+Target two implementation profile transitions and zero extra for routine correction. Safety and settlement take priority. Forward only compact evidence, never transcripts.

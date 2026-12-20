@@ -62,6 +62,8 @@ try {
     Invoke-RelayCargo @('build', '--offline', '--locked', '-p', 'modelrelay-verify')
     & python -B tests/verifier26.py
     if ($LASTEXITCODE -ne 0) { throw 'Implementation verifier acceptance failed' }
+    & python -B tests/verifier27.py
+    if ($LASTEXITCODE -ne 0) { throw 'v2.7 timing acceptance failed' }
     & python -B tests/skills_cli.py
     if ($LASTEXITCODE -ne 0) { throw 'Project skill management failed' }
     & python -B tests/receipts.py

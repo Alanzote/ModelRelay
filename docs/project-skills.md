@@ -1,6 +1,6 @@
 # Project skills and the manual T3 trial
 
-For the current source build use the [v2.6 package, verification and recovery instructions](v26.md). The v2.5 examples below apply to the previously deployed CLI. Never pair the new CLI with only a v2.5 bundle.
+For the current source build use the [v2.7 package, verification and recovery instructions](v27.md). The v2.5 examples below apply to the previously deployed CLI. Never pair the new CLI with only a v2.5 bundle.
 
 The CLI installs three OpenCode skills into one project. Selecting a model controls hardware routing. Loading a skill gives that conversation its operating instructions. A child needs an explicit handoff from the parent.
 
@@ -230,7 +230,7 @@ Unrelated skills are preserved. Existing names without a receipt, changed files,
 
 ## Packaging and recovery
 
-For a fresh portable build, put a standalone `modelrelay.exe` in a trusted writable directory outside the project. Run `python -B tools/render_roles_v2_6.py OUTPUT` from the repository with the new adjacent `skills-v2.6` directory as OUTPUT. The CLI pins the release manifest and verifies the three role files. No Python runtime is needed to install this packaged bundle.
+For a fresh portable build, put a standalone `modelrelay.exe` in a trusted writable directory outside the project. Run `python -B tools/render_roles_v2_7.py OUTPUT` from the repository with the new adjacent `skills-v2.7` directory as OUTPUT. The CLI pins the release manifest and verifies the three role files. No Python runtime is needed to install this packaged bundle.
 
 Keep `skill-state` beside the executable across updates. Each project receipt binds its canonical path and Windows directory identity to the current and previous content. A project move, directory replacement or lost receipt requires manual reconciliation. Backups cover file bytes. Custom ACLs are not restored. Empty shared parent directories can remain after removal.
 

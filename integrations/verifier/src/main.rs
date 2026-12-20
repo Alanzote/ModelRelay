@@ -26,7 +26,7 @@ struct Grant {
     predicate: Option<String>,
 }
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct Plan {
     reference: String,
     baseline: String,
@@ -40,14 +40,9 @@ struct Plan {
     dependencies: Vec<(String, String)>,
     deliverables: Vec<String>,
     checks: Vec<String>,
-    milestone: String,
-    batch_start: u64,
-    batch_deadline: u64,
-    first_dispatch: u64,
-    deadline_utc: u64,
+    #[serde(flatten)]
+    limits: timing::Limits,
     work_minutes: u32,
-    investigate_minutes: u32,
-    checkpoint_minutes: u32,
     attempts: u32,
     justification: String,
 }
@@ -62,7 +57,9 @@ struct Evidence {
     pending: u32,
     conflict: bool,
     attempt: u32,
-    progress: Vec<(u64, String)>,
+    progress: Option<Vec<(u64, String)>>,
+    dispatched: Option<u64>,
+    outcome: Option<String>,
     finished: u64,
     predicates: Vec<(String, String)>,
     delivered: Vec<(String, String)>,
@@ -126,6 +123,7 @@ fn pin(bytes: &[u8]) -> Result<String> {
 }
 
 mod baseline;
+mod timing;
 
 fn regular(path: &str) -> Result<()> {
     for p in Path::new(path)
@@ -198,32 +196,14 @@ impl Plan {
                 })
                 && self.role == "developer"
                 && self.route == "modelrelay/developer"
-                && self.skill_hash
-                    == "7538ed4cae7f7eb5ec0008b5e63cd1fad638a09340a22f2787022d30bf2756d2",
+                && self.skill_hash == self.limits.hash(),
             "identity",
         )?;
-        require(
-            self.batch_start > 0
-                && self.batch_start <= self.first_dispatch
-                && self.first_dispatch <= now
-                && now < self.deadline_utc
-                && self.deadline_utc <= self.batch_deadline
-                && self.deadline_utc - self.first_dispatch <= u64::from(self.work_minutes) * 60
-                && self.investigate_minutes > 0
-                && self.checkpoint_minutes > 0
-                && self.investigate_minutes.max(self.checkpoint_minutes) <= self.work_minutes
-                && self.attempts == 1
-                && (self.work_minutes <= 30
-                    && self.investigate_minutes <= 8
-                    && self.checkpoint_minutes <= 10
-                    || !self.justification.trim().is_empty()),
-            "budget",
-        )?;
+        self.validate_limits(now)?;
         require(
             !self.checks.is_empty()
                 && !self.deliverables.is_empty()
                 && !self.needs.is_empty()
-                && !self.milestone.trim().is_empty()
                 && distinct(&self.checks)
                 && distinct(&self.deliverables)
                 && distinct(self.dependencies.iter().map(|d| &d.0))
@@ -299,7 +279,7 @@ impl Plan {
             .find(|g| g.path == c.path && g.op == c.op)
             .ok_or("unauthorized-operation")
     }
-    fn verify(&self, e: &Evidence, id: &str, actual: &BTreeSet<Change>, now: u64) -> Result<()> {
+    fn verify(&self, e: &Evidence, id: &str, actual: &BTreeSet<Change>) -> Result<()> {
         require(!e.conflict, "critical-conflict")?;
         require(
             e.plan == id
@@ -314,7 +294,8 @@ impl Plan {
                 == [
                     format!("HASH {}", self.skill_hash),
                     format!(
-                        "READY v2.6 {} {} {} {}",
+                        "READY {} {} {} {} {}",
+                        self.limits.version(),
                         self.reference,
                         self.role,
                         self.route,
@@ -324,30 +305,6 @@ impl Plan {
                     format!("DONE {}", self.reference),
                 ],
             "receipt",
-        )?;
-        require(
-            e.finished <= now
-                && e.finished <= self.deadline_utc
-                && e.progress
-                    .first()
-                    .is_some_and(|(_, s)| s == &self.milestone),
-            "milestone",
-        )?;
-        let mut last = self.first_dispatch;
-        let mut interval = self.investigate_minutes;
-        for (time, fact) in &e.progress {
-            require(
-                !fact.trim().is_empty() && *time >= last && time - last <= u64::from(interval) * 60,
-                "progress",
-            )?;
-            interval = self.checkpoint_minutes;
-            last = *time;
-        }
-        require(
-            e.finished >= last
-                && e.finished - last <= u64::from(interval) * 60
-                && distinct(e.progress.iter().map(|x| &x.1)),
-            "progress",
         )?;
         require(
             distinct(e.predicates.iter().map(|x| &x.0))
@@ -401,18 +358,17 @@ fn validate_batch(plans: &[Plan], now: u64) -> Result<()> {
     let first = plans.first().ok_or("empty")?;
     let mut refs = BTreeSet::new();
     let mut paths = BTreeSet::new();
-    let mut prior = first.first_dispatch;
+    let mut prior = first.limits.origin();
     for p in plans {
-        p.validate(now.max(p.first_dispatch))?;
+        p.validate(now.max(p.limits.origin()))?;
         require(
-            p.batch_start == first.batch_start
-                && p.batch_deadline == first.batch_deadline
-                && p.first_dispatch >= prior
+            p.limits.batch() == first.limits.batch()
+                && p.limits.origin() >= prior
                 && p.reference.split('/').next() == first.reference.split('/').next()
                 && refs.insert(&p.reference),
             "batch",
         )?;
-        prior = p.first_dispatch;
+        prior = p.limits.origin();
         for (dep, proof) in &p.dependencies {
             if plans.iter().any(|q| &q.reference == dep) {
                 require(refs.contains(dep) && proof == "prior", "dependency")?;
@@ -430,32 +386,37 @@ fn validate_batch(plans: &[Plan], now: u64) -> Result<()> {
             )?;
         }
     }
-    require(
-        first.batch_start <= now && first.first_dispatch <= now,
-        "clock",
-    )?;
+    require(first.limits.origin() <= now, "clock")?;
     Ok(())
 }
-fn run() -> Result<(String, usize)> {
+fn run() -> Result<serde_json::Value> {
     let args: Vec<_> = env::args().skip(1).collect();
-    require(
-        matches!(args.as_slice(),[mode,_,_] if mode=="plan")
-            || matches!(args.as_slice(),[mode,_,_,_,_] if mode=="result"),
-        "usage",
-    )?;
+    let (planning, legacy) = match (args.first().map(String::as_str), args.len()) {
+        (Some("plan"), 2) => (true, false),
+        (Some("plan"), 3) => (true, true),
+        (Some("result"), 4) => (false, false),
+        (Some("result"), 5) => (false, true),
+        (Some("budget"), 4 | 5) => return timing::budget(&args),
+        _ => return Err("usage"),
+    };
     let bytes = fs::read(&args[1]).map_err(|_| "input")?;
     let plans: Vec<Plan> = records(&bytes, "assignment-json")?;
-    let now = args[2].parse().map_err(|_| "clock")?;
-
-    validate_batch(
-        &plans,
-        if args.len() == 3 {
-            now
-        } else {
-            plans.first().ok_or("empty")?.first_dispatch
-        },
-    )?;
-    if args.len() == 3 {
+    let first = plans.first().ok_or("empty")?;
+    require(legacy == first.limits.legacy(), "schema")?;
+    let now = if legacy {
+        args[2].parse().map_err(|_| "clock")?
+    } else {
+        timing::now()?
+    };
+    let start = if legacy {
+        first.limits.origin()
+    } else if planning {
+        now
+    } else {
+        timing::issued(&args[2], now)?
+    };
+    validate_batch(&plans, if planning { now } else { start })?;
+    if planning {
         for grant in plans.iter().flat_map(|p| &p.operations) {
             if grant.op == "create" {
                 // Check with the filesystem's own case and alias rules.
@@ -470,6 +431,7 @@ fn run() -> Result<(String, usize)> {
     }
     let mut actual = changes(false)?;
     let staged = changes(true)?;
+    require(legacy || staged.is_empty(), "staged-before-acceptance")?;
     require(staged.is_subset(&actual), "index-divergence")?;
     if !staged.is_empty() {
         let unstaged = git(&[
@@ -490,13 +452,31 @@ fn run() -> Result<(String, usize)> {
     let snapshot = baseline::observe(&plans, &mut actual)?;
     let id =
         pin(&serde_json::to_vec(&("ignored-v1", pin(&bytes)?, snapshot)).map_err(|_| "encoding")?)?;
-    if args.len() == 3 {
+    let id = if legacy {
+        id
+    } else {
+        timing::ticket(start, &bytes, &id)?
+    };
+    if planning {
         require(actual.is_empty(), "dirty-baseline")?;
-        return Ok((id, 0));
+        if !legacy {
+            let deadline = start + first.limits.batch().1;
+            require(timing::now()? < deadline, "expired")?;
+            return Ok(serde_json::json!({
+                "ok":true, "plan":id, "minorDeviations":0,
+                "batchStart": start, "batchDeadline": deadline
+            }));
+        }
+        return Ok(serde_json::json!({"ok":true,"plan":id,"minorDeviations":0}));
     }
-    require(args[3] == id, "plan-or-ignored-baseline-changed")?;
-    let evidence: Vec<Evidence> =
-        records(&fs::read(&args[4]).map_err(|_| "input")?, "evidence-json")?;
+    require(
+        args[args.len() - 2] == id,
+        "plan-or-ignored-baseline-changed",
+    )?;
+    let evidence: Vec<Evidence> = records(
+        &fs::read(&args[args.len() - 1]).map_err(|_| "input")?,
+        "evidence-json",
+    )?;
     require(
         evidence.len() == plans.len()
             && distinct(evidence.iter().map(|e| &e.native_id))
@@ -507,24 +487,31 @@ fn run() -> Result<(String, usize)> {
     let mut deviations = 0;
     let mut last = 0;
     for (p, e) in plans.iter().zip(&evidence) {
-        require(last <= p.first_dispatch, "overlapping-work")?;
+        let dispatched = p.check_time(e, start, now)?;
+        require(last <= dispatched, "overlapping-work")?;
         let scoped = remaining.extract_if(.., |c| p.grant(c).is_ok()).collect();
-        p.verify(e, &id, &scoped, now)?;
+        p.verify(e, &id, &scoped)?;
         last = e.finished;
         deviations += e.minor_deviations.len();
     }
     require(remaining.is_empty(), "unauthorized-operation")?;
-    Ok((id, deviations))
+    Ok(serde_json::json!({"ok":true,"plan":id,"minorDeviations":deviations}))
 }
-const HELP: &str = "ModelRelay v2.6 standalone implementation verifier (shell executable)
-Root Architect only. Run from the idle Git root with clean tracked files. Keep JSON outside it.
-Before dispatch: modelrelay-verify plan ASSIGNMENT.json UTC_SECONDS
-After settlement: modelrelay-verify result ASSIGNMENT.json UTC_SECONDS PLAN_ID EVIDENCE.json
-Use current Unix seconds each time. Preserve the original assignment bytes and
-the plan ID returned by preflight. Existing ignored files are frozen. Use out-of-tree builds.
-Require exit 0 and JSON ok=true for each check. Stop on missing or failed
-verification. Manual review cannot replace either check. Independently verify
-authority, semantics, tests and native settlement. See docs/v26.md in ModelRelay.";
+const HELP: &str = r#"ModelRelay v2.7 standalone verifier. Root Architect runs plan and result in the idle Git root.
+modelrelay-verify plan ASSIGNMENT.json
+modelrelay-verify budget ASSIGNMENT.json PLAN_ID REF [NATIVE_DISPATCH_SECONDS]
+modelrelay-verify result ASSIGNMENT.json PLAN_ID EVIDENCE.json
+Use external JSON objects or ordered arrays. Preserve the exact plan ID, including issue time.
+Assignment: schema "v2.7", reference "batch/task/attempt", baseline (full HEAD), role "developer",
+route "modelrelay/developer", skillHash (full SHA256), operations [{op,path,predicate?}],
+inputs and protected (tracked paths), needs [{op,path}], dependencies [[ref,proof]],
+deliverables and checks (names), batchMinutes, workMinutes, attempts 1, justification (string).
+Evidence: plan, nativeId, childId, settled, pending, conflict, attempt, dispatched and finished
+(native UTC epoch seconds), outcome, events ["HASH <full>","READY v2.7 <ref> developer modelrelay/developer <hash8>","WORK","DONE <ref>"],
+changes [{op,path}], delivered and predicates [[name,evidence]], checks [[name,exit,evidence]], minorDeviations [labels].
+No staging or commits until verified. Ignored files frozen. Require exit 0 and ok=true.
+Manual review cannot replace either gate. Budget uses batch origin conservatively when dispatch is unknown.
+Legacy v2.6 only: supply UTC_SECONDS immediately after ASSIGNMENT.json for plan and result."#;
 
 fn main() -> ExitCode {
     if env::args_os().skip(1).eq([std::ffi::OsStr::new("--help")]) {
@@ -532,10 +519,10 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let (data, code) = match run() {
-        Ok((plan, count)) => (
-            serde_json::json!({"ok":true,"plan":plan,"minorDeviations":count}),
-            0,
-        ),
+        Ok(data) => {
+            let code = if data["ok"] == true { 0 } else { 1 };
+            (data, code)
+        }
         Err("usage") => (
             serde_json::json!({"ok":false,"finding":"usage","help":HELP}),
             2,
