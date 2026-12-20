@@ -4,6 +4,12 @@ For the current source build use the [v2.7 package, verification and recovery in
 
 The CLI installs three OpenCode skills into one project. Selecting a model controls hardware routing. Loading a skill gives that conversation its operating instructions. A child needs an explicit handoff from the parent.
 
+## pilot project version changes
+
+Once the Architect, descendants and background tasks have settled, **compact the existing pilot project Architect context before switching skill versions**. Use the native compact action and confirm completion. Preserve project decisions, outstanding objectives and unresolved effects. Keep the relay available until compaction completes. If the native action is unavailable or unconfirmed, pause the switch.
+
+Then perform the approved managed update and check all installed hashes. Ask the existing Architect to discard earlier procedural templates, reload the Architect skill through the native skill tool, verify the child hashes and verifier help, confirm the new schema and stop. Inspect the actual skill result and wait for settlement before new work. A READY reply alone cannot establish the version.
+
 ## Choose the v2.5 path
 
 | Requested work | Dispatch by the root Architect | OpenCode route for descendants |

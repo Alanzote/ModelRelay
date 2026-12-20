@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## pilot project v2.7 deployed | 2026-12-19
+
+The [comparison report](docs/v27.md#disposable-timing-comparison--2026-12-19) covers 12 live disposable OpenCode trials. Both v2.7 default runs passed each scenario. Initial A and C blocked-task receipt failures are retained. All six warm trials passed. Workspace formatting, strict Clippy, 16 Rust tests, 27 installer tests, 11 legacy and 4 current verifier groups, 6 isolated role tests and 3 compatibility tests passed.
+
+After native settlement, verified empty shutdown and backed up the portable executables, user verifier, receipts and v2.6 package. Defender reported no threats in staging. Installed the new binaries and user command. pilot project transaction 9 verified all three skill hashes against manifest `9bcaa9713446e39962a578344a0a33b67355284be3b7e7776744fc9bfc7c8dc9`. The existing Architect loaded the native v2.7 body, matched both child digests, checked verifier help and confirmed the new schema, observed dispatch timing, outcome evidence and root-only commits. No child role activation or new batch. Full T3 implementation under v2.7 NOT RUN. For future changes compact the existing Architect before switching versions.
+
 ## Ignored baseline deployed | 2026-12-18
 
 After pilot project Architect and descendants settled, backed up the previous binaries and user receipt. Updated the user command and portable verifier from 7e4cd47. Both installed hashes and command resolution from pilot project matched SHA-256 `93729995dd7e8b64973690a45e6ee30dd84def44972b3a8c818e74a3cc35fe21`.
