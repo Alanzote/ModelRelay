@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## Installed diagnostics release | 2026-12-20
+
+At user request, built the locked offline release from `b0320c9`. Windows resource checks, pinned preset doctor and Defender custom scan passed. Backed up the two replaced binaries and recorded the hash plan and receipt in `local/diagnostics-update-b0320c9/`. The prior operator verified empty on graceful stop. Updated the installed CLI and tray launcher and added a forwarding `modelrelay.cmd` with a receipt in the existing user bin directory. Verified unchanged live preset bytes. Agent, verifier and skills unchanged.
+
+The new operator started on port 1236, idle and unblocked without a loaded profile. Verified `modelrelay diagnostics status` reports off through the user launcher. The tray was closed and remains closed. No inference or recording during the update.
+
 ## Disposable live diagnostics | 2026-12-20
 
 User-approved exclusive six-request window with the debug build at `0e154b7` and a disposable copy of the reviewed operator preset. Both graceful stops verified empty. Restored the installed executable on port 1236 with zero attempts, idle, unblocked and no startup resident. No deployment. Local evidence under `local/diag-live-a60cebf3/`. The test used loopback HTTP with synthetic code messages, streaming usage and 32 output tokens maximum. No agent or pilot project workload was run.
