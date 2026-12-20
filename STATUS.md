@@ -1,5 +1,9 @@
 # ModelRelay status
 
+## Manual end-to-end chat comparison prepared | 2026-12-20
+
+[Run instructions](docs/chat-comparison.md) cover direct and relayed SSE timings on the same operator-loaded profile. The default plan has 50 requests across two profiles. The optional extended Architect plan has 41. Six isolated HTTP tests and six prefill tests passed. Node syntax and the local SDK digest were checked. Live SDK inspection, runtime verification and chat measurements with this harness **NOT RUN**.
+
 ## Isolated Q6_K_XL prefill comparison | 2026-12-20
 
 User executed the [Windows harness](docs/prefill.md) on an RTX 4090 with driver 621.47. Recomputed both summaries from 48 cold/warm pairs (96 requests). Developer run `20261220185607194224` and Architect run `20261220190230062335` matched on harness, input digest, model file metadata and runtime binaries. Only context allocation (64K vs 512K) and CPU expert layers (17 vs 31) differed in flags. CUDA 13 was unavailable.
