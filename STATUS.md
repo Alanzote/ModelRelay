@@ -1,5 +1,19 @@
 # ModelRelay status
 
+## pilot project v3-alpha5 retrospective engine timings | 2026-12-20
+
+Matched 929 chat starts in the existing LM Studio logs to the operator window (11:52:39–18:14:50 local request starts), nine verified loads and 929 serving entries. Each request had a matching task ID across prompt evaluation, generation and release, with no truncation flags. Alternating 524288/65536 slot contexts identified 123 Architect and 806 Developer requests. Machine-local numeric extract in `local/pilot-project-alpha5-prefill/engine-timings.json`. No new inference.
+
+| Architect first request | Messages | Evaluated tokens | Prompt seconds | Tokens/s |
+| --- | ---: | ---: | ---: | ---: |
+| 11:52 | 223 | 210675 | 150.43 | 1400 |
+| 12:46 | 51 | 69703 | 46.70 | 1492 |
+| 13:15 | 123 | 110856 | 73.29 | 1513 |
+| 14:22 | 178 | 153671 | 115.88 | 1326 |
+| 18:09 | 242 | 187977 | 136.79 | 1374 |
+
+First requests consumed 523.09 of 685.37 Architect prompt seconds (76.3%). Subsequent 118 calls had a 1.14 s median and 113 took under 2 s. The extended synthetic run's four 122926-token evaluations took 59.02–59.72 s (2058–2083 tokens/s) by the same engine counter. Median elapsed time between progress records spaced exactly 2560 tokens apart was 1.22 s synthetic versus 1.54–1.75 s across the five Architect starts. These are progress intervals, not kernel traces. The gap exists inside evaluation. Workload, runtime state and system load were not experimentally matched. No synchronized historical GPU or PCIe trace was found. Native direct versus relayed replay NOT RUN.
+
 ## Extended Architect chat comparison | 2026-12-20
 
 The first attempt stopped at preflight with zero requests. User run `20261220193511357049` completed all 41 scheduled requests in the [paired harness](docs/chat-comparison.md). Script and observer hashes matched and the recomputed summary agreed exactly. RTX 4090, driver 621.47, runtime 2.89.0 CUDA 11. Verified load took 23.36 s, excluded from comparisons.
