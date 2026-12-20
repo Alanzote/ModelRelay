@@ -46,7 +46,7 @@ pub struct Submission {
     pub delivered: BTreeMap<String, String>,
     #[serde(default)]
     pub predicates: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unchanged: BTreeMap<String, String>,
 }
 #[derive(Serialize, Deserialize)]

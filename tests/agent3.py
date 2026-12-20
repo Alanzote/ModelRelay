@@ -397,6 +397,25 @@ class Contract(unittest.TestCase):
         post_ok = self.call("accept", "B_POST", "--native-settled", "--scope-reviewed", "--checks-passed", "--reason", "exact verified tree committed")
         self.assertEqual(post_ok["state"], "accepted")
 
+        # Backwards compatibility: an alpha5-era current.json without "unchanged" key in submitted must still verify.
+        compat_head = self.git("rev-parse", "HEAD").strip()
+        self.call("plan", self.file(dict(self.plan, batch="B_A5", baseline=compat_head, tasks=[self.task])))
+        aa = self.call("activate-next", "B_A5")
+        self.write("src", "alpha5 body")
+        self.call("submit", "B_A5.T1", "--outcome", "done", "--check", "test=0", "--deliver", "renderer=src")
+        self.call("settle", "B_A5.T1", "--permit", aa["permit"], "--native", "na5", "--child", "ca5", "--hash", aa["skillHash"])
+        state_file = next((self.base / "state").glob("*/current.json"))
+        raw_text = state_file.read_text(encoding="utf-8")
+        self.assertNotIn('"unchanged"', raw_text)
+        # Re-read via status and accept via flags to prove byte-identical alpha5 checksum compatibility.
+        self.assertEqual(self.call("status", "B_A5")["state"], "verified")
+        self.assertEqual(
+            self.call("accept", "B_A5", "--native-settled", "--scope-reviewed", "--checks-passed", "--reason", "alpha5 state accepted")["state"],
+            "accepted",
+        )
+        self.git("add", "src")
+        self.git("-c", "user.name=Test", "-c", "user.email=a@example.invalid", "commit", "-qm", "alpha5-compat")
+
         # Flag abandon on a blocked batch.
         new_head = self.git("rev-parse", "HEAD").strip()
         self.call("plan", self.file(dict(self.plan, batch="B2", baseline=new_head, tasks=[self.task])))
