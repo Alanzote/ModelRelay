@@ -1,5 +1,9 @@
 # Architecture decisions
 
+## Alpha 4 atomic settle-and-activate chaining | 2026-12-20
+
+Support `modelrelay-agent settle ASSIGNMENT FILE --next` to atomically settle the finished task and—only when settlement passes all checks and the next task is immediately `eligible` with no approval gate—activate the next task with a fresh private permit in the same locked transaction. Keep `v3-alpha`, `v3-alpha2`, and `v3-alpha3` immutable and promote `roles/v3-alpha4` (`07bf745`) as the current opt-in `--alpha` candidate. See [Round 5 observations](docs/alpha-comparison.md#round-5-optimization--v3-alpha4-settle---next--concise-dispatch-vs-v27--2026-12-20).
+
 ## Live phase and model-load progress telemetry & T3 UI boundary | 2026-12-20
 
 Stream backend `load` progress (`0–100%` integer updates, bounded to 128 frames per call without extending deadlines) over the existing length-prefixed JSON IPC and surface live request phase (`idle`, `unloading`, `loading`, `verifying`, `prompt_processing`, `generating`, `draining`), active profile, load percentage, and phase elapsed time on `GET /metrics`, `modelrelay status`, `modelrelay watch`, and the Windows tray. Do not inject synthetic progress text into `/v1/chat/completions` SSE reasoning/content streams or call private T3 session APIs. Both exact `0–100%` prompt processing progress and active HTTP-request cancellation require LM Studio's native prediction channel (or `/api/v1/chat`) behind a separate parity-qualified backend boundary. Promote the standalone-verified Alpha 3 role package (`roles/v3-alpha3`, `3c89a89`) as the current opt-in `--alpha` candidate while keeping `v3-alpha` and `v3-alpha2` immutable. See [Round 3 observations](docs/alpha-comparison.md#round-3-repeat--alpha-3-v3-alpha3-and-live-progress-telemetry--2026-12-20).

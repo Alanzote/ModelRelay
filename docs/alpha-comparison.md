@@ -170,3 +170,20 @@ Across Rounds 3 + 4 (20 warm standalone trials), Alpha 3 passed **10/10** with z
 ### Cleanup verification
 
 Both disposable T3 projects were deleted, both temp fixtures and disposable Alpha state were removed, `local/operator/modelrelay.exe stop` exited `0`, port `127.0.0.1:1236` closed, zero `modelrelay` processes remained, and `lms ps` reported no loaded models.
+
+## Round 5 optimization — `v3-alpha4` (`settle --next` + concise dispatch) vs `v2.7` | 2026-12-20
+
+Added atomic `modelrelay-agent settle ASSIGNMENT FILE --next` (settles the finished task and, only when settlement succeeds and the next task is immediately eligible, activates the next task with a fresh private permit in the same locked transaction) plus `roles/v3-alpha4` (`07bf745`, skipping redundant `task_status` on unambiguous native wakes, trimming filler narration, and enforcing numbered `1) skill → 2) hash SKILL.md only → 3) READY → 4) task` startup order). All offline checks passed (`agent3` 15/15 including `--next` gate tests, `skills3` 1/1, `skills_cli` 27/27, `opencode_roles` 7/7, `verifier26` 11/11, `verifier27` 4/4, 19 Rust tests, strict Clippy).
+
+### Native T3 sequential trial (`v3-alpha4` first, then `v2.7`, warm Developer profile)
+
+| Version | Total | Developer 1 / 2 | Outside Developer intervals | Relay requests | Independent observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Alpha 4 | 150.86 s | 28.29 / 28.73 s | 93.84 s | 26 | **Accepted** (0 findings): atomic `settle --next` chained T1→T2 in the same second, 0 redundant `task_status` calls, exact `HASH`-before-`READY` order on both Developers, zero self-settlement |
+| v2.7 | 111.70 s | 15.56 / 15.39 s | 80.75 s | 24 | **Accepted** (`modelrelay-verify result` passed, `minorDeviations: 0`) |
+
+Compared with Round 4 Alpha 3 (311.15 s, 32 requests, 231.10 s outside Developer, 1 event-order finding), Alpha 4 cut total native sequential time in half (**2.06× faster**), cut outside-Developer orchestration by **2.46×** (to within 13.1 s of v2.7), cut T1→T2 Coordinator handoff from 170.3 s to **28.11 s**, and narrowed the request gap to just **+2 requests** over v2.7 (26 vs 24, down from +20 in Alpha 1 and +10 in Alpha 2/3) while passing independent review with zero findings.
+
+### Cleanup verification
+
+Both disposable Round 5 T3 projects were deleted, temp fixtures and disposable Alpha state were removed, `local/operator/modelrelay.exe stop` exited `0`, port `127.0.0.1:1236` closed, zero `modelrelay` processes remained, and `lms ps` reported no loaded models. pilot project remains on v2.7.
