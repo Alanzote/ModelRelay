@@ -1,5 +1,13 @@
 # ModelRelay status
 
+## Direct and relayed chat comparison | 2026-12-20
+
+User ran the [paired HTTP harness](docs/chat-comparison.md), local run `20261220192301701912`. All 50 reports matched the schedule. Script and observer hashes matched, and recomputing the summary gave identical results. Both profiles used LM Studio runtime 2.89.0 CUDA 11 on RTX 4090, driver 621.47. Developer setup took 24.72 s in preparation. Architect transition preparation took 26.29 s including 2.84 s unload and 23.44 s load.
+
+Fresh first-text latency across 12 requests per route totaled 80.156 s direct and 80.421 s relayed (+0.33%). Median relay preparation was 11.49 ms with no measured queue time. At 30,766 tokens the two-pass mean relay deltas were +78.5 ms Developer and +109 ms Architect. Repeated prompts had a 94 ms median on each route. Cache counts were absent. All 12 zero readings in 259 fresh pre-text GPU samples were first samples within 313 ms of sending (7 direct, 5 relayed).
+
+No sustained relay-specific slowdown reproduced. Two passes, coarse sampling and synthetic chat limit inference. Native OpenCode history, tool payloads and inputs over 30,766 tokens were NOT RUN.
+
 ## Manual end-to-end chat comparison prepared | 2026-12-20
 
 [Run instructions](docs/chat-comparison.md) cover direct and relayed SSE timings on the same operator-loaded profile. The default plan has 50 requests across two profiles. The optional extended Architect plan has 41. Six isolated HTTP tests and six prefill tests passed. Node syntax and the local SDK digest were checked. Live SDK inspection, runtime verification and chat measurements with this harness **NOT RUN**.
