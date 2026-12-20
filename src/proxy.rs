@@ -742,7 +742,7 @@ async fn handle(
             "/health" => reply(200, json!({"mode":s.mode()})),
             "/status" | "/metrics" => {
                 let m = s.stats.lock().unwrap();
-                reply(200, json!(&*m))
+                reply(200, m.snapshot_json())
             }
             "/v1/models" => reply(
                 200,
@@ -954,17 +954,33 @@ async fn handle(
         ))
     });
     *tracking.lock().unwrap() = Some((lease, driver, completion.clone()));
+    let scheduler_for_frame = s.clone();
+    let mut generating = false;
+    let mut draining_phase = false;
     let body = body.map_frame(move |frame| {
-        if let (Some(c), Some(bytes)) = (&completion, frame.data_ref()) {
-            let progress = c.lock().unwrap().observe(bytes);
-            if let Some(clock) = &clock {
-                let mut d = clock.lock().unwrap();
-                if progress {
-                    d.progress(Instant::now());
-                } else if streaming && !bytes.is_empty() {
-                    d.partial_event = true;
-                    d.bound_fragment();
+        if let Some(bytes) = frame.data_ref() {
+            if let Some(c) = &completion {
+                let progress = c.lock().unwrap().observe(bytes);
+                if progress && !generating {
+                    generating = true;
+                    scheduler_for_frame.begin_generating();
                 }
+                if let Some(clock) = &clock {
+                    let mut d = clock.lock().unwrap();
+                    if d.disconnected && !draining_phase {
+                        draining_phase = true;
+                        scheduler_for_frame.begin_draining();
+                    }
+                    if progress {
+                        d.progress(Instant::now());
+                    } else if streaming && !bytes.is_empty() {
+                        d.partial_event = true;
+                        d.bound_fragment();
+                    }
+                }
+            } else if !generating && !bytes.is_empty() {
+                generating = true;
+                scheduler_for_frame.begin_generating();
             }
         }
         frame

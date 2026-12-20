@@ -103,10 +103,19 @@ impl<'p> Controller<'p> {
 
     #[cfg(test)]
     fn select(&mut self, target: &'p Profile) -> Result<Change, ()> {
-        self.select_as(target, format!("fixture-{}", super::wire::random_hex()))
+        self.select_as(
+            target,
+            format!("fixture-{}", super::wire::random_hex()),
+            &mut |_| {},
+        )
     }
 
-    fn select_as(&mut self, target: &'p Profile, identifier: String) -> Result<Change, ()> {
+    fn select_as(
+        &mut self,
+        target: &'p Profile,
+        identifier: String,
+        on_progress: &mut dyn FnMut(u8),
+    ) -> Result<Change, ()> {
         // Any early return consumes the old authority, including uncertain I/O.
         let previous = std::mem::replace(&mut self.state, State::Blocked);
         let change = match previous {
@@ -129,7 +138,7 @@ impl<'p> Controller<'p> {
             return Err(());
         }
         self.journal.record("load")?;
-        let identity = self.client.load(target, identifier)?;
+        let identity = self.client.load(target, identifier, on_progress)?;
         let receipt = Receipt {
             identity,
             profile: target,
@@ -195,7 +204,12 @@ impl Client {
         Ok(())
     }
 
-    fn load(&mut self, profile: &Profile, identifier: String) -> Result<Identity, ()> {
+    fn load(
+        &mut self,
+        profile: &Profile,
+        identifier: String,
+        on_progress: &mut dyn FnMut(u8),
+    ) -> Result<Identity, ()> {
         let channel = self.sequence()?;
 
         let fields: Vec<_> = profile
@@ -212,6 +226,7 @@ impl Client {
         }))?;
         let mut resolved = false;
         let mut success = None;
+        let mut last_pct = None;
         for _ in 0..1024 {
             let reply = self.receive()?;
             if reply == json!({"type":"channelClose","channelId":channel}) {
@@ -235,7 +250,16 @@ impl Client {
                 Some("progress")
                     if message["progress"]
                         .as_f64()
-                        .is_some_and(|n| (0.0..=1.0).contains(&n)) => {}
+                        .is_some_and(|n| (0.0..=1.0).contains(&n)) =>
+                {
+                    let pct = (message["progress"].as_f64().unwrap() * 100.0)
+                        .round()
+                        .clamp(0.0, 100.0) as u8;
+                    if last_pct != Some(pct) {
+                        last_pct = Some(pct);
+                        on_progress(pct);
+                    }
+                }
                 Some("success") if resolved => {
                     let info = Identity::parse(&message["info"])?;
                     if info.model_key != profile.model

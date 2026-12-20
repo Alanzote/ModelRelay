@@ -147,6 +147,51 @@ pub enum BlockReason {
     AbsoluteInferenceTimeout,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    #[default]
+    Idle,
+    Unloading,
+    Loading,
+    Verifying,
+    PromptProcessing,
+    Generating,
+    Draining,
+}
+
+pub fn format_phase(
+    phase: Phase,
+    profile: Option<&str>,
+    load_progress: Option<u8>,
+    elapsed_ms: u64,
+) -> Option<String> {
+    let label = match phase {
+        Phase::Idle => return None,
+        Phase::Unloading => "unloading",
+        Phase::Loading => "loading",
+        Phase::Verifying => "verifying",
+        Phase::PromptProcessing => "prompt processing",
+        Phase::Generating => "generating",
+        Phase::Draining => "draining",
+    };
+    let mut text = String::from(label);
+    if let Some(p) = profile {
+        text.push(' ');
+        text.push_str(p);
+    }
+    if phase == Phase::Loading
+        && let Some(pct) = load_progress
+    {
+        text.push_str(&format!(" {pct}%"));
+    }
+    let secs = elapsed_ms / 1000;
+    if secs > 0 {
+        text.push_str(&format!(" ({secs}s)"));
+    }
+    Some(text)
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Status {
     pub run_id: String,
@@ -156,6 +201,14 @@ pub struct Status {
     pub backend: SocketAddr,
     pub desktop_close: bool,
     pub last_verified_profile: Option<String>,
+    #[serde(default)]
+    pub active_profile: Option<String>,
+    #[serde(default)]
+    pub phase: Phase,
+    #[serde(default)]
+    pub load_progress: Option<u8>,
+    #[serde(default)]
+    pub phase_elapsed_ms: u64,
     pub active: usize,
     pub queued: usize,
     pub blocked: bool,
@@ -258,6 +311,10 @@ async fn exchange(
             backend: s.endpoint,
             desktop_close: s.approval.as_ref().is_some_and(|a| a.desktop_close),
             last_verified_profile: m.last_loaded_profile.clone(),
+            active_profile: m.active_profile.clone(),
+            phase: m.phase,
+            load_progress: m.load_progress,
+            phase_elapsed_ms: m.phase_elapsed_ms(),
             active: m.active,
             queued: m.queued,
             blocked: m.blocked,

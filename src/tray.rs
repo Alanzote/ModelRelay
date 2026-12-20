@@ -116,37 +116,53 @@ async fn change(action: u32, id: Option<String>, mut port: u16) -> Result<()> {
     Ok(())
 }
 
-fn describe(view: &Snapshot) -> (&'static str, TrayIcon, String) {
+fn describe(view: &Snapshot) -> (String, TrayIcon, String) {
     match view {
-        Err(Error::Blocked) => ("Recovery required", TrayIcon::Error,
-            "An operator run has no receipt. Start can recover after a full backend shutdown with a pinned service and empty inventory. Preserve history and check operator-*.log if recovery fails.".into()),
+        Err(Error::Blocked) => (
+            "Recovery required".into(),
+            TrayIcon::Error,
+            "An operator run has no receipt. Start can recover after a full backend shutdown with a pinned service and empty inventory. Preserve history and check operator-*.log if recovery fails.".into(),
+        ),
         Err(e) => (
-            "Unknown",
+            "Unknown".into(),
             TrayIcon::Error,
             format!(
                 "Cannot verify a unique operator ({e:?}). Check modelrelay status with the same executable. Simulations and multiple runs cannot be controlled."
             ),
         ),
         Ok(None) => (
-            "Stopped",
+            "Stopped".into(),
             TrayIcon::Stopped,
             "No relay detected. External backend and current residency unknown.".into(),
         ),
         Ok(Some(s)) => {
+            let phase = control::format_phase(
+                s.phase,
+                s.active_profile.as_deref(),
+                s.load_progress,
+                s.phase_elapsed_ms,
+            );
             let (name, icon) = if s.draining {
-                ("Draining", TrayIcon::Pending)
+                ("Draining".into(), TrayIcon::Pending)
             } else if s.blocked {
-                ("Blocked", TrayIcon::Error)
+                ("Blocked".into(), TrayIcon::Error)
             } else if s.active > 0 || s.queued > 0 {
-                ("Busy", TrayIcon::Busy)
+                let label = match &phase {
+                    Some(p) => format!("Busy ({p})"),
+                    None => "Busy".into(),
+                };
+                (label, TrayIcon::Busy)
             } else {
-                ("Running", TrayIcon::Running)
+                ("Running".into(), TrayIcon::Running)
             };
+            let activity = phase
+                .map(|p| format!("\nActivity: {p}"))
+                .unwrap_or_default();
             (
                 name,
                 icon,
                 format!(
-                    "Run {}\nListener http://{}\nBackend http://{} | {}\nLast verified profile {} (current residency unknown)\nActive {} • queued {} • blocked {}{} • draining {}",
+                    "Run {}\nListener http://{}\nBackend http://{} | {}\nLast verified profile {} (current residency unknown){}\nActive {} • queued {} • blocked {}{} • draining {}",
                     s.run_id,
                     s.listener,
                     s.backend,
@@ -156,6 +172,7 @@ fn describe(view: &Snapshot) -> (&'static str, TrayIcon, String) {
                         "External backend stays open"
                     },
                     s.last_verified_profile.as_deref().unwrap_or("none"),
+                    activity,
                     s.active,
                     s.queued,
                     s.blocked,
@@ -264,7 +281,7 @@ struct Tray {
     installed: bool,
 }
 impl Tray {
-    fn summary(&self) -> (&'static str, TrayIcon, String) {
+    fn summary(&self) -> (String, TrayIcon, String) {
         if self.job.is_some() && self.action != REFRESH
             || matches!(self.view, Err(Error::Cancelled))
         {
@@ -275,7 +292,8 @@ impl Tray {
                     STOP => "Stop pending",
                     RESTART => "Restart pending",
                     _ => "Checking",
-                },
+                }
+                .into(),
                 TrayIcon::Pending,
                 "Operation in progress. Waiting for verified status.".into(),
             );
@@ -561,6 +579,10 @@ mod tests {
             backend: "127.0.0.1:1234".parse().unwrap(),
             desktop_close: false,
             last_verified_profile: None,
+            active_profile: None,
+            phase: control::Phase::Idle,
+            load_progress: None,
+            phase_elapsed_ms: 0,
             active,
             queued,
             blocked,
@@ -581,8 +603,19 @@ mod tests {
             (state(1, 0, false, true), "Draining", 3),
         ] {
             let (actual, icon, _) = describe(&view);
-            assert_eq!((actual, icon as u16), (label, group));
+            assert_eq!((actual.as_str(), icon as u16), (label, group));
         }
+        let mut loading = state(1, 0, false, false);
+        if let Ok(Some(ref mut s)) = loading {
+            s.active_profile = Some("developer".into());
+            s.phase = control::Phase::Loading;
+            s.load_progress = Some(64);
+            s.phase_elapsed_ms = 12_300;
+        }
+        let (actual, icon, details) = describe(&loading);
+        assert_eq!(actual, "Busy (loading developer 64% (12s))");
+        assert_eq!(icon as u16, 2);
+        assert!(details.contains("Activity: loading developer 64% (12s)"));
     }
 
     #[test]
@@ -597,7 +630,7 @@ mod tests {
             installed: false,
         };
         let (label, icon, _) = tray.summary();
-        assert_eq!((label, icon as u16), ("Checking", 3));
+        assert_eq!((label.as_str(), icon as u16), ("Checking", 3));
 
         tray.view = state(0, 0, false, false);
         tray.job = Some(thread::spawn(|| Ok(None)));
@@ -609,7 +642,7 @@ mod tests {
         ] {
             tray.action = action;
             let (label, icon, _) = tray.summary();
-            assert_eq!((label, icon as u16), (expected, group));
+            assert_eq!((label.as_str(), icon as u16), (expected, group));
         }
         tray.job.take().unwrap().join().unwrap().unwrap();
     }

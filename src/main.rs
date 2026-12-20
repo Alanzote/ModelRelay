@@ -44,11 +44,20 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
         loop {
             for id in &targets {
                 let s = rt.block_on(control::request(id, false))?;
+                let phase = control::format_phase(
+                    s.phase,
+                    s.active_profile.as_deref(),
+                    s.load_progress,
+                    s.phase_elapsed_ms,
+                )
+                .map(|p| format!(" | {p}"))
+                .unwrap_or_default();
                 let line = format!(
-                    "{} | {} | last profile {} | active {} | queued {} | blocked {}{} | draining {}",
+                    "{} | {} | last profile {}{} | active {} | queued {} | blocked {}{} | draining {}",
                     s.run_id,
                     s.listener,
                     s.last_verified_profile.as_deref().unwrap_or("none"),
+                    phase,
                     s.active,
                     s.queued,
                     s.blocked,
@@ -99,8 +108,16 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
         println!("{}", result.map_err(|_| Error::Protocol)?)
     } else {
         for s in rows {
+            let phase = control::format_phase(
+                s.phase,
+                s.active_profile.as_deref(),
+                s.load_progress,
+                s.phase_elapsed_ms,
+            )
+            .map(|p| format!("\nActivity: {p}"))
+            .unwrap_or_default();
             println!(
-                "Run {} (PID {}) | {}\nListener http://{} | backend http://{} | stop owned desktop or listener on Stop: {}\nLast verified profile: {} (current residency unknown)\nActive {} | queued {} | blocked {}{} | draining {}",
+                "Run {} (PID {}) | {}\nListener http://{} | backend http://{} | stop owned desktop or listener on Stop: {}\nLast verified profile: {} (current residency unknown){}\nActive {} | queued {} | blocked {}{} | draining {}",
                 s.run_id,
                 s.pid,
                 s.mode,
@@ -108,6 +125,7 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
                 s.backend,
                 s.desktop_close,
                 s.last_verified_profile.as_deref().unwrap_or("none"),
+                phase,
                 s.active,
                 s.queued,
                 s.blocked,

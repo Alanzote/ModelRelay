@@ -1,5 +1,5 @@
 //! Simulation and operator qualification share FIFO, never mutation methods.
-use crate::control::BlockReason;
+use crate::control::{BlockReason, Phase};
 use crate::recovery::{Journal, Stage};
 use crate::{Applied, Error, Result, Supervisor, ipc::Session};
 use serde::{Deserialize, Serialize};
@@ -48,6 +48,11 @@ pub(crate) struct Metrics {
     pub blocked_waiters: u64,
     pub overflow: u64,
     pub last_loaded_profile: Option<String>,
+    pub active_profile: Option<String>,
+    pub phase: Phase,
+    pub load_progress: Option<u8>,
+    #[serde(skip)]
+    pub phase_since: Option<Instant>,
     pub failed: u64,
     pub queue_us: u128,
     pub prepare_us: u128,
@@ -64,6 +69,35 @@ impl Metrics {
             Some(_) => self.transitions += 1,
         }
         self.last_loaded_profile = Some(profile.to_owned());
+    }
+    pub(crate) fn set_phase(&mut self, phase: Phase, profile: Option<&str>) {
+        self.phase = phase;
+        if let Some(p) = profile {
+            self.active_profile = Some(p.to_owned());
+        } else if phase == Phase::Idle {
+            self.active_profile = None;
+        }
+        self.load_progress = if phase == Phase::Loading {
+            Some(0)
+        } else {
+            None
+        };
+        self.phase_since = if phase == Phase::Idle {
+            None
+        } else {
+            Some(Instant::now())
+        };
+    }
+    pub(crate) fn phase_elapsed_ms(&self) -> u64 {
+        self.phase_since
+            .map_or(0, |t| t.elapsed().as_millis().min(u64::MAX as u128) as u64)
+    }
+    pub(crate) fn snapshot_json(&self) -> Value {
+        let mut value = json!(self);
+        if let Some(map) = value.as_object_mut() {
+            map.insert("phase_elapsed_ms".into(), json!(self.phase_elapsed_ms()));
+        }
+        value
     }
 }
 
@@ -104,21 +138,34 @@ impl Backend {
     fn inspect(&mut self) -> Result<()> {
         self.verify(&self.owned.clone())
     }
-    fn change(&mut self, method: &str, params: Value) -> Result<()> {
+    fn change_with_progress(
+        &mut self,
+        method: &str,
+        params: Value,
+        on_progress: impl FnMut(u8),
+    ) -> Result<()> {
         let applied: Applied = self
             .session
             .as_mut()
             .ok_or(Error::Disconnected)?
-            .call(method, params)?;
+            .call_with_progress(method, params, on_progress)?;
         if !applied.applied {
             return Err(Error::Unverified);
         }
         Ok(())
     }
+    fn change(&mut self, method: &str, params: Value) -> Result<()> {
+        self.change_with_progress(method, params, |_| {})
+    }
     fn unload(&mut self, stats: &Mutex<Metrics>) -> Result<()> {
         if stats.lock().unwrap().blocked {
             return Err(Error::Blocked);
         }
+        let unloading_profile = self.owned["profile"].as_str().map(str::to_owned);
+        stats
+            .lock()
+            .unwrap()
+            .set_phase(Phase::Unloading, unloading_profile.as_deref());
         self.journal.record(Stage::Unloading)?;
         if stats.lock().unwrap().blocked {
             return Err(Error::Blocked);
@@ -132,6 +179,10 @@ impl Backend {
             },
             json!({"epoch":self.epoch,"instance":self.owned["instance"]}),
         )?;
+        stats
+            .lock()
+            .unwrap()
+            .set_phase(Phase::Verifying, unloading_profile.as_deref());
         self.verify(&Value::Null)?;
         self.journal.record(Stage::Empty)?;
         self.owned = Value::Null;
@@ -139,6 +190,10 @@ impl Backend {
         Ok(())
     }
     fn prepare(&mut self, target: &Target, stats: &Mutex<Metrics>) -> Result<String> {
+        stats
+            .lock()
+            .unwrap()
+            .set_phase(Phase::Verifying, Some(&target.profile));
         self.inspect()?;
         if self.owned["profile"] == target.profile {
             stats.lock().unwrap().reused += 1;
@@ -159,15 +214,29 @@ impl Backend {
             if stats.lock().unwrap().blocked {
                 return Err(Error::Blocked);
             }
+            stats
+                .lock()
+                .unwrap()
+                .set_phase(Phase::Loading, Some(&target.profile));
             let started = Instant::now();
-            self.change(
+            self.change_with_progress(
                 if self.run.is_some() {
                     "qualify_load"
                 } else {
                     "sim_load"
                 },
                 json!({"epoch":self.epoch,"resident":intended}),
+                |pct| {
+                    let mut m = stats.lock().unwrap();
+                    if m.phase == Phase::Loading {
+                        m.load_progress = Some(pct);
+                    }
+                },
             )?;
+            stats
+                .lock()
+                .unwrap()
+                .set_phase(Phase::Verifying, Some(&target.profile));
             self.verify(&intended)?;
             self.journal.record(Stage::Resident)?;
             self.owned = intended;
@@ -435,6 +504,18 @@ impl Scheduler {
             reason: BlockReason::PreparationFailedOrCancelled,
         })
     }
+    pub fn begin_generating(&self) {
+        let mut m = self.stats.lock().unwrap();
+        if m.phase == Phase::PromptProcessing {
+            m.set_phase(Phase::Generating, None);
+        }
+    }
+    pub fn begin_draining(&self) {
+        let mut m = self.stats.lock().unwrap();
+        if matches!(m.phase, Phase::PromptProcessing | Phase::Generating) {
+            m.set_phase(Phase::Draining, None);
+        }
+    }
 }
 struct Waiting<'a>(Option<&'a Scheduler>);
 impl Drop for Waiting<'_> {
@@ -472,10 +553,17 @@ impl Lease {
     }
     pub fn attempt(&mut self) {
         self.started = Some(Instant::now());
-        self.scheduler.stats.lock().unwrap().attempts += 1;
+        let mut m = self.scheduler.stats.lock().unwrap();
+        m.attempts += 1;
+        m.set_phase(Phase::PromptProcessing, None);
     }
     pub async fn finish(mut self, canceled: bool) -> Result<()> {
         self.reason = BlockReason::QuiescenceUnverified;
+        self.scheduler
+            .stats
+            .lock()
+            .unwrap()
+            .set_phase(Phase::Verifying, None);
         let backend = self.scheduler.backend.clone();
         tokio::task::spawn_blocking(move || {
             let mut backend = backend.lock().unwrap();
@@ -496,6 +584,7 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let mut m = self.scheduler.stats.lock().unwrap();
         m.active = 0;
+        m.set_phase(Phase::Idle, None);
         if let Some(t) = self.started {
             m.response_us += t.elapsed().as_micros()
         }
@@ -527,6 +616,7 @@ impl Drop for Lease {
 #[cfg(test)]
 mod tests {
     use super::Metrics;
+    use crate::control::{Phase, format_phase};
     #[test]
     fn verified_history_distinguishes_reloads_from_transitions() {
         let mut m = Metrics::default();
@@ -534,5 +624,34 @@ mod tests {
             m.verified_load(id)
         }
         assert_eq!((m.startup, m.reloads, m.transitions), (1, 2, 2));
+    }
+    #[test]
+    fn phase_transitions_and_load_progress_reset_cleanly() {
+        let mut m = Metrics::default();
+        assert_eq!(m.phase, Phase::Idle);
+        assert_eq!(m.load_progress, None);
+        m.set_phase(Phase::Loading, Some("developer"));
+        assert_eq!(m.active_profile.as_deref(), Some("developer"));
+        assert_eq!(m.load_progress, Some(0));
+        m.load_progress = Some(42);
+        assert_eq!(
+            format_phase(m.phase, m.active_profile.as_deref(), m.load_progress, 9500).as_deref(),
+            Some("loading developer 42% (9s)")
+        );
+        m.set_phase(Phase::PromptProcessing, None);
+        assert_eq!(m.active_profile.as_deref(), Some("developer"));
+        assert_eq!(m.load_progress, None);
+        assert_eq!(
+            format_phase(m.phase, m.active_profile.as_deref(), m.load_progress, 12000).as_deref(),
+            Some("prompt processing developer (12s)")
+        );
+        let snap = m.snapshot_json();
+        assert_eq!(snap["phase"], "prompt_processing");
+        assert_eq!(snap["active_profile"], "developer");
+        assert!(snap["phase_elapsed_ms"].is_u64());
+        m.set_phase(Phase::Idle, None);
+        assert_eq!(m.active_profile, None);
+        assert_eq!(m.load_progress, None);
+        assert_eq!(format_phase(m.phase, None, None, 0), None);
     }
 }

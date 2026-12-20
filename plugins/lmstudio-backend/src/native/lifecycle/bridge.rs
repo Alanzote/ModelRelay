@@ -13,6 +13,8 @@ fn dispatch<'p>(
     controller: &mut Controller<'p>,
     profiles: &'p [Profile],
     current: &mut Value,
+    req_id: u64,
+    output: &mut impl Write,
     method: &str,
     params: Value,
 ) -> Result<Value, ()> {
@@ -45,7 +47,13 @@ fn dispatch<'p>(
             });
             let expected = Profile::parse(&request.to_string()).ok_or(())?;
             let target = profiles.iter().find(|p| **p == expected).ok_or(())?;
-            if controller.select_as(target, id.to_owned())? != Change::Loaded {
+            let mut progress_ok = true;
+            let changed = controller.select_as(target, id.to_owned(), &mut |pct| {
+                if progress_ok && framing::progress(output, req_id, pct).is_err() {
+                    progress_ok = false;
+                }
+            })?;
+            if !progress_ok || changed != Change::Loaded {
                 return Err(());
             }
             *current = resident.clone();
@@ -118,7 +126,15 @@ pub(crate) fn serve() -> io::Result<()> {
             .operation(&req.method, &params)
             .and_then(|(method, deadline)| {
                 *controller.client.deadline() = deadline;
-                dispatch(&mut controller, &profiles, &mut current, method, params)
+                dispatch(
+                    &mut controller,
+                    &profiles,
+                    &mut current,
+                    req.id,
+                    &mut output,
+                    method,
+                    params,
+                )
             });
         let terminal = result.is_err();
         framing::reply(&mut output, req.id, result.ok())?;

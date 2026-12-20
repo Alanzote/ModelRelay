@@ -36,18 +36,27 @@ struct Failure {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Progress {
+    id: u64,
+    progress: u8,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Hello {
     plugin: String,
     version: u32,
     capabilities: Vec<String>,
 }
 
-fn exchange(input: &mut impl Write, output: &mut impl Read, body: &[u8]) -> Result<Vec<u8>> {
+fn write_frame(input: &mut impl Write, body: &[u8]) -> Result<()> {
     input
         .write_all(&(body.len() as u32).to_be_bytes())
         .and_then(|()| input.write_all(body))
         .and_then(|()| input.flush())
-        .map_err(|_| Error::Disconnected)?;
+        .map_err(|_| Error::Disconnected)
+}
+
+fn read_frame(output: &mut impl Read) -> Result<Vec<u8>> {
     let mut prefix = [0; 4];
     output
         .read_exact(&mut prefix)
@@ -125,10 +134,33 @@ impl Session {
         // the deadline so a plugin that stops consuming stdin cannot stall the host.
         std::thread::Builder::new()
             .spawn(move || {
-                for body in rx {
-                    let response = exchange(&mut input, &mut output, &body);
-                    let failed = response.is_err();
-                    if tx.send(response).is_err() || failed {
+                'requests: for body in rx {
+                    if let Err(error) = write_frame(&mut input, &body) {
+                        let _ = tx.send(Err(error));
+                        break;
+                    }
+                    let mut updates = 0u16;
+                    loop {
+                        let response = read_frame(&mut output);
+                        let is_progress = response.as_ref().is_ok_and(|bytes| {
+                            serde_json::from_slice::<Progress>(bytes)
+                                .is_ok_and(|p| p.progress <= 100)
+                        });
+                        if is_progress {
+                            updates += 1;
+                            if updates > 128 {
+                                let _ = tx.send(Err(Error::Protocol));
+                                break 'requests;
+                            }
+                            if tx.send(response).is_err() {
+                                break 'requests;
+                            }
+                            continue;
+                        }
+                        let failed = response.is_err();
+                        if tx.send(response).is_err() || failed {
+                            break 'requests;
+                        }
                         break;
                     }
                 }
@@ -154,6 +186,15 @@ impl Session {
         &mut self,
         method: &str,
         params: T,
+    ) -> Result<R> {
+        self.call_with_progress(method, params, |_| {})
+    }
+
+    pub fn call_with_progress<T: Serialize, R: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: T,
+        mut on_progress: impl FnMut(u8),
     ) -> Result<R> {
         self.id = self.id.checked_add(1).ok_or(Error::Protocol)?;
         let body = serde_json::to_vec(&Request {
@@ -195,7 +236,17 @@ impl Session {
                 .replies
                 .recv_timeout(remaining.min(Duration::from_millis(100)))
             {
-                Ok(result) => break result?,
+                Ok(result) => {
+                    let bytes = result?;
+                    if let Ok(update) = serde_json::from_slice::<Progress>(&bytes)
+                        && update.id == self.id
+                        && update.progress <= 100
+                    {
+                        on_progress(update.progress);
+                        continue;
+                    }
+                    break bytes;
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::Disconnected),
             }

@@ -26,6 +26,14 @@ pub fn read(input: &mut impl Read, previous: u64) -> io::Result<Request> {
 
     Ok(Request { id, method, params })
 }
+#[allow(dead_code)]
+pub fn progress(output: &mut impl Write, id: u64, pct: u8) -> io::Result<()> {
+    let body = serde_json::to_vec(&json!({"id":id,"progress":pct.min(100)}))?;
+    output.write_all(&(body.len() as u32).to_be_bytes())?;
+    output.write_all(&body)?;
+    output.flush()
+}
+
 pub fn reply(output: &mut impl Write, id: u64, result: Option<Value>) -> io::Result<()> {
     let reply = match result {
         Some(value) => json!({"id":id,"result":value}),
