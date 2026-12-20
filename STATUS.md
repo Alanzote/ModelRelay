@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## Extended Architect chat comparison | 2026-12-20
+
+The first attempt stopped at preflight with zero requests. User run `20261220193511357049` completed all 41 scheduled requests in the [paired harness](docs/chat-comparison.md). Script and observer hashes matched and the recomputed summary agreed exactly. RTX 4090, driver 621.47, runtime 2.89.0 CUDA 11. Verified load took 23.36 s, excluded from comparisons.
+
+Fresh first-text totals for ten requests per route were 230.001 s direct and 230.843 s relayed (+0.37%). Relayed times at 30,766, 61,486 and 122,926 tokens were 15.336, 29.789 and 59.773 s. At 122,926 tokens the two relay-minus-direct differences were +515 and -329 ms. Repeats averaged 93.5 ms direct and 171.5 ms relayed at that size. Cache counts were absent. All nine zero readings among 740 fresh pre-text GPU samples were first samples within 438 ms. No sustained stalls or disproportionate long-input penalty reproduced. Two synthetic passes per route cannot establish native agent behavior, sub-sample utilization or scaling beyond 122,926 tokens.
+
 ## Direct and relayed chat comparison | 2026-12-20
 
 User ran the [paired HTTP harness](docs/chat-comparison.md), local run `20261220192301701912`. All 50 reports matched the schedule. Script and observer hashes matched, and recomputing the summary gave identical results. Both profiles used LM Studio runtime 2.89.0 CUDA 11 on RTX 4090, driver 621.47. Developer setup took 24.72 s in preparation. Architect transition preparation took 26.29 s including 2.84 s unload and 23.44 s load.
