@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## Alpha 3 standalone sweep & live phase telemetry | 2026-12-20
+
+[Alpha 3](docs/alpha-comparison.md#round-3-repeat--alpha-3-v3-alpha3-and-live-progress-telemetry--2026-12-20) (`3c89a89`, `c25b9a5`) tightened the Developer blocker stop rule and skill-only hashing in `roles/v3-alpha3` and added generic live request phase (`unloading`, `loading` with `0–100%` backend IPC progress, `verifying`, `prompt_processing`, `generating`, `draining`) plus elapsed time to `GET /metrics`, `modelrelay status`, `modelrelay watch`, and the Windows tray without altering raw HTTP/SSE.
+
+Offline validation passed: formatting, strict all-target Clippy for both workspace and `plugins/lmstudio-backend`, 19 workspace tests, 8 backend plugin tests, and 78 Python offline tests (`agent3`, `skills3`, `skills_cli`, `verifier26`, `verifier27`, `supervised`, `opencode_compat`, `opencode_roles`). Live on LM Studio 0.4.31, a cold load streamed real `loading developer` progress (`2%` → `79%` over 23.2 s) through `prompt_processing`, `generating`, and `idle`. All five `v3-alpha3` standalone OpenCode trials passed with **zero tool errors** (`blocked` fixed from 123.00 s / 11 reqs / failed to 28.00 s / 5 reqs / passed; `correction` 38.84 s vs v2.7's 41.64 s; `generated` passed while v2.7 rejected). Operator stopped with exit `0`, port 1236 closed, and `lms ps` verified empty. Native T3 sequential repeat for Alpha 3, direct upstream HTTP abort, native T3 Stop, and pilot project deployment **NOT RUN**. pilot project remains on v2.7 awaiting explicit rollout approval.
+
 ## Alpha 2 live comparison | 2026-12-20
 
 [Alpha 2](docs/alpha-comparison.md#round-2-repeat--alpha-2-v3-alpha2-vs-v27--2026-12-20) (`1b442c2`, `20d1b64`) bound settlement to a private one-use dispatcher permit, replaced manual timestamps with local CLI timestamps (`activated`, `submitted_at`, `settled_at`), added JSON stdin (`-`) and pinned exact tool call recipes in `roles/v3-alpha2`. Offline checks passed: formatting, strict Clippy, 18 Rust tests (including preparation-disconnect preservation), 13 Alpha CLI tests, Alpha upgrade/rollback, 27 installer tests, 11 v2.6 and 4 v2.7 verifier tests, 12 supervised proxy tests and 10 isolated OpenCode tests (`stdin` closed).

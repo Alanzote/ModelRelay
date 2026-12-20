@@ -113,3 +113,33 @@ The matched v2.7 control also passed independent contract review (`modelrelay-ve
 ### Cleanup verification
 
 Both temporary T3 project registrations were deleted (`t3_project_delete`). Both temp fixture directories and the disposable Alpha agent state directory were removed. Stopping the owned test operator drained cleanly (`drain_complete`, `exit_DesktopClose`, exit 3 because the pre-existing LM Studio server-only listener on `127.0.0.1:1234` remained open). Port `127.0.0.1:1236` closed, zero `modelrelay` processes remained and `lms ps` reported no loaded models. pilot project and all installed releases remained unchanged on v2.7.
+
+## Round 3 repeat — Alpha 3 (`v3-alpha3`) and live progress telemetry | 2026-12-20
+
+After adding `v3-alpha3` (`3c89a89`, explicit Developer blocker stop rule and skill-only hashing) and generic live phase plus backend model-load progress telemetry (`c25b9a5`), the refreshed disposable `local/operator` test binaries were verified on loopback (`127.0.0.1:1236`, LM Studio 0.4.31, Developer profile, zero profile transitions). No installed release or pilot project configuration changed.
+
+### Live phase and model-load progress probe
+
+A cold streaming request (`developer`, ~1500 repeated context phrases, `max_tokens: 96`) polled `GET http://127.0.0.1:1236/metrics` every 150 ms while `plugins/lmstudio-backend` streamed LM Studio's `loadModel` channel progress (`0.0..=1.0`) as integer IPC progress frames (`0..=100`):
+
+- Observed `idle` → `loading developer` (`2%` at 153 ms, advancing monotonically through `79%` at 23.18 s when LM Studio finished loading) → `prompt_processing developer` → `generating developer` → `idle`.
+- Completed with HTTP 200, valid `[DONE]`, zero raw HTTP/SSE modification, and zero failures.
+- **T3 Code UI boundary**: OpenCode consumes standard OpenAI `/v1/chat/completions` SSE, which defines no progress event type; SSE comments are ignored by OpenCode, injecting text into `delta.reasoning_content` or `delta.content` would violate raw SSE/reasoning preservation, and T3 Code exposes no public proxy-to-thread progress API (private session APIs are forbidden). Furthermore, LM Studio's HTTP `/v1/chat/completions` emits no `0–100%` prefill percentage (`getInstanceProcessingState` reports coarse state only). Live progress therefore surfaces on ModelRelay's own `GET /metrics`, `modelrelay status`, `modelrelay watch`, and Windows tray tooltip/details. Exact `0–100%` prompt processing progress shares the same native LM Studio prediction-channel boundary as active cancellation.
+
+### Standalone OpenCode (Alpha 3 vs v2.7)
+
+[Comparison fixture](../tests/alpha_pilot.py) ran ten fresh disposable projects (`stdin` closed via `DEVNULL`) on the warm Developer profile:
+
+| Case in run order | v2.7 seconds / requests | Alpha 3 seconds / requests | Independent observation |
+| --- | --- | --- | --- |
+| Simple, v2.7 first | 15.24 / 7 | 25.33 / 8 | Both returned 42 and passed (`gate: pass`, 0 tool errors) |
+| Simple, Alpha first | 23.36 / 7 | 28.73 / 8 | Both returned 42 and passed (`gate: pass`, 0 tool errors) |
+| Missing operands, v2.7 first | 18.28 / 5 | 28.00 / 5 | Both stopped cleanly with `FAILED`, 0 checks, 0 tool errors, no changes (`gate: blocked`) |
+| First write deliberately wrong, Alpha first | 41.64 / 8 | 38.84 / 10 | Both corrected (`FAIL` then `PASS`) and passed (`gate: pass`, 0 tool errors) |
+| Check generates ignored build/data, v2.7 first | 21.23 / 7 | 57.75 / 8 | Both produced 42. v2.7 rejected. Alpha 3 passed with declared generated workspace (0 tool errors) |
+
+All five Alpha 3 scenarios passed (`receipt: true`, `terminal: true`, `correct: true`, `toolErrors: 0`, `transitions: 0`). The Round 2 `blocked` failure dropped from 123.00 s / 11 requests / 2 tool errors / failed to 28.00 s / 5 requests / 0 tool errors / passed. Native T3 sequential delegation was not re-run in Round 3 (already passed in Round 2 under Alpha 2; Alpha 3's coordinator/dispatcher recipes are unchanged).
+
+### Cleanup verification
+
+`local/operator/modelrelay.exe stop` exited `0` ("Verified empty at shutdown. External backend left running."). Port `127.0.0.1:1236` closed, zero `modelrelay` processes remained, `lms ps` reported no loaded models, and the pre-existing LM Studio server-only runtime stayed open on `127.0.0.1:1234`. pilot project remains on v2.7 pending explicit rollout approval.
