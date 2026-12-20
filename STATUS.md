@@ -1,5 +1,20 @@
 # ModelRelay status
 
+## Disposable live diagnostics | 2026-12-20
+
+User-approved exclusive six-request window with the debug build at `0e154b7` and a disposable copy of the reviewed operator preset. Both graceful stops verified empty. Restored the installed executable on port 1236 with zero attempts, idle, unblocked and no startup resident. No deployment. Local evidence under `local/diag-live-a60cebf3/`. The test used loopback HTTP with synthetic code messages, streaming usage and 32 output tokens maximum. No agent or pilot project workload was run.
+
+**Measured.** Six completions, zero failures, one startup, four reuses and one profile transition. Detailed exported four requests and 323 hardware samples, all within request windows. Standard exported one request and zero samples. Both summaries showed zero drops and no incomplete records. Both exports matched their source bytes and reported usage matched independent client reads. Capture remained stopped for the last request. The last two Developer requests took 2.438 s with Standard and 2.437 s with recording stopped. One pair cannot establish overhead.
+
+| Detailed request | Input tokens | Client to first output | Upstream send to first output | Samples before output | Median GPU utilization | Median PCIe RX kB/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Architect startup | 48,046 | 48.500 s | 23.317 s | 74 | 75.5% | 22,282,593 |
+| Identical repeat | 48,046 | 0.141 s | 0.104 s | 1 | 0% | 372,216 |
+| Early marker changed | 48,046 | 22.875 s | 22.849 s | 73 | 76% | 21,637,451 |
+| Developer transition | 6,796 | 29.922 s | 2.583 s | 9 | 72% | 18,840,380 |
+
+**Limitations.** Median sample spacing was 315.7 ms versus the 250 ms target. The sampler sleeps after reading sensors. A separate synthetic peer with physical sensors produced four samples before first reasoning and five during a deliberate 1.5 s stall on each of two queued requests. The real backend supplied neither cache counts nor engine throughput. Dividing total input tokens by send-to-output time gives about 2,061 and 2,103 tokens/s for the two long Architect intervals. Those are apparent rates only. The identical repeat is consistent with caching. The evidence cannot explain the earlier pilot project gap.
+
 ## Local diagnostics offline implementation | 2026-12-20
 
 Implemented in `e0f7670` after the pilot project retrospective. [Usage and interpretation](docs/diagnostics.md). Off is the default. Standard records typed request and lifecycle rows. Detailed enables a built-in monitor through the public Rust sensor contract. Request timestamps and hardware sample timestamps share one monotonic origin. These changes do not establish why the historical cold requests were slower.
