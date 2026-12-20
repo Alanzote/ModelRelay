@@ -13,8 +13,14 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
-const ALPHA: &str = "4ff85b10ff4d258f54a5fbb35589e853895e81caf56ce4807a76529085b7d323";
+const ALPHA: &str = "30ff67f4d67097fd05235d7ad01925a0b28eae4d81aec2edd3d1ea004571527e";
 const ALPHA_OUTPUTS: [&str; 3] = [
+    "694bbc77ec4153482738a00353bf36355d83de6660b3e0e0f3dcb5808597eb8f",
+    "ab8e56ec731ce621c19a0a1b172408f9413783aa9ad1df9f93b87c235a66f9c5",
+    "10e046f8d886a2bafd452d5598afeb1def8671c1c099478c2745fc8bdd09514b",
+];
+const ALPHA5: &str = "4ff85b10ff4d258f54a5fbb35589e853895e81caf56ce4807a76529085b7d323";
+const ALPHA5_OUTPUTS: [&str; 3] = [
     "241baf0a1e90dcaacd71a1af8b7776d711988d05b80b0f468d109588320aed73",
     "a2666d109bfd4d7a07619127f61fb30843bac487d56434aedcf6da7683d1ba9a",
     "daf85610ba5a8dd6bde64085915dba1c0b9696fc2f293b5e761eed1702d9fceb",
@@ -49,7 +55,7 @@ const V27_OUTPUTS: [&str; 3] = [
     "504629cbd03c3731c1af1a1f04c2d78f4de33a139636ded9eda277fa31b5dd74",
 ];
 fn release_pin(path: &Path) -> &'static str {
-    if path.ends_with("skills-v3-alpha5") {
+    if path.ends_with("skills-v3-alpha6") {
         ALPHA
     } else {
         PIN
@@ -218,6 +224,7 @@ impl Bundle {
         }
         let expected = match self.manifest.as_str() {
             ALPHA => ALPHA_OUTPUTS,
+            ALPHA5 => ALPHA5_OUTPUTS,
             ALPHA4 => ALPHA4_OUTPUTS,
             ALPHA3 => ALPHA3_OUTPUTS,
             ALPHA2 => ALPHA2_OUTPUTS,
@@ -341,13 +348,14 @@ impl Paths {
         let home = home.canonicalize()?;
         let state = home.join("skill-state");
         let package = home.join(if alpha {
-            "skills-v3-alpha5"
+            "skills-v3-alpha6"
         } else {
             "skills-v2.7"
         });
         if home.starts_with(&project)
             || project.starts_with(&state)
             || project.starts_with(home.join("skills-v2.7"))
+            || project.starts_with(home.join("skills-v3-alpha6"))
             || project.starts_with(home.join("skills-v3-alpha5"))
             || project.starts_with(home.join("skills-v3-alpha4"))
             || project.starts_with(home.join("skills-v3-alpha3"))
@@ -598,7 +606,8 @@ fn installed_version(bundle: &Option<Bundle>) {
         Some(b) if b.manifest == V2_4_PIN => println!("Installed v2.4  {V2_4_PIN}"),
         Some(b) if b.manifest == V2_5_PIN => println!("Installed v2.5  {V2_5_PIN}"),
         Some(b) if b.manifest == V2_6_PIN => println!("Installed v2.6  {V2_6_PIN}"),
-        Some(b) if b.manifest == ALPHA => println!("Installed v3-alpha5  {ALPHA}"),
+        Some(b) if b.manifest == ALPHA => println!("Installed v3-alpha6  {ALPHA}"),
+        Some(b) if b.manifest == ALPHA5 => println!("Installed v3-alpha5  {ALPHA5}"),
         Some(b) if b.manifest == ALPHA4 => println!("Installed v3-alpha4  {ALPHA4}"),
         Some(b) if b.manifest == ALPHA3 => println!("Installed v3-alpha3  {ALPHA3}"),
         Some(b) if b.manifest == ALPHA2 => println!("Installed v3-alpha2  {ALPHA2}"),
@@ -617,7 +626,7 @@ pub fn run(action: Action) -> Result<()> {
     println!("Skills directory  {}", paths.skills.display());
     let source = package(&paths.package)?;
     if arg.alpha {
-        println!("Available release v3-alpha5  {ALPHA}");
+        println!("Available release v3-alpha6  {ALPHA}");
     } else {
         println!("Available release v2.7  {PIN}");
     }
@@ -633,12 +642,12 @@ pub fn run(action: Action) -> Result<()> {
         && old.current.as_ref().is_some_and(|b| {
             matches!(
                 b.manifest.as_str(),
-                ALPHA | ALPHA4 | ALPHA3 | ALPHA2 | ALPHA1
+                ALPHA | ALPHA5 | ALPHA4 | ALPHA3 | ALPHA2 | ALPHA1
             ) && !arg.alpha
                 || arg.alpha
                     && !matches!(
                         b.manifest.as_str(),
-                        PIN | ALPHA1 | ALPHA2 | ALPHA3 | ALPHA4 | ALPHA
+                        PIN | ALPHA1 | ALPHA2 | ALPHA3 | ALPHA4 | ALPHA5 | ALPHA
                     )
         })
     {

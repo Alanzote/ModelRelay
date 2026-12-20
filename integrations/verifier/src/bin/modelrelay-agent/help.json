@@ -4,14 +4,14 @@
     "activate-next BATCH",
     "task|resume ASSIGNMENT",
     "progress ASSIGNMENT MILESTONE",
-    "submit ASSIGNMENT (FILE | --outcome TEXT --check NAME=EXIT --deliver KEY=PATH [--predicate KEY=FACT])",
+    "submit ASSIGNMENT (FILE | --outcome TEXT --check NAME=EXIT --deliver KEY=PATH [--predicate KEY=FACT] [--unchanged PATH=REASON])",
     "settle ASSIGNMENT (FILE [--next] | --permit P --native N --child C --hash H [--next])",
     "status BATCH",
     "review BATCH|ASSIGNMENT",
     "diff ASSIGNMENT [--unexpected|--research] [--raw]",
     "block ASSIGNMENT|BATCH",
-    "approve ASSIGNMENT FILE",
-    "accept|abandon BATCH FILE"
+    "approve ASSIGNMENT (FILE | --native-settled --scope-reviewed --checks-passed --reason TEXT [--pending 0])",
+    "accept|abandon BATCH (FILE | --native-settled [--scope-reviewed --checks-passed] --reason TEXT [--pending 0])"
   ],
   "plan": {
     "schema": "v3-alpha",
@@ -69,6 +69,7 @@
       "feature": "src"
     },
     "predicates": {},
+    "unchanged": {},
     "outcome": "summary"
   },
   "settle": {

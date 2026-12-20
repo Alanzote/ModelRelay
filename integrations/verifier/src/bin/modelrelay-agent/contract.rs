@@ -44,7 +44,10 @@ pub struct Submission {
     pub outcome: String,
     pub checks: BTreeMap<String, i32>,
     pub delivered: BTreeMap<String, String>,
+    #[serde(default)]
     pub predicates: BTreeMap<String, String>,
+    #[serde(default)]
+    pub unchanged: BTreeMap<String, String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -169,10 +172,22 @@ pub fn inspect(s: &State, changes: &[Delta], sub: &Submission) -> Vec<Value> {
             f.push(json!({"code":"predicate","path":c.path,"severity":"error"}))
         }
     }
+    for (path, reason) in &sub.unchanged {
+        if reason.trim().is_empty() {
+            f.push(json!({"code":"unchanged_reason","path":path,"severity":"error"}));
+        } else if !t.operations.iter().any(|g| g.path == *path) {
+            f.push(json!({"code":"unchanged_outside_scope","path":path,"severity":"error"}));
+        } else if changes.iter().any(|c| c.path == *path) {
+            f.push(json!({"code":"changed_but_claimed_unchanged","path":path,"severity":"error"}));
+        } else {
+            f.push(json!({"code":"unchanged_claimed","path":path,"reason":reason.trim(),"severity":"info"}));
+        }
+    }
     for p in &t.needs {
         if !changes
             .iter()
             .any(|c| c.path == *p && c.class == "deliverable")
+            && sub.unchanged.get(p).is_none_or(|r| r.trim().is_empty())
         {
             f.push(json!({"code":"missing_change","path":p,"severity":"error"}))
         }

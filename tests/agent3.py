@@ -295,6 +295,100 @@ class Contract(unittest.TestCase):
         self.assertEqual(done["state"], "verified")
         self.assertEqual(done["next"], "independent_review")
 
+    def test_unchanged_declarations_and_verify_only_tasks(self):
+        # Reject empty operations even when needs is empty.
+        bad_plan = dict(self.plan, tasks=[dict(self.task, operations=[], needs=[])])
+        self.call("plan", self.file(bad_plan), ok=False)
+
+        # Verify-or-fix task with needs: [] succeeds with zero edits + --unchanged audit trail.
+        verify_task = dict(self.task, id="V1", needs=[])
+        needed_task = dict(self.task, id="V2", dependencies=[["V1", "verified"]])
+        self.plan["tasks"] = [verify_task, needed_task]
+        self.call("plan", self.file(self.plan))
+        a1 = self.call("activate-next", "B")
+        self.assertIn("Needs: none (verify/fix only)", a1["dispatch"]["brief"])
+        self.assertIn("--unchanged path=reason", a1["dispatch"]["brief"])
+        sub1 = self.call(
+            "submit", "B.V1",
+            "--outcome", "verified already compliant",
+            "--check", "test=0",
+            "--deliver", "renderer=src",
+            "--unchanged", "src=already compliant with standard",
+        )
+        self.assertEqual(sub1["next"], "stop_and_return_done")
+        self.assertEqual(sub1["findings"][0]["code"], "unchanged_claimed")
+        self.assertEqual(sub1["findings"][0]["severity"], "info")
+        self.assertEqual(sub1["findings"][0]["path"], "src")
+        self.assertEqual(sub1["findings"][0]["reason"], "already compliant with standard")
+        h = a1["skillHash"]
+        a2 = self.call("settle", "B.V1", "--permit", a1["permit"], "--native", "n1", "--child", "c1", "--hash", h, "--next")
+        self.assertEqual(a2["assignment"], "B.V2")
+        self.assertIn("Needs: src", a2["dispatch"]["brief"])
+
+        # For needs: ["src"], omitting --unchanged still fails closed with missing_change.
+        missing = self.call("submit", "B.V2", "--outcome", "checked", "--check", "test=0", "--deliver", "renderer=src", ok=False)
+        self.assertIn("missing_change", [f["code"] for f in missing["findings"]])
+        # Out-of-scope or whitespace-only unchanged reasons fail closed.
+        oob = self.call("submit", "B.V2", "--outcome", "checked", "--check", "test=0", "--deliver", "renderer=src",
+                        "--unchanged", "other=not granted", ok=False)
+        self.assertIn("unchanged_outside_scope", [f["code"] for f in oob["findings"]])
+        blank = self.call("submit", "B.V2", "--outcome", "checked", "--check", "test=0", "--deliver", "renderer=src",
+                          "--unchanged", "src=   ", ok=False)
+        self.assertIn("unchanged_reason", [f["code"] for f in blank["findings"]])
+        # Modifying src AND claiming --unchanged src fails closed against disk reality.
+        self.write("src", "actually modified")
+        contradiction = self.call("submit", "B.V2", "--outcome", "checked", "--check", "test=0", "--deliver", "renderer=src",
+                                  "--unchanged", "src=claimed untouched", ok=False)
+        self.assertIn("changed_but_claimed_unchanged", [f["code"] for f in contradiction["findings"]])
+        # Restoring src to baseline and declaring --unchanged passes and surfaces in review.
+        self.write("src", "initial")
+        sub2 = self.call("submit", "B.V2", "--outcome", "verified compliant", "--check", "test=0", "--deliver", "renderer=src",
+                         "--unchanged", "src=no style defects found")
+        self.assertEqual(sub2["findings"][0]["code"], "unchanged_claimed")
+        done = self.call("settle", "B.V2", "--permit", a2["permit"], "--native", "n2", "--child", "c2", "--hash", h, "--next")
+        self.assertEqual(done["state"], "verified")
+        self.assertEqual(done["next"], "independent_review")
+        self.assertIn("AG accept", done["action"])
+        rev = self.call("review", "B.V2")["records"]
+        self.assertEqual(rev["submitted"]["unchanged"], {"src": "no style defects found"})
+        self.assertEqual(rev["findings"][0]["code"], "unchanged_claimed")
+
+    def test_flag_accept_approve_and_abandon(self):
+        self.plan["tasks"].append(dict(self.task, id="T2", dependencies=[["T1", "decision"]]))
+        self.activate()
+        self.write("src", "step 1")
+        self.call("submit", "B.T1", "--outcome", "done 1", "--check", "test=0", "--deliver", "renderer=src")
+        h = self.receipt["hash"]
+        wait = self.call("settle", "B.T1", "--permit", self.receipt["permit"], "--native", "n1", "--child", "c1", "--hash", h, "--next")
+        self.assertEqual(wait["state"], "review_required")
+        # Flag approve rejects missing attestations or false checks.
+        self.call("approve", "B.T1", "--reason", "missing flags", ok=False)
+        self.call("approve", "B.T1", "--native-settled", "--scope-reviewed", "--checks-passed", "false", "--reason", "failed", ok=False)
+        self.call("approve", "B.T1", "--native-settled", "--scope-reviewed", "--checks-passed", "--reason", "verified T1")
+        a2 = self.call("activate-next", "B")
+        self.write("src", "step 2")
+        self.call("submit", "B.T2", "--outcome", "done 2", "--check", "test=0", "--deliver", "renderer=src")
+        done = self.call("settle", "B.T2", "--permit", a2["permit"], "--native", "n2", "--child", "c2", "--hash", h, "--next")
+        self.assertEqual(done["state"], "verified")
+        self.assertIn("AG accept", done["action"])
+        # Flag accept rejects missing flags or pending > 0.
+        self.call("accept", "B", "--native-settled", "--scope-reviewed", "--reason", "missing checks", ok=False)
+        self.call("accept", "B", "--native-settled", "--scope-reviewed", "--checks-passed", "--pending", "1", "--reason", "pending", ok=False)
+        accepted = self.call("accept", "B", "--native-settled", "--scope-reviewed", "--checks-passed", "--reason", "independent checks passed")
+        self.assertEqual(accepted["state"], "accepted")
+        self.assertEqual(self.call("review", "B")["acceptance"]["reason"], "independent checks passed")
+
+        # Flag abandon on a blocked batch.
+        self.git("add", "src")
+        self.git("-c", "user.name=Test", "-c", "user.email=a@example.invalid", "commit", "-qm", "landed")
+        new_head = self.git("rev-parse", "HEAD").strip()
+        self.call("plan", self.file(dict(self.plan, batch="B2", baseline=new_head, tasks=[self.task])))
+        self.call("activate-next", "B2")
+        self.call("block", "B2.T1")
+        self.call("abandon", "B2", "--reason", "missing native settle", ok=False)
+        abandoned = self.call("abandon", "B2", "--native-settled", "--reason", "blocked cleanly")
+        self.assertEqual(abandoned["state"], "abandoned")
+
     def test_outside_and_dirty(self):
         self.write("input.json", json.dumps(self.plan))
         self.call("plan", "input.json", ok=False)

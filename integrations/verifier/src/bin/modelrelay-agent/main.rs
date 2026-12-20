@@ -15,7 +15,7 @@ mod store;
 use contract::*;
 use scope::*;
 const SCHEMA: &str = "v3-alpha";
-const HASH: &str = "daf85610ba5a8dd6bde64085915dba1c0b9696fc2f293b5e761eed1702d9fceb";
+const HASH: &str = "10e046f8d886a2bafd452d5598afeb1def8671c1c099478c2745fc8bdd09514b";
 fn digest<T: Serialize>(t: &T) -> Result<String> {
     pin(&serde_json::to_vec(t).map_err(|_| "json")?)
 }
@@ -76,8 +76,7 @@ fn info(s: &State, i: usize) -> Value {
     let r = &s.records[i];
     json!({"assignment":s.assignment(i),"state":if i<s.cursor{"verified"}else{s.phase()},"activated":r.activated,"scratch":r.scratch,"skillHash":HASH,"route":"modelrelay/developer","task":s.plan.tasks[i],"progress":r.progress,"protected":s.plan.protected,"binding":s.binding,"baseline":s.head})
 }
-fn approval(name: &str, s: &State) -> Result<Approval> {
-    let a: Approval = input(name)?;
+fn approval_check(a: Approval, s: &State) -> Result<Approval> {
     require(
         a.batch == s.plan.batch
             && a.pending == 0
@@ -86,6 +85,74 @@ fn approval(name: &str, s: &State) -> Result<Approval> {
         "approval",
     )?;
     Ok(a)
+}
+fn approval(name: &str, s: &State) -> Result<Approval> {
+    approval_check(input(name)?, s)
+}
+fn parse_bool_flag(rest: &[String], idx: &mut usize) -> bool {
+    match rest.get(*idx).map(String::as_str) {
+        Some("true") => {
+            *idx += 1;
+            true
+        }
+        Some("false") => {
+            *idx += 1;
+            false
+        }
+        _ => true,
+    }
+}
+fn parse_approval_flags(s: &State, rest: &[String]) -> Result<Approval> {
+    let mut batch = None;
+    let mut native_settled = None;
+    let mut scope_reviewed = None;
+    let mut checks_passed = None;
+    let mut pending = None;
+    let mut reason = None;
+    let mut idx = 0;
+    while idx < rest.len() {
+        let flag = rest[idx].as_str();
+        idx += 1;
+        match flag {
+            "--native-settled" => {
+                let v = parse_bool_flag(rest, &mut idx);
+                require(native_settled.replace(v).is_none(), "usage")?;
+            }
+            "--scope-reviewed" => {
+                let v = parse_bool_flag(rest, &mut idx);
+                require(scope_reviewed.replace(v).is_none(), "usage")?;
+            }
+            "--checks-passed" => {
+                let v = parse_bool_flag(rest, &mut idx);
+                require(checks_passed.replace(v).is_none(), "usage")?;
+            }
+            "--batch" | "--pending" | "--reason" => {
+                let val = rest.get(idx).ok_or("usage")?.as_str();
+                idx += 1;
+                match flag {
+                    "--batch" => require(batch.replace(val.to_owned()).is_none(), "usage")?,
+                    "--pending" => {
+                        let n: u32 = val.parse().map_err(|_| "schema")?;
+                        require(pending.replace(n).is_none(), "usage")?;
+                    }
+                    "--reason" => require(reason.replace(val.to_owned()).is_none(), "usage")?,
+                    _ => unreachable!(),
+                }
+            }
+            _ => return Err("usage"),
+        }
+    }
+    approval_check(
+        Approval {
+            batch: batch.unwrap_or_else(|| s.plan.batch.clone()),
+            native_settled: native_settled.unwrap_or(false),
+            pending: pending.unwrap_or(0),
+            scope_reviewed: scope_reviewed.unwrap_or(false),
+            checks_passed: checks_passed.unwrap_or(false),
+            reason: reason.ok_or("schema")?,
+        },
+        s,
+    )
 }
 fn summary(s: &State) -> Value {
     let phase = s.phase();
@@ -99,6 +166,9 @@ fn summary(s: &State) -> Value {
         _ => "none",
     };
     let mut v = json!({"state":phase,"batch":s.plan.batch,"binding":s.binding,"completed":s.cursor,"total":s.plan.tasks.len(),"pendingApproval":s.pending(),"current":s.plan.tasks.get(s.cursor).map(|_|s.assignment(s.cursor)),"next":next});
+    if phase == "verified" {
+        v["action"] = json!("run independent checks, then AG accept BATCH before committing");
+    }
     if let Some(r) = s.records.get(s.cursor) {
         let elapsed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -125,6 +195,7 @@ fn parse_submit_flags(id: &str, rest: &[String]) -> Result<Submission> {
     let mut checks = BTreeMap::new();
     let mut delivered = BTreeMap::new();
     let mut predicates = BTreeMap::new();
+    let mut unchanged = BTreeMap::new();
     let mut idx = 0;
     while idx < rest.len() {
         let flag = rest[idx].as_str();
@@ -153,6 +224,13 @@ fn parse_submit_flags(id: &str, rest: &[String]) -> Result<Submission> {
                     "usage",
                 )?;
             }
+            "--unchanged" => {
+                let (k, v) = parse_kv(val)?;
+                require(
+                    unchanged.insert(k.to_owned(), v.to_owned()).is_none(),
+                    "usage",
+                )?;
+            }
             _ => return Err("usage"),
         }
     }
@@ -162,6 +240,7 @@ fn parse_submit_flags(id: &str, rest: &[String]) -> Result<Submission> {
         checks,
         delivered,
         predicates,
+        unchanged,
     })
 }
 fn parse_settle_flags(id: &str, rest: &[String]) -> Result<(Receipt, bool)> {
@@ -245,14 +324,19 @@ fn inline_brief(s: &State, i: usize) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let needs = if t.needs.is_empty() {
+        "none (verify/fix only)".to_owned()
+    } else {
+        t.needs.join(", ")
+    };
     let mut lines = vec![
         format!(
-            "1) Load modelrelay-developer via native skill. 2) Hash ONLY .opencode/skills/modelrelay-developer/SKILL.md via PowerShell and match SHA256 {HASH}. 3) ONLY AFTER matching hash, emit exact standalone commentary: READY v3-alpha {reference} developer modelrelay/developer {}. 4) Start work immediately using the frozen task below (no AG task call needed; use AG resume {reference} only after context loss). On success call AG submit {reference} --outcome \"...\" --check name=0 --deliver key=path and stop; on blocker stop immediately and return FAILED {reference} without writing or submitting. Never settle.",
+            "1) Load modelrelay-developer via native skill. 2) Hash ONLY .opencode/skills/modelrelay-developer/SKILL.md via PowerShell and match SHA256 {HASH}. 3) ONLY AFTER matching hash, emit exact standalone commentary: READY v3-alpha {reference} developer modelrelay/developer {}. 4) Start work immediately using the frozen task below (no AG task call needed; use AG resume {reference} only after context loss). On success call AG submit {reference} --outcome \"...\" --check name=0 --deliver key=path [--unchanged path=reason] and stop; on blocker stop immediately and return FAILED {reference} without writing or submitting. Never settle.",
             &HASH[..8]
         ),
         format!("Objective: {}", t.objective),
         format!(
-            "Ops: {ops} | Checks: {} | Deliverables: {}",
+            "Ops: {ops} | Needs: {needs} | Checks: {} | Deliverables: {}",
             t.checks.join(", "),
             t.deliverables.join(", ")
         ),
@@ -349,8 +433,8 @@ fn run(args: &[String]) -> Result<Value> {
     }
     require(args.len() >= 2, "usage")?;
     let (cmd, id) = (args[0].as_str(), args[1].as_str());
-    let flag_mode =
-        matches!(cmd, "submit" | "settle") && args.get(2).is_some_and(|v| v.starts_with("--"));
+    let flag_mode = matches!(cmd, "submit" | "settle" | "approve" | "accept" | "abandon")
+        && args.get(2).is_some_and(|v| v.starts_with("--"));
     let chain_file_next = !flag_mode && args.len() == 4 && cmd == "settle" && args[3] == "--next";
     require(
         flag_mode || (2..=3).contains(&args.len()) || chain_file_next,
@@ -499,7 +583,12 @@ fn run(args: &[String]) -> Result<Value> {
     require(!s.closed, "closed")?;
     if cmd == "abandon" {
         require(assignment.is_none() && s.blocked, "state")?;
-        s.acceptance = Some(approval(file()?, &s)?);
+        let a = if flag_mode {
+            parse_approval_flags(&s, &args[2..])?
+        } else {
+            approval(file()?, &s)?
+        };
+        s.acceptance = Some(a);
         s.closed = true;
         db.save(&s)?;
         return Ok(summary(&s));
@@ -515,7 +604,11 @@ fn run(args: &[String]) -> Result<Value> {
     let staged = !git(&["diff", "--cached", "--name-only", "HEAD", "--"])?.is_empty();
     let files = snapshot()?;
     if cmd == "approve" || cmd == "accept" {
-        let a = approval(file()?, &s)?;
+        let a = if flag_mode {
+            parse_approval_flags(&s, &args[2..])?
+        } else {
+            approval(file()?, &s)?
+        };
         require(
             a.checks_passed && a.scope_reviewed && files == s.base && !staged,
             "review",
@@ -591,7 +684,7 @@ fn run(args: &[String]) -> Result<Value> {
             };
             require(sub.assignment == id, "reference")?;
             f.extend(inspect(&s, &changes, &sub));
-            if f.is_empty() {
+            if f.iter().all(|v| v["severity"] == "info") {
                 s.records[i].submitted_at = Some(now);
                 s.records[i].submitted = Some(sub);
                 s.records[i].seal = Some(digest(&files)?);
@@ -649,7 +742,9 @@ fn run(args: &[String]) -> Result<Value> {
         return Ok(v);
     }
     if ok && cmd == "submit" {
-        return Ok(json!({"assignment":id,"state":"submitted","next":"stop_and_return_done"}));
+        return Ok(
+            json!({"assignment":id,"state":"submitted","next":"stop_and_return_done","findings":f}),
+        );
     }
     let mut v = summary(&s);
     v["ok"] = json!(ok);

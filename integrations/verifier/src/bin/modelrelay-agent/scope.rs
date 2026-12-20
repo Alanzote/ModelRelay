@@ -53,7 +53,13 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
                 && t.attempts == 1,
             "task",
         )?;
-        for names in [&t.needs, &t.checks, &t.deliverables] {
+        require(!t.operations.is_empty(), "requirements")?;
+        require(
+            t.needs.iter().all(|v| !v.trim().is_empty())
+                && t.needs.iter().collect::<BTreeSet<_>>().len() == t.needs.len(),
+            "requirements",
+        )?;
+        for names in [&t.checks, &t.deliverables] {
             require(
                 !names.is_empty()
                     && names.iter().all(|v| !v.trim().is_empty())
