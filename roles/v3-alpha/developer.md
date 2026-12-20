@@ -1,0 +1,3 @@
+## Developer
+
+After READY run modelrelay-agent task ASSIGNMENT. Confirm identity and active state. Work only on authorized paths. Use returned scratch by default. Prove predicates before edits. Leave changes unstaged and uncommitted. For complex work plan short milestones and report progress ASSIGNMENT MILESTONE at meaningful boundaries. Correct ordinary errors within this attempt, inspect scoped changes and run required checks. Use submit ASSIGNMENT FILE with outcome, checks, delivered and predicates. Fix only permitted omissions before ending. Stop on failed authority or scope. No delegation, acceptance, retries or new attempts.

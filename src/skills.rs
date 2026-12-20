@@ -13,6 +13,24 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
+const ALPHA: &str = "20a498f7a47466e9c1283c0c062704314795652704c7e063202f1a785cdb08c9";
+const ALPHA_OUTPUTS: [&str; 3] = [
+    "142af1a85f5988b29bc9b15963e2d5aa47eedbe464bc873ac310b7e8789bb011",
+    "4349146289a4ff98a343fdc00b442709f4b92d1700f778733001c71efc1ba846",
+    "b6020a34a1ff86c4d61f9bee01b3c022684a3e2cc9dde6d707b417beb35443b3",
+];
+const V27_OUTPUTS: [&str; 3] = [
+    "41bcdd76dd93c5290dd4d2250950c536e218ab7b1ce1147a1ab118114324a53f",
+    "3bc32411a22592e47fa8642968e1857b57502ea73007199a131f658f22e9c727",
+    "504629cbd03c3731c1af1a1f04c2d78f4de33a139636ded9eda277fa31b5dd74",
+];
+fn release_pin(path: &Path) -> &'static str {
+    if path.ends_with("skills-v3-alpha") {
+        ALPHA
+    } else {
+        PIN
+    }
+}
 const PIN: &str = "9bcaa9713446e39962a578344a0a33b67355284be3b7e7776744fc9bfc7c8dc9";
 const V2_6_OUTPUTS: [&str; 3] = [
     "87b05b535c94604a3f6f54b2925c22f2c013f670a819a4a4c0f7fc5a21da2797",
@@ -72,6 +90,9 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(clap::Args)]
 pub struct Project {
+    /// Explicitly select the experimental v3 package
+    #[arg(long)]
+    alpha: bool,
     /// Existing project root. Installation creates .opencode/skills as needed
     #[arg(default_value = ".")]
     project: PathBuf,
@@ -172,6 +193,8 @@ impl Bundle {
             return Ok(());
         }
         let expected = match self.manifest.as_str() {
+            ALPHA => ALPHA_OUTPUTS,
+            PIN => V27_OUTPUTS,
             V1_PIN => V1_OUTPUTS,
             V2_PIN => V2_OUTPUTS,
             V2_1_PIN => V2_1_OUTPUTS,
@@ -196,12 +219,13 @@ impl Bundle {
 
 fn package(root: &Path) -> Result<Bundle> {
     if !directory(root)? {
-        return Err("missing adjacent skills-v2.7 package".into());
+        return Err("missing adjacent skills package".into());
     }
     let path = root.join("manifest.json");
     let manifest = read(&path)?.ok_or("missing manifest")?;
-    if manifest.sha256 != PIN || modelrelay::executable_hash(&path).ok().as_deref() != Some(PIN) {
-        return Err("unreviewed skills-v2.7 manifest".into());
+    let pin = release_pin(root);
+    if manifest.sha256 != pin || modelrelay::executable_hash(&path).ok().as_deref() != Some(pin) {
+        return Err("unreviewed skills manifest".into());
     }
     let data: serde_json::Value = serde_json::from_str(&manifest.text)?;
     let mut files = Vec::new();
@@ -243,7 +267,7 @@ struct Paths {
 }
 
 impl Paths {
-    fn new(project: &Path) -> Result<Self> {
+    fn new(project: &Path, alpha: bool) -> Result<Self> {
         let input = if project.is_absolute() {
             project.to_owned()
         } else {
@@ -288,10 +312,15 @@ impl Paths {
         directory(&home)?;
         let home = home.canonicalize()?;
         let state = home.join("skill-state");
-        let package = home.join("skills-v2.7");
+        let package = home.join(if alpha {
+            "skills-v3-alpha"
+        } else {
+            "skills-v2.7"
+        });
         if home.starts_with(&project)
             || project.starts_with(&state)
-            || project.starts_with(&package)
+            || project.starts_with(home.join("skills-v2.7"))
+            || project.starts_with(home.join("skills-v3-alpha"))
             || project.starts_with(home.join("skills-v2.2"))
             || project.starts_with(home.join("skills-v2.1"))
             || project.starts_with(home.join("skills-v2"))
@@ -390,7 +419,11 @@ fn check_targets(
             "conflict"
         } else if base.is_none() {
             "missing"
-        } else if receipt.current.as_ref().is_some_and(|b| b.manifest != PIN) {
+        } else if receipt
+            .current
+            .as_ref()
+            .is_some_and(|b| b.manifest != release_pin(&paths.package))
+        {
             "stale"
         } else {
             "managed"
@@ -534,6 +567,7 @@ fn installed_version(bundle: &Option<Bundle>) {
         Some(b) if b.manifest == V2_4_PIN => println!("Installed v2.4  {V2_4_PIN}"),
         Some(b) if b.manifest == V2_5_PIN => println!("Installed v2.5  {V2_5_PIN}"),
         Some(b) if b.manifest == V2_6_PIN => println!("Installed v2.6  {V2_6_PIN}"),
+        Some(b) if b.manifest == ALPHA => println!("Installed v3-alpha  {ALPHA}"),
         Some(_) => println!("Installed v2.7  {PIN}"),
         None => println!("No managed skills installed."),
     }
@@ -542,12 +576,16 @@ fn installed_version(bundle: &Option<Bundle>) {
 pub fn run(action: Action) -> Result<()> {
     use Action::*;
     let arg = match &action {
-        Plan(p) | Status(p) | Install(p) | Update(p) | Uninstall(p) | Rollback(p) => &p.project,
+        Plan(p) | Status(p) | Install(p) | Update(p) | Uninstall(p) | Rollback(p) => p,
     };
-    let paths = Paths::new(arg)?;
+    let paths = Paths::new(&arg.project, arg.alpha)?;
     println!("Skills directory  {}", paths.skills.display());
     let source = package(&paths.package)?;
-    println!("Available release v2.7  {PIN}");
+    if arg.alpha {
+        println!("Available release v3-alpha  {ALPHA}");
+    } else {
+        println!("Available release v2.7  {PIN}");
+    }
     if directory(&paths.state)? && read(&paths.state.join("pending.json"))?.is_some() {
         return Err(format!(
             "active or interrupted transaction. Preserve {} for recovery",
@@ -556,6 +594,14 @@ pub fn run(action: Action) -> Result<()> {
         .into());
     }
     let old = paths.receipt(&source)?;
+    if matches!(action, Update(_))
+        && old.current.as_ref().is_some_and(|b| {
+            b.manifest == ALPHA && !arg.alpha
+                || arg.alpha && !matches!(b.manifest.as_str(), PIN | ALPHA)
+        })
+    {
+        return Err("Use explicit v2.7 to Alpha upgrade or rollback".into());
+    }
     let desired = match action {
         Uninstall(_) => None,
         Rollback(_) if old.reversible => old.previous.clone(),
@@ -607,7 +653,7 @@ pub fn run(action: Action) -> Result<()> {
     if answer.trim_end_matches(['\r', '\n']) != "APPLY" {
         return Err("confirmation declined".into());
     }
-    if Paths::new(arg)?.project != paths.project
+    if Paths::new(&arg.project, arg.alpha)?.project != paths.project
         || paths.receipt(&source)? != old
         || package(&paths.package)? != source
     {
