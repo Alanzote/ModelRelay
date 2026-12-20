@@ -202,6 +202,8 @@ pub fn format_phase(
 
 #[derive(Serialize, Deserialize)]
 pub struct Status {
+    #[serde(default)]
+    pub diagnostics: String,
     pub run_id: String,
     pub pid: u32,
     pub mode: String,
@@ -317,11 +319,24 @@ async fn exchange(
     match op {
         0 => (),
         1 => s.drain(),
+        2..=5 => {
+            if s.closing.load(Ordering::Acquire)
+                || s.stats.lock().unwrap().draining
+                || s.diagnostics.command(op).is_err()
+            {
+                // A zero-length response explicitly rejects a diagnostics operation.
+                pipe.write_u32(0).await.map_err(|_| Error::Disconnected)?;
+                let _ = pipe.read_u8().await;
+                return Ok(());
+            }
+        }
         _ => return Err(Error::Protocol),
     }
+    let diagnostics = s.diagnostics.status();
     let snapshot = {
         let m = s.stats.lock().unwrap();
         Status {
+            diagnostics,
             run_id: id.into(),
             pid: std::process::id(),
             mode: s.mode().into(),
@@ -387,7 +402,29 @@ async fn open_pipe_with_retry(
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Diagnostics {
+    Status = 0,
+    Standard = 2,
+    Detailed = 3,
+    Stop = 4,
+    Export = 5,
+}
+
+pub async fn diagnostics(id: &str, action: Diagnostics) -> Result<Status> {
+    let snapshot = send(id, action as u8).await?;
+    if snapshot.diagnostics.is_empty() {
+        return Err(Error::Unsupported);
+    }
+    Ok(snapshot)
+}
+
 pub async fn request(id: &str, stop: bool) -> Result<Status> {
+    send(id, u8::from(stop)).await
+}
+async fn send(id: &str, op: u8) -> Result<Status> {
+    let stop = op == 1;
     if !runs()?.iter().any(|run| run == id) {
         return Err(Error::Unverified);
     }
@@ -397,10 +434,11 @@ pub async fn request(id: &str, stop: bool) -> Result<Status> {
         return Err(Error::Unverified);
     }
     let status = timeout(Duration::from_secs(3), async {
-        pipe.write_u8(u8::from(stop))
-            .await
-            .map_err(|_| Error::Disconnected)?;
+        pipe.write_u8(op).await.map_err(|_| Error::Disconnected)?;
         let len = pipe.read_u32().await.map_err(|_| Error::Disconnected)?;
+        if op >= 2 && len == 0 {
+            return Err(Error::Rejected);
+        }
         if len > 65536 {
             return Err(Error::Protocol);
         }

@@ -1,5 +1,6 @@
 //! Loopback-only HTTP/1 routing. Each connection serves exactly one request.
 use crate::control::BlockReason;
+use crate::diagnostics::Trace;
 use crate::{
     Error, Result, Supervisor,
     scheduler::{Approval, Lease, Scheduler},
@@ -220,7 +221,8 @@ async fn serve_operator(socket: TcpStream, scheduler: Arc<Scheduler>) {
 type Body = UnsyncBoxBody<Bytes, hyper::Error>;
 // Keep both the upstream driver and the exclusive lease alive until the
 // downstream connection has flushed, including when the body has reached EOF.
-type Tracking = Arc<Mutex<Option<(Lease, Driver, Option<Arc<Mutex<Completion>>>)>>>;
+type Capture = Option<Arc<Mutex<Trace>>>;
+type Tracking = Arc<Mutex<Option<(Lease, Driver, Option<Arc<Mutex<Completion>>>, Capture)>>>;
 
 // Pass frames through untouched. A disconnected client still requires the
 // original upstream terminal evidence. Never log or persist body contents.
@@ -248,6 +250,7 @@ fn event(
     done: &mut bool,
     progress: &mut bool,
     chunks: &mut u64,
+    trace: Option<&mut Trace>,
 ) -> bool {
     let Some(data) = line.strip_prefix(b"data:") else {
         return false;
@@ -262,6 +265,9 @@ fn event(
     };
     if value.get("error").is_some() {
         return false;
+    }
+    if let Some(t) = trace {
+        t.observe(&value)
     }
     match value["choices"].as_array().map(Vec::as_slice) {
         Some([]) => value["usage"].is_object(),
@@ -285,7 +291,11 @@ fn event(
     }
 }
 impl Completion {
+    #[cfg(test)]
     fn observe(&mut self, bytes: &[u8]) -> (bool, u64) {
+        self.observe_with(bytes, None)
+    }
+    fn observe_with(&mut self, bytes: &[u8], mut trace: Option<&mut Trace>) -> (bool, u64) {
         let mut progress = false;
         let mut chunks = 0u64;
         match self {
@@ -308,7 +318,15 @@ impl Completion {
                         if data.is_empty() {
                             *terminated = *done;
                         } else if !data.starts_with(b":")
-                            && (*done || !event(data, finished, done, &mut progress, &mut chunks))
+                            && (*done
+                                || !event(
+                                    data,
+                                    finished,
+                                    done,
+                                    &mut progress,
+                                    &mut chunks,
+                                    trace.as_deref_mut(),
+                                ))
                         {
                             *self = Self::Invalid;
                             return (false, 0);
@@ -325,10 +343,17 @@ impl Completion {
         }
         (progress, chunks)
     }
+    #[cfg(test)]
     fn complete(&self) -> bool {
+        self.complete_with(None)
+    }
+    fn complete_with(&self, trace: Option<&mut Trace>) -> bool {
         match self {
             Self::Invalid => false,
             Self::Json(body) => serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| {
+                if let Some(t) = trace {
+                    t.observe(&v)
+                }
                 v.is_object()
                     && v.get("error").is_none()
                     && v["choices"].as_array().is_some_and(|c| {
@@ -595,6 +620,7 @@ impl Simulation {
                             .map_err(|_| Error::DesktopClose)?;
                     }
                 }
+                self.scheduler.diagnostics.shutdown().await;
                 return Ok(());
             }
             let accept = async {
@@ -670,11 +696,19 @@ async fn serve_one(socket: TcpStream, scheduler: Arc<Scheduler>, clock: Option<C
         .await;
     let exchange = tracking.lock().unwrap().take();
     if result.is_ok()
-        && let Some((lease, _driver, completion)) = exchange
-        && completion.is_none_or(|c| c.lock().unwrap().complete())
+        && let Some((lease, _driver, completion, trace)) = exchange
+        && completion.is_none_or(|c| {
+            c.lock()
+                .unwrap()
+                .complete_with(trace.as_ref().map(|t| t.lock().unwrap()).as_deref_mut())
+        })
     {
         let canceled = delivery.is_some_and(|d| d.lock().unwrap().disconnected);
-        let _ = lease.finish(canceled).await;
+        if lease.finish(canceled).await.is_ok()
+            && let Some(t) = trace
+        {
+            t.lock().unwrap().finish(canceled)
+        }
     }
 }
 
@@ -820,6 +854,7 @@ async fn handle(
             "Expected a JSON object with up to 4096 unique top-level fields.",
         ));
     };
+    let request_bytes = bytes.len();
     drop(bytes);
     let Some(route) = fields
         .remove("model")
@@ -867,6 +902,14 @@ async fn handle(
         return invalid_generation();
     };
     let streaming = streaming.unwrap_or(false);
+    let mut trace = s.diagnostics.begin(
+        s.mode(),
+        target.profile_index,
+        target.context,
+        target.cap,
+        request_bytes,
+        streaming,
+    );
     let mut lease = if let Some(c) = &clock {
         *c.lock().unwrap() = Deadline::passive(FIFO_WAIT.as_secs() + 120);
         let admission = s.acquire(Some(Instant::now() + FIFO_WAIT)).await;
@@ -889,7 +932,17 @@ async fn handle(
     } else {
         s.acquire(None).await?
     };
-    let instance = lease.prepare(target).await?;
+    if let Some(t) = &mut trace {
+        t.admitted(&s.stats.lock().unwrap())
+    }
+    let prepared = lease.prepare(target).await;
+    if let Some(t) = &mut trace {
+        t.prepared(&s.stats.lock().unwrap(), prepared.is_ok());
+        if let Some(messages) = fields.get("messages") {
+            t.messages(messages.get())
+        }
+    }
+    let instance = prepared?;
     if clock
         .as_ref()
         .is_some_and(|c| !c.lock().unwrap().begin_inference(Instant::now()))
@@ -930,6 +983,9 @@ async fn handle(
         return Err(Error::Cancelled);
     }
     lease.attempt();
+    if let Some(t) = &mut trace {
+        t.sent()
+    }
     let response = sender
         .send_request(upstream)
         .await
@@ -939,6 +995,10 @@ async fn handle(
         return Err(Error::Protocol);
     }
     strip(&mut parts.headers);
+    if let Some(t) = &mut trace {
+        t.response(parts.status.as_u16())
+    }
+    let trace = trace.map(|t| Arc::new(Mutex::new(t)));
     let completion = s.approval.as_ref().map(|_| {
         let media = parts
             .headers
@@ -964,14 +1024,23 @@ async fn handle(
             },
         ))
     });
-    *tracking.lock().unwrap() = Some((lease, driver, completion.clone()));
+    *tracking.lock().unwrap() = Some((lease, driver, completion.clone(), trace.clone()));
     let scheduler_for_frame = s.clone();
     let mut generating = false;
     let mut draining_phase = false;
     let body = body.map_frame(move |frame| {
         if let Some(bytes) = frame.data_ref() {
+            let mut capture = trace.as_ref().map(|t| t.lock().unwrap());
+            if let Some(t) = &mut capture
+                && !bytes.is_empty()
+            {
+                t.frame()
+            }
             if let Some(c) = &completion {
-                let (progress, chunks) = c.lock().unwrap().observe(bytes);
+                let (progress, chunks) = c
+                    .lock()
+                    .unwrap()
+                    .observe_with(bytes, capture.as_deref_mut());
                 if progress {
                     if !generating {
                         generating = true;

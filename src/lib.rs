@@ -1,6 +1,8 @@
 //! Backend supervision, diagnostic observations and offline simulation.
 mod config;
 pub mod control;
+mod diagnostics;
+pub use modelrelay_monitor as hardware;
 mod ipc;
 pub mod live;
 pub mod proxy;

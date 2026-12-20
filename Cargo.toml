@@ -1,5 +1,5 @@
 [workspace]
-members = ["integrations/verifier"]
+members = ["integrations/verifier", "contracts/monitor", "plugins/windows-monitor"]
 resolver = "3"
 exclude = ["fixtures/mock-backend", "plugins/lmstudio-backend", "spikes/http-transport", "spikes/lmstudio-readonly"]
 
@@ -11,6 +11,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+modelrelay-monitor = { path = "contracts/monitor" }
+modelrelay-windows-monitor = { path = "plugins/windows-monitor" }
 clap = { version = "=4.5.23", features = ["derive"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["raw_value"] }

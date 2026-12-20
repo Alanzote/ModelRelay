@@ -245,10 +245,19 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "modelrelay-monitor",
+ "modelrelay-windows-monitor",
  "serde",
  "serde_json",
  "tokio",
  "windows-sys",
+]
+
+[[package]]
+name = "modelrelay-monitor"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -257,6 +266,14 @@ version = "2.7.0"
 dependencies = [
  "serde",
  "serde_json",
+ "windows-sys",
+]
+
+[[package]]
+name = "modelrelay-windows-monitor"
+version = "0.1.0"
+dependencies = [
+ "modelrelay-monitor",
  "windows-sys",
 ]
 

@@ -33,8 +33,38 @@ fn parse_port(value: &str) -> Result<u16, &'static str> {
     Err("expected a decimal port from 0 to 65535")
 }
 
+#[derive(clap::ValueEnum, Clone, Copy)]
+pub enum Level {
+    Standard,
+    Detailed,
+}
+
+#[derive(Subcommand)]
+pub enum DiagnosticAction {
+    /// Begin local capture. Detailed adds hardware sampling during active work.
+    Start {
+        #[arg(value_enum, default_value = "standard")]
+        level: Level,
+    },
+    /// Read capture status and local output location
+    Status,
+    /// End capture without stopping the relay
+    Stop,
+    /// Request local export and check status for completion
+    Export,
+}
+
 #[derive(Subcommand)]
 pub enum Command {
+    /// Manage opt-in local performance diagnostics on a running relay
+    Diagnostics {
+        #[command(subcommand)]
+        action: DiagnosticAction,
+        #[arg(long, global = true, value_name = "ID")]
+        run: Option<String>,
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Open the Windows notification icon without starting a relay
     #[command(
         after_help = "Click the M icon to inspect or control the relay. Start, Stop and Restart act immediately. Start requires an idle, empty backend and exclusive use throughout the run. Stop drains requests and may unload the owned model. Restart reuses the current port. Quit tray leaves the relay running."
@@ -153,4 +183,42 @@ Press Ctrl+C to stop qualification. Residents are left intact.")]
     },
     #[command(name = "__operator", hide = true)]
     Operator { parent: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_require_explicit_start_and_detailed_opt_in() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["modelrelay", "diagnostics"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["start", "verbose"]).is_err());
+        assert!(matches!(
+            parse(&["start"]).unwrap().command,
+            Some(Command::Diagnostics {
+                action: DiagnosticAction::Start {
+                    level: Level::Standard
+                },
+                ..
+            })
+        ));
+        assert!(
+            matches!(parse(&["start","detailed","--json","--run","mock"]).unwrap().command,
+            Some(Command::Diagnostics{action: DiagnosticAction::Start { level:Level::Detailed }, run:Some(id),json:true}) if id=="mock")
+        );
+        for action in ["status", "stop", "export"] {
+            assert!(matches!(
+                parse(&[action]).unwrap().command,
+                Some(Command::Diagnostics { .. })
+            ));
+            assert!(parse(&[action, "detailed"]).is_err());
+        }
+    }
 }

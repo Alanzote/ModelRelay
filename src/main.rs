@@ -167,6 +167,50 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
     }
     Ok(())
 }
+fn diagnostics(
+    action: cli::DiagnosticAction,
+    selected: Option<String>,
+    json: bool,
+) -> Result<(), Error> {
+    use cli::{DiagnosticAction::*, Level};
+    use control::Diagnostics as Op;
+    let op = match action {
+        Start {
+            level: Level::Standard,
+        } => Op::Standard,
+        Start {
+            level: Level::Detailed,
+        } => Op::Detailed,
+        Status => Op::Status,
+        Stop => Op::Stop,
+        Export => Op::Export,
+    };
+    let id = match selected {
+        Some(id) => id,
+        None => match control::runs()?.as_slice() {
+            [] => {
+                eprintln!("No running ModelRelay instance found.");
+                return Err(Error::Disconnected);
+            }
+            [id] => id.clone(),
+            _ => {
+                eprintln!("Choose --run ID from modelrelay status.");
+                return Err(Error::Busy);
+            }
+        },
+    };
+    let snapshot = runtime()?.block_on(control::diagnostics(&id, op))?;
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"run_id":id,"diagnostics":snapshot.diagnostics})
+        );
+    } else {
+        println!("Run {id} | diagnostics {}", snapshot.diagnostics);
+    }
+    Ok(())
+}
+
 fn simulate(root: &Path, port: u16) -> Result<(), Error> {
     let host = Supervisor::open(root, Duration::from_secs(3))?;
     runtime()?.block_on(async move {
@@ -179,6 +223,7 @@ fn simulate(root: &Path, port: u16) -> Result<(), Error> {
 
 fn run(command: Command) -> Result<(), Error> {
     let summary = match command {
+        Command::Diagnostics { action, run, json } => return diagnostics(action, run, json),
         Command::Tray { port } => return tray::launch(port),
         Command::TrayHost { port } => return tray::host(port),
         Command::Skills { action } => {

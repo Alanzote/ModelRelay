@@ -259,14 +259,16 @@ impl Backend {
 
 #[derive(Clone)]
 pub(crate) struct Target {
+    pub profile_index: usize,
     profile: String,
     model: String,
-    context: u32,
+    pub context: u32,
     settings: Value,
     pub cap: u32,
 }
 pub(crate) struct Scheduler {
     pub routes: BTreeMap<String, Target>,
+    pub diagnostics: crate::diagnostics::Recorder,
     pub endpoint: SocketAddr,
     pub approval: Option<Approval>,
     pub stats: Mutex<Metrics>,
@@ -292,11 +294,12 @@ impl Scheduler {
         }
         let mut routes = BTreeMap::new();
         for route in &host.config.routes {
-            let p = host
+            let (profile_index, p) = host
                 .config
                 .profiles
                 .iter()
-                .find(|p| p.id == route.profile)
+                .enumerate()
+                .find(|(_, p)| p.id == route.profile)
                 .ok_or(Error::Config)?;
             let model = host
                 .config
@@ -309,6 +312,7 @@ impl Scheduler {
             routes.insert(
                 route.id.clone(),
                 Target {
+                    profile_index,
                     profile: p.id.clone(),
                     model: model.key.clone(),
                     context: p.context,
@@ -404,6 +408,7 @@ impl Scheduler {
         };
         Ok(Arc::new(Self {
             routes,
+            diagnostics: Default::default(),
             approval,
             endpoint,
             stats: Mutex::new(stats),

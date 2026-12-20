@@ -12,7 +12,8 @@ def copy_operator_sources(root):
     """Keep disposable builds on the same Windows packaging path as the CLI."""
     for name in ("Cargo.toml", "Cargo.lock", "build.rs"):
         shutil.copyfile(name, root / name)
-    for name in ("src", "resources/windows", "integrations/verifier"):
+    for name in ("src", "resources/windows", "integrations/verifier",
+                 "contracts/monitor", "plugins/windows-monitor"):
         shutil.copytree(name, root / name)
 
 
@@ -50,7 +51,7 @@ def main():
         isolate_control(root)
         subprocess.run(["cargo", "build", "--locked", "--offline", "--target-dir", "target"],
                        check=True, cwd=root, timeout=240)
-        suites = ["operator_cli.py", "live_cli.py", "desktop_windows.py"]
+        suites = ["diagnostics.py", "operator_cli.py", "live_cli.py", "desktop_windows.py"]
         if args.lifetime:
             suites.insert(0, "launcher_lifetime.py")
         if args.tray:

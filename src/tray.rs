@@ -30,6 +30,21 @@ const START: u32 = 3;
 const STOP: u32 = 4;
 const RESTART: u32 = 5;
 const QUIT: u32 = 6;
+const STANDARD: u32 = 7;
+const DETAILED: u32 = 8;
+const END_CAPTURE: u32 = 9;
+const EXPORT: u32 = 10;
+
+fn diagnostic_action(action: u32) -> Option<control::Diagnostics> {
+    use control::Diagnostics as Op;
+    match action {
+        STANDARD => Some(Op::Standard),
+        DETAILED => Some(Op::Detailed),
+        END_CAPTURE => Some(Op::Stop),
+        EXPORT => Some(Op::Export),
+        _ => None,
+    }
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -98,6 +113,15 @@ fn require_empty_runs() -> Result<()> {
 }
 
 async fn change(action: u32, id: Option<String>, mut port: u16) -> Result<()> {
+    if let Some(op) = diagnostic_action(action) {
+        let id = id.ok_or(Error::Unverified)?;
+        let s = inspect().await?.ok_or(Error::Unverified)?;
+        if s.run_id != id || s.draining || s.diagnostics.is_empty() {
+            return Err(Error::Unverified);
+        }
+        control::diagnostics(&id, op).await?;
+        return Ok(());
+    }
     if matches!(action, STOP | RESTART) {
         let id = id.ok_or(Error::Unverified)?;
         let s = inspect().await?.ok_or(Error::Unverified)?;
@@ -163,7 +187,7 @@ fn describe(view: &Snapshot) -> (String, TrayIcon, String) {
                 name,
                 icon,
                 format!(
-                    "Run {}\nListener http://{}\nBackend http://{} | {}\nLast verified profile {} (current residency unknown){}\nActive {} • queued {} • blocked {}{} • draining {}",
+                    "Run {}\nListener http://{}\nBackend http://{} | {}\nLast verified profile {} (current residency unknown){}\nActive {} • queued {} • blocked {}{} • draining {}\nDiagnostics: {}",
                     s.run_id,
                     s.listener,
                     s.backend,
@@ -180,7 +204,7 @@ fn describe(view: &Snapshot) -> (String, TrayIcon, String) {
                     s.blocked_reason
                         .map(|r| format!(" ({r:?})"))
                         .unwrap_or_default(),
-                    s.draining
+                    s.draining, if s.diagnostics.is_empty(){"unavailable"} else {&s.diagnostics}
                 ),
             )
         }
@@ -292,6 +316,7 @@ impl Tray {
                     START => "Start pending",
                     STOP => "Stop pending",
                     RESTART => "Restart pending",
+                    STANDARD..=EXPORT => "Diagnostics pending",
                     _ => "Checking",
                 }
                 .into(),
@@ -330,7 +355,14 @@ impl Tray {
             if let Err(e) = rt.block_on(change(action, id, port))
                 && e != Error::Cancelled
             {
-                if e == Error::DesktopClose {
+                if diagnostic_action(action).is_some() {
+                    dialog(
+                        &format!(
+                            "Diagnostics request failed ({e:?}). Refresh and check Details before retrying."
+                        ),
+                        MB_ICONERROR,
+                    );
+                } else if e == Error::DesktopClose {
                     dialog(
                         "Relay stopped. Owned desktop or listener shutdown skipped or unverified. Check the desktop and listener before restarting.",
                         MB_ICONWARNING,
@@ -368,6 +400,14 @@ impl Tray {
         let (label, _, details) = self.summary();
         let idle = self.job.is_none();
         let can_stop = matches!(&self.view,Ok(Some(s)) if !s.draining);
+        let phase = match &self.view {
+            Ok(Some(s)) if idle && can_stop => s.diagnostics.split_whitespace().next(),
+            _ => None,
+        };
+        let can_capture = matches!(
+            phase,
+            Some("off" | "stopped" | "exported" | "failed" | "export_failed")
+        );
         let can_restart = matches!(&self.view,Ok(Some(s)) if !s.blocked);
         // Only the synchronous return value selects a command. No WM_COMMAND handler.
         let selected = unsafe {
@@ -385,6 +425,19 @@ impl Tray {
                         s.listener, s.active, s.queued
                     ),
                     format!("Last verified: {}", profile.replace('&', "&&")),
+                    format!(
+                        "Diagnostics: {}",
+                        if s.diagnostics.is_empty() {
+                            "unavailable".to_string()
+                        } else {
+                            s.diagnostics
+                                .split_whitespace()
+                                .take(2)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                                .replace('&', "&&")
+                        }
+                    ),
                 ] {
                     AppendMenuW(menu, MF_GRAYED, 0, wide(&line).as_ptr());
                 }
@@ -403,13 +456,25 @@ impl Tray {
                 ),
                 (STOP, "S&top".into(), idle && can_stop),
                 (RESTART, "R&estart".into(), idle && can_stop && can_restart),
+                (STANDARD, "Start standard diagnostics".into(), can_capture),
+                (DETAILED, "Start detailed diagnostics".into(), can_capture),
+                (
+                    END_CAPTURE,
+                    "Stop diagnostics".into(),
+                    matches!(phase, Some("recording" | "starting")),
+                ),
+                (
+                    EXPORT,
+                    "Export diagnostics".into(),
+                    matches!(phase, Some("stopped" | "export_failed")),
+                ),
                 (
                     QUIT,
                     "&Quit tray (leave relay running)".into(),
                     idle || self.action == REFRESH,
                 ),
             ] {
-                if matches!(id, START | QUIT) {
+                if matches!(id, START | STANDARD | QUIT) {
                     AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 }
                 AppendMenuW(
@@ -449,7 +514,7 @@ impl Tray {
                     );
                 }));
             }
-            REFRESH | START | STOP | RESTART => self.begin(h, selected),
+            REFRESH | START | STOP | RESTART | STANDARD..=EXPORT => self.begin(h, selected),
             QUIT => return false,
             _ => {}
         }
@@ -574,6 +639,7 @@ mod tests {
     fn state(active: usize, queued: usize, blocked: bool, draining: bool) -> Snapshot {
         Ok(Some(Status {
             run_id: "sample".into(),
+            diagnostics: "off".into(),
             pid: 1,
             mode: "operator".into(),
             listener: "127.0.0.1:1236".parse().unwrap(),
@@ -593,6 +659,24 @@ mod tests {
         }))
     }
 
+    #[test]
+    fn diagnostics_are_separate_from_relay_controls() {
+        use control::Diagnostics as Op;
+        assert_eq!(diagnostic_action(END_CAPTURE), Some(Op::Stop));
+        assert_eq!(diagnostic_action(STOP), None);
+        assert_eq!(diagnostic_action(DETAILED), Some(Op::Detailed));
+        assert_eq!(diagnostic_action(STANDARD), Some(Op::Standard));
+        assert_eq!(diagnostic_action(EXPORT), Some(Op::Export));
+        let mut view = state(1, 0, false, false);
+        if let Ok(Some(s)) = &mut view {
+            s.diagnostics = "detailed samples unavailable".into();
+        }
+        assert!(
+            describe(&view)
+                .2
+                .contains("Diagnostics: detailed samples unavailable")
+        );
+    }
     #[test]
     fn status_and_artwork_stay_in_sync() {
         for (view, label, group) in [
@@ -651,6 +735,7 @@ mod tests {
         for (action, expected, group) in [
             (START, "Start pending", 3),
             (STOP, "Stop pending", 3),
+            (END_CAPTURE, "Diagnostics pending", 3),
             (RESTART, "Restart pending", 3),
             (REFRESH, "Running", 1),
         ] {
