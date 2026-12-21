@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## v3.1 live qualification and VRAM comparison | 2026-12-21
+
+**Directly measured on d364e94.** The [live report](docs/v31-live.md) records 30 isolated engine requests and a disposable 14-request operator run with 13 completed SSE responses and one independently drained disconnect. The first cold-start attempt failed before inference with a missing-model error. Native recovery and the subsequent indexed run both verified. Cold-start model availability remains a rollout risk.
+
+The 19-layer configuration saved 1,260 MiB at peak across all three long-input cases with 6-8% longer elapsed times in one cold comparison. Only 17 layers ran through the actual relay. No installed operator, provider or project changes. The test-owned runtime exited normally. Native agent dispatch, rollout and live qualification of a 19-layer operator profile remain NOT RUN.
+
 ## v3.1 offline implementation and acceptance | 2026-12-21
 
 Implemented on `a76e137`. The relay defaults to serial admission. Opt-in same-profile slots share one resident and a conservative context budget. FIFO switching supports bounded grace. HTTP and pipe status expose capacity, and the tray and CLI report aggregate activity. The staged Developer preset is 128K with two predictions and 17/41 CPU expert layers. The provider fragment is repository-only. The alpha6 upgrade and rollback use the explicit `--v3-1` package selector.
