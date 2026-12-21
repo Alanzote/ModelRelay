@@ -1,5 +1,9 @@
 # Testing ModelRelay
 
+## Developer parallel benchmark
+
+Run `python -B tests/parallel_compare_offline.py`, `python -B tests/prefill_offline.py` and `python -B tests/chat_compare_offline.py`. Preview with `python -B tools/parallel_compare.py`. Reserve an approved exclusive GPU window for [live runs](docs/parallel-comparison.md).
+
 ## Local diagnostics
 
 Build the workspace and offline mock and native-live fixtures as in `tools/test-offline.ps1`. Run `cargo test --workspace --locked --offline` and `python -B tests/diagnostics.py`. The black-box cases use disposable local data paths and explicitly targeted simulation and synthetic qualification runs. They cover Off, Standard, a storage fault, export, slot rotation, shutdown, lifecycle classification and opaque tool and reasoning bytes. The Rust tests use injected mock sensors, a disconnected or saturated writer queue and synthetic usage fields. Do not run Detailed on a real machine as part of offline validation. Use `tests/isolated_controls.py` from a desktop terminal for the control namespace and launcher checks when a live relay exists.

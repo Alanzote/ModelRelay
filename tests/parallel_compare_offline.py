@@ -1,0 +1,121 @@
+"""Offline parallel prediction tests. No model or external process."""
+import contextlib
+import json
+from itertools import count
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import parallel_compare as bench
+
+p = bench.p
+
+
+def config():
+    base = dict(flags=p.profile("developer")[0], sizes=[], arms=[{}], rounds=1)
+    args = SimpleNamespace(contexts=[64, 96, 128], layers=[17], rounds=1, output=256, suite="quick")
+    with patch.object(p, "plan", return_value=base):
+        return bench.plan(args)
+
+
+class Offline(unittest.TestCase):
+    def test_matrix(self):
+        cfg = config()
+        self.assertEqual(sum(len(t[3]) for t in bench.schedule(cfg)), 30)
+        cfg.update(rounds=2, suite="full")
+        tasks = list(bench.schedule(cfg))
+        self.assertEqual([x[1:4] for x in tasks if x[0] == 1],
+                         [x[1:4] for x in reversed(tasks) if x[0] == 2])
+        self.assertTrue(any(s == [120] and a["slots"] == 2 for _, a, _, s, _ in tasks))
+        for _, a, _, sizes, _ in tasks:
+            self.assertLess(sum(sizes)+len(sizes), a["context"])
+            flags = a["flags"]
+            self.assertIn("--kv-unified", flags)
+            self.assertEqual(int(flags[flags.index("--parallel")+1]), a["slots"])
+            self.assertEqual(int(flags[flags.index("--ctx-size")+1]), a["context"]*1024)
+
+    def test_two_clients_and_wall_time(self):
+        barrier = threading.Barrier(2, timeout=3)
+
+        def measure(port, key, ids, warm, monitor, output, precise):
+            self.assertFalse(warm)
+            barrier.wait()
+            return dict(start_s=1, first_s=2, wall_ms=3000 if ids[0] else 2000)
+
+        with patch.object(p, "measure", side_effect=measure):
+            result = bench.trial(0, "", [[0]*1024, [1]*1024], p.Monitor(), "together", [1, 1], 300)
+        self.assertEqual(result["makespan_s"], 3)
+        self.assertEqual(result["output_per_wall_s"], 200)
+        self.assertEqual(result["output_overlap_s"], 1)
+
+    def test_paired_summary(self):
+        cfg = config()
+        cfg.update(rounds=2)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for r, a, mode, sizes, name in bench.schedule(cfg):
+                if a["context"] != 64 or mode == "single" or (mode == "serial" and r == 2):
+                    continue
+                seconds = (10 if a["slots"] == 1 else 12) if mode == "serial" else 6
+                req = dict(ttft_ms=30, prompt_tps=100, predicted_tps=60)
+                p.save(folder/(name+".json"), dict(case=name, sizes_k=sizes, mode=mode, requests=[req]*2,
+                       gpu=[], makespan_s=seconds, output_per_wall_s=10, output_overlap_s=0))
+            row = bench.report(folder, cfg)[-1]
+            self.assertEqual(row["runs"], 2)
+            self.assertEqual(row["paired_runs"], 1)
+            self.assertEqual(row["speedup"], 2)
+            self.assertEqual(row["vs_64k_serial"], 1.667)
+            self.assertTrue((folder/"summary.csv").is_file())
+
+    def test_stream_validation_and_resume(self):
+        cfg = config()
+        cfg["profiles"] = cfg["profiles"][:1]
+        state, calls = {}, []
+
+        class Response(list):
+            status = 200
+
+        def request(port, key, path, payload):
+            calls.append(payload["n_predict"])
+            timing = dict(prompt_n=len(payload["prompt"]), predicted_n=256, prompt_ms=20, predicted_ms=50)
+            event = dict(content="PRIVATE", stop=True, timings=timing, truncated=len(calls) == 3)
+            return contextlib.nullcontext(Response([b"data: " + json.dumps(event).encode()]))
+
+        with (
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(p, "say"),
+                patch.object(p.Monitor, "watch"),
+                patch.object(p, "CLOCK", side_effect=count(0, 0.01)),
+                patch.object(bench, "inputs", return_value=[[0]*16384, [1]*16384]),
+                patch.object(p, "server", return_value=contextlib.nullcontext((0, "SECRET", 1, []))),
+                patch.object(p, "request", side_effect=request)
+        ):
+            folder = Path(tmp)
+            with self.assertRaisesRegex(p.Problem, "Truncated"):
+                bench.run(folder, cfg, state)
+            self.assertFalse(list(folder.glob("*-serial-*.json")))
+            bench.run(folder, cfg, state)
+            self.assertEqual(calls, [256]*7)
+            self.assertEqual(state["status"], "complete")
+            for f in folder.iterdir():
+                self.assertNotRegex(f.read_text(), "SECRET|PRIVATE")
+
+    def test_preview_never_starts_server(self):
+        cfg = config()
+        with (
+                patch.object(sys, "argv", ["parallel_compare"]),
+                patch.object(p, "say"),
+                patch.object(bench, "plan", return_value=cfg),
+                patch.object(p, "server") as server
+        ):
+            self.assertEqual(bench.main(), 0)
+            server.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -115,7 +115,7 @@ def profile(name):
     return flags, data["promptTemplate"]["jinjaPromptTemplate"]["template"]
 
 
-def plan(name, rounds):
+def plan(name, rounds, *, runtimes=None):
     flags, template = profile(name)
     files = [MODEL / SHARD.format(i) for i in (1, 2)] + [MODEL / "mmproj-F32.gguf"]
     gpu, driver, total = smi("name,driver_version,memory.total")
@@ -125,7 +125,7 @@ def plan(name, rounds):
                   os=platform.platform(), cpu=platform.processor(), flags=flags,
                   template_sha256=digest(template.encode()), arms=[], skipped=[],
                   files={p.name: [p.stat().st_size, p.stat().st_mtime_ns] for p in files})
-    for version, cuda in ARMS:
+    for version, cuda in (ARMS if runtimes is None else runtimes):
         exe, vendor = runtime(version, cuda)
         label = f"{version}-cuda{cuda}"
         if not exe.is_file() or not vendor.is_dir():
@@ -135,7 +135,10 @@ def plan(name, rounds):
         check("commit" in build, "Cannot identify " + label)
         result["arms"].append(dict(label=label, version=version, cuda=cuda,
                                    build=build, exe_sha256=digest(exe.read_bytes())))
-    check(len(result["arms"]) >= 2, "Need at least two installed runtimes")
+    if runtimes is None:
+        check(len(result["arms"]) >= 2, "Need at least two installed runtimes")
+    else:
+        check(result["arms"] and not result["skipped"], "Requested runtime unavailable")
     return result
 
 
@@ -299,8 +302,8 @@ def tokens(port, key):
     return ids[:max(SIZES) + 64]
 
 
-def measure(port, key, ids, warm, monitor):
-    payload = dict(prompt=ids, n_predict=32, seed=42, temperature=0, stream=True,
+def measure(port, key, ids, warm, monitor, *, output=32, precise=False):
+    payload = dict(prompt=ids, n_predict=output, seed=42, temperature=0, stream=True,
                    cache_prompt=warm, ignore_eos=True)
     start, first, timings = CLOCK(), None, None
     with request(port, key, "/completion", payload) as response:
@@ -317,17 +320,20 @@ def measure(port, key, ids, warm, monitor):
             if first is None and event.get("content"):
                 first = CLOCK()
             if event.get("stop"):
+                check(not event.get("truncated"), "Truncated stream")
                 timings = event.get("timings")
                 break
     end = CLOCK()
     check(first is not None and timings, "Incomplete stream or missing timings")
     n = timings["prompt_n"]
-    check(0 < n <= len(ids) and timings["predicted_n"] == 32, "Unexpected token count")
+    check(0 < n <= len(ids) and timings["predicted_n"] == output, "Unexpected token count")
     if not warm:
         check(n == len(ids), f"Cold request evaluated {n} of {len(ids)} tokens")
     result = dict(input_tokens=len(ids), evaluated=n, reused=len(ids)-n,
                   ttft_ms=round((first-start)*1000, 2), wall_ms=round((end-start)*1000, 2),
                   start_s=round(start-monitor.start, 3), first_s=round(first-monitor.start, 3))
+    if precise:
+        result.update(start_s=start-monitor.start, first_s=first-monitor.start, wall_ms=(end-start)*1000)
     for phase in ("prompt", "predicted"):
         ms = timings[phase + "_ms"]
         check(math.isfinite(ms) and ms > 0, "Invalid engine timings")

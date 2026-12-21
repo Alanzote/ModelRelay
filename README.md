@@ -1,5 +1,7 @@
 # ModelRelay
 
+[Developer parallel benchmark](docs/parallel-comparison.md) compares one and two prediction slots in an isolated engine and saves paired CSV and JSON reports.
+
 [Local performance diagnostics](docs/diagnostics.md) are off by default. Use the CLI or operator tray to capture content-free timings and optional hardware samples on an existing workload. No extra inference is needed.
 
 [v3.0 Alpha offline guide](docs/agent-alpha.md) covers the experimental JSON agent CLI and opt-in skill package. The default contract remains v2.7. See the [design and live qualification gates](docs/v3-alpha.md).

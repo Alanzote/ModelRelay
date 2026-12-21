@@ -1,5 +1,9 @@
 # Architecture decisions
 
+## Isolate parallel prediction measurements | 2026-12-21
+
+Compare simultaneous and sequential submission with the same cold token inputs directly on temporary llama-server instances. Keep one-slot simultaneous submission as a queueing control and compare equal workloads against the 64K one-slot baseline. Preserve production FIFO and single inference. Client overlap alone cannot qualify concurrent cancellation or agent dispatch.
+
 ## Opt-in performance diagnostics | 2026-12-20
 
 Use one per-supervisor recorder behind the existing authenticated control pipe. Recording starts only on explicit request. Reuse the operator response validator and sample verified lifecycle counter deltas under the existing lease. Only typed numeric observations and fixed labels cross a bounded channel. The request path never waits for sensors or storage. Stop cuts off unfinished work, and export reads the sealed handle for the current session. Keep eight local slots and a bounded export per slot. A full queue loses observations and reports drops. An unavailable writer leaves relay operation intact.

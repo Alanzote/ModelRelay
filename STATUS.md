@@ -1,5 +1,9 @@
 # ModelRelay status
 
+## Developer parallel benchmark prepared | 2026-12-21
+
+[Isolated comparison](docs/parallel-comparison.md) previews produced 60 quick and 232 full requests at default settings. Five offline parallel tests and twelve existing chat and prefill tests passed. Live concurrency, memory fit and long single-client capacity NOT RUN. Existing prefill reports retain their original script hash and require the matching historical script to resume.
+
 ## Installed diagnostics release | 2026-12-20
 
 At user request, built the locked offline release from `b0320c9`. Windows resource checks, pinned preset doctor and Defender custom scan passed. Backed up the two replaced binaries and recorded the hash plan and receipt in `local/diagnostics-update-b0320c9/`. The prior operator verified empty on graceful stop. Updated the installed CLI and tray launcher and added a forwarding `modelrelay.cmd` with a receipt in the existing user bin directory. Verified unchanged live preset bytes. Agent, verifier and skills unchanged.
