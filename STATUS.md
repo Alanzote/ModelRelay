@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## Developer extended output comparison | 2026-12-21
+
+User run `20261221131127730532` on RTX 4090, 2.89.0 CUDA 11, 17 CPU expert layers. Verified script hashes, matching token digest and full prompt counts across all 60 requests. Recomputed the summary from 36 cases in a temporary directory and matched exactly. Three rounds with two cold 16K inputs and 1,024 output tokens each. Median pair completion was 38.860 s for 64K one-slot serial, 30.860 s for 64K two-slot simultaneous and 30.609 s for 128K two-slot simultaneous. The corresponding 128K single-client two-slot time was 19.578 s vs 19.531 s for 64K one slot. All six simultaneous two-slot pairs overlapped output. None of the six one-slot pairs did. This does not measure native delegation.
+
+[pilot project synthetic suite](docs/parallel-comparison.md#pilot-project-multi-turn-comparison) added after the run. Offline tests and previews only. Live history reuse and staggered inference NOT RUN. Use commit 840db30 to reproduce the original script hash.
+
 ## Developer parallel benchmark prepared | 2026-12-21
 
 [Isolated comparison](docs/parallel-comparison.md) previews produced 60 quick and 232 full requests at default settings. Five offline parallel tests and twelve existing chat and prefill tests passed. Live concurrency, memory fit and long single-client capacity NOT RUN. Existing prefill reports retain their original script hash and require the matching historical script to resume.

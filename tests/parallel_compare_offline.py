@@ -105,6 +105,71 @@ class Offline(unittest.TestCase):
             for f in folder.iterdir():
                 self.assertNotRegex(f.read_text(), "SECRET|PRIVATE")
 
+
+    def test_history_capacity_and_extended_outputs(self):
+        cfg = config()
+        cfg.update(suite="pilot project", output=None)
+        tasks = list(bench.schedule(cfg))
+        self.assertEqual(len(tasks), 30)
+        for _, profile, mode, sizes, _ in tasks:
+            steps = list(bench.histories(sizes))
+            self.assertEqual(len(steps), 12)
+            self.assertEqual(sum(t[3] for t in steps), 13696)
+            self.assertLess(sum(max(n+o for j, _, n, o, _ in steps if i == j)
+                                for i in (0, 1)), profile["context"]*1024)
+        cfg.update(history_k=16)
+        self.assertEqual(len(list(bench.schedule(cfg))), 18)
+        cfg.update(suite="full", output=4096)
+        for _, profile, _, sizes, _ in bench.schedule(cfg):
+            self.assertLess(sum(sizes)+4*len(sizes), profile["context"])
+
+    def test_history_modes_and_recovery(self):
+        cfg = config()
+        cfg.update(suite="pilot project", output=None, profiles=cfg["profiles"][:1])
+        calls = []
+        clock = count()
+        failure = [True]
+
+        def fake(port, key, ids, warm, monitor, output, precise):
+            if len(calls) == 4 and failure and failure.pop():
+                raise p.Problem("interrupted")
+            calls.append((ids[0], len(ids), warm, output))
+            return dict(start_s=next(clock), first_s=len(calls)-.9, wall_ms=600,
+                        input_tokens=len(ids), reused=len(ids)-100 if warm else 0,
+                        evaluated=100 if warm else len(ids), ttft_ms=100)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(p, "say"),
+            patch.object(p.Monitor, "watch"),
+            patch.object(bench, "inputs", return_value=[[0]*32000, [1]*32000]),
+            patch.object(p, "server", side_effect=lambda *a: contextlib.nullcontext((0, "", 1, []))),
+            patch.object(p, "measure", side_effect=fake),
+            patch.object(bench, "threading", Event=lambda: SimpleNamespace(
+                wait=lambda delay: False, is_set=lambda: False, set=lambda: None))
+        ):
+            folder = Path(tmp)
+            state = {}
+            with self.assertRaisesRegex(p.Problem, "interrupted"):
+                bench.run(folder, cfg, state)
+            self.assertFalse(list(folder.glob("*-serial-*.json")))
+            bench.run(folder, cfg, state)
+            self.assertEqual(len(calls), 40)
+            self.assertEqual(calls[0], calls[4])
+            self.assertEqual([c[0] for c in calls[16:28]], [0, 1]*6)
+            for i in (4, 16, 28):
+                for client in range(2):
+                    turns = [c for c in calls[i:i+12] if c[0] == client]
+                    self.assertEqual([t[2] for t in turns], [False]+[True]*5)
+                    self.assertTrue(all(a[1]+a[3] < b[1] for a,b in zip(turns, turns[1:])))
+            summary = bench.report(folder, cfg)
+            self.assertEqual(len(summary), 3)
+            self.assertEqual(summary[1]["followup_evaluated"], 1000)
+            self.assertEqual(summary[2]["paired_runs"], 1)
+            with patch.object(p, "server") as server:
+                bench.run(folder, cfg, state)
+                server.assert_not_called()
+
     def test_preview_never_starts_server(self):
         cfg = config()
         with (

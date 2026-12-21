@@ -1,5 +1,9 @@
 # Architecture decisions
 
+## Compare growing Developer histories | 2026-12-21
+
+Use a fresh isolated engine per synthetic history pair. Compare completing one client at a time, alternating requests and staggered independent clients. Keep prompt prefixes deterministic with synthetic substitutes for prior outputs, report observed reuse and separate first completion from total elapsed time. No change to production admission or Coordinator policy.
+
 ## Isolate parallel prediction measurements | 2026-12-21
 
 Compare simultaneous and sequential submission with the same cold token inputs directly on temporary llama-server instances. Keep one-slot simultaneous submission as a queueing control and compare equal workloads against the 64K one-slot baseline. Preserve production FIFO and single inference. Client overlap alone cannot qualify concurrent cancellation or agent dispatch.
