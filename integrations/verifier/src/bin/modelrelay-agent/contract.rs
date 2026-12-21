@@ -17,6 +17,8 @@ pub struct Plan {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Task {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     pub id: String,
     pub objective: String,
     pub operations: Vec<Grant>,
@@ -75,6 +77,12 @@ pub struct Approval {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub v31: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_pair: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader_seal: Option<String>,
     pub activated: u64,
     pub permit_digest: String,
     pub submitted_at: Option<u64>,
@@ -106,6 +114,44 @@ pub struct State {
 impl State {
     pub fn assignment(&self, i: usize) -> String {
         format!("{}.{}", self.plan.batch, self.plan.tasks[i].id)
+    }
+    pub fn active(&self) -> impl Iterator<Item = usize> + '_ {
+        (self.cursor..self.records.len()).filter(|&i| self.records[i].settled_at.is_none())
+    }
+    pub fn skill(&self, i: usize) -> &'static str {
+        if self.records[i].v31 { HASH_V31 } else { HASH }
+    }
+    pub fn assignment_phase(&self, i: usize) -> &'static str {
+        let r = &self.records[i];
+        if r.settled_at.is_some() {
+            "verified"
+        } else if r.submitted.is_some() {
+            "submitted"
+        } else {
+            "active"
+        }
+    }
+    // Plans are topologically ordered and every assignment uses the fixed Developer route.
+    pub fn eligible(&self, slots: usize) -> bool {
+        let Some(next) = self.plan.tasks.get(self.records.len()) else {
+            return false;
+        };
+        !self.closed
+            && !self.blocked
+            && self.active().count() < slots
+            && self.active().all(|i| {
+                self.records[i].allow_pair && (next.read_only || self.plan.tasks[i].read_only)
+            })
+            && next.dependencies.iter().all(|(id, kind)| {
+                let Some(i) = self.plan.tasks.iter().position(|t| t.id == *id) else {
+                    return false;
+                };
+                self.records.get(i).is_some_and(|r| {
+                    r.settled_at.is_some()
+                        && (matches!(kind.as_str(), "completed" | "verified")
+                            || r.approved.contains_key(&next.id))
+                })
+            })
     }
     pub fn phase(&self) -> &'static str {
         if self.closed {
@@ -152,9 +198,9 @@ pub fn identifier(s: &str) -> bool {
 pub fn finding(code: &str) -> Value {
     json!({"code":code,"severity":"error"})
 }
-pub fn inspect(s: &State, changes: &[Delta], sub: &Submission) -> Vec<Value> {
+pub fn inspect(s: &State, i: usize, changes: &[Delta], sub: &Submission) -> Vec<Value> {
     let mut f = vec![];
-    let t = &s.plan.tasks[s.cursor];
+    let t = &s.plan.tasks[i];
     if sub.outcome.trim().is_empty() {
         f.push(finding("outcome"))
     }
@@ -204,10 +250,10 @@ pub fn inspect(s: &State, changes: &[Delta], sub: &Submission) -> Vec<Value> {
     }
     f
 }
-pub fn receipt_findings(s: &State, r: &Receipt, now: u64) -> Vec<Value> {
+pub fn receipt_findings(s: &State, i: usize, r: &Receipt, now: u64) -> Vec<Value> {
     let mut f = vec![];
-    let a = s.records[s.cursor].activated;
-    if r.hash != HASH {
+    let a = s.records[i].activated;
+    if r.hash != s.skill(i) {
         f.push(finding("skill_hash"))
     }
     if r.route != "modelrelay/developer" || r.events != ["HASH", "READY", "WORK", "DONE"] {
@@ -229,14 +275,14 @@ pub fn receipt_findings(s: &State, r: &Receipt, now: u64) -> Vec<Value> {
     {
         f.push(finding("native_identity"))
     }
-    let Some(end) = s.records[s.cursor].submitted_at else {
+    let Some(end) = s.records[i].submitted_at else {
         f.push(finding("missing_submission"));
         return f;
     };
     if end < a || end > now {
         f.push(finding("clock"))
     } else {
-        let excess = (end - a).saturating_sub(u64::from(s.plan.tasks[s.cursor].estimate) * 60);
+        let excess = (end - a).saturating_sub(u64::from(s.plan.tasks[i].estimate) * 60);
         if excess > 0 {
             f.push(json!({"code":"estimate_exceeded","seconds":excess,"severity":"info"}))
         }
@@ -253,10 +299,10 @@ mod tests {
         let mut s:State=serde_json::from_value(json!({"plan":{"schema":SCHEMA,"batch":"B","tasks":[t],"baseline":"","protected":[]},"binding":"","started":1,"cursor":0,"records":[],"base":{},"blocked":false,"closed":false,"head":""})).unwrap();
         s.records.push(serde_json::from_value(json!({"activated":2,"submitted_at":3400,"permit_digest":"test","progress":[],"changes":[],"findings":[],"scratch":"","approved":{},"before":{},"after":{}})).unwrap());
         let mut r:Receipt=serde_json::from_value(json!({"assignment":"B.T","nativeId":"N","childId":"C","route":"modelrelay/developer","events":["HASH","READY","WORK","DONE"],"settled":true,"pending":0,"hash":HASH})).unwrap();
-        let f = receipt_findings(&s, &r, 9000);
+        let f = receipt_findings(&s, 0, &r, 9000);
         assert_eq!(f.len(), 1);
         assert_eq!(f[0]["severity"], "info");
         r.hash = "wrong".into();
-        assert_eq!(receipt_findings(&s, &r, 9000).len(), 2);
+        assert_eq!(receipt_findings(&s, 0, &r, 9000).len(), 2);
     }
 }

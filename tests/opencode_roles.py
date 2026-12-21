@@ -11,6 +11,7 @@ import opencode_compat
 import skills_cli
 from fixtures.opencode_peer import _completion, _matching_result
 from supervised import setup, running
+from supervised_peer import parallel_profile
 
 ROLES = {"architect": "architect", "coordinator": "developer",
          "developer": "developer"}
@@ -19,6 +20,7 @@ ROLES = {"architect": "architect", "coordinator": "developer",
 def use_public_routes(argv):
     path = argv[2] / "relay.json"
     cfg = json.loads(path.read_bytes())
+    cfg["profiles"][1] = parallel_profile()
     for role, route in zip(cfg["roles"], cfg["routes"]):
         role["route"] = route["id"] = ROLES[route["profile"]]
         route["output_cap"] = 32768
@@ -40,6 +42,7 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
                              dict(input=["text", "image"], output=["text"], tools=True))
 
         with setup(12) as (backend, argv):
+            backend.parallel = True
             use_public_routes(argv)
             with running(argv) as client:
                 for route, enabled in (("architect", True), ("developer", True),
@@ -81,6 +84,7 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
         # triggering the client's character-count heuristic first. Deliberately
         # withhold a valid summary so fallback cannot mask the original error.
         with setup(8) as (backend, argv):
+            backend.parallel = True
             use_public_routes(argv)
             with running(argv) as client:
                 self.configure("http://" + client.address + "/v1")
@@ -123,6 +127,7 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
             return frames
 
         with setup(10) as (backend, argv):
+            backend.parallel = True
             use_public_routes(argv)
             backend.chat_reply = respond
             with running(argv) as client:
@@ -185,6 +190,7 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
         for path in skills_cli.FILES:
             self.assertEqual((directory / path).read_bytes(), (bundle / path).read_bytes())
         with setup(8) as (backend, argv):
+            backend.parallel = True
             use_public_routes(argv)
             with running(argv) as client:
                 self.configure("http://" + client.address + "/v1")

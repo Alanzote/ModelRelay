@@ -13,7 +13,7 @@ mod storage;
 #[derive(Default)]
 struct State {
     resident: Value,
-    busy: bool,
+    predictions: u64,
 }
 type Shared = Arc<Mutex<State>>;
 
@@ -25,11 +25,59 @@ fn record(method: &str) -> io::Result<()> {
         .write_all(format!("{method}\n").as_bytes())
 }
 
+fn parallel(settings: &Value) -> Option<u64> {
+    let fields = settings.as_object()?;
+    if !matches!(settings["lanes"].as_u64(), Some(1..=16))
+        || !fields.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "lanes" | "maxParallelPredictions" | "useUnifiedKvCache"
+            )
+        })
+        || fields
+            .get("useUnifiedKvCache")
+            .is_some_and(|flag| !flag.is_boolean())
+    {
+        return None;
+    }
+    let slots = fields
+        .get("maxParallelPredictions")
+        .map_or(Some(1), Value::as_u64)?;
+    ((1..=4).contains(&slots) && (slots == 1 || settings["useUnifiedKvCache"] == true))
+        .then_some(slots)
+}
+
 fn valid_profile(value: &Value) -> bool {
-    value["model"].as_str().is_some_and(|m| !m.is_empty())
-        && value["context"].as_u64().is_some_and(|n| n > 0)
-        && value["settings"].as_object().is_some_and(|s| s.len() == 1)
-        && matches!(value["settings"]["lanes"].as_u64(), Some(1..=16))
+    value["model"]
+        .as_str()
+        .is_some_and(|m| !m.trim().is_empty())
+        && value["context"]
+            .as_u64()
+            .is_some_and(|n| n > 0 && n <= u64::from(u32::MAX))
+        && parallel(&value["settings"]).is_some()
+}
+
+fn validate(value: &Value) -> bool {
+    let Some(slots) = value.get("max_parallel").map_or(Some(1), Value::as_u64) else {
+        return false;
+    };
+    let Some(unified) = value
+        .get("unified_kv_cache")
+        .map_or(Some(false), Value::as_bool)
+    else {
+        return false;
+    };
+    value.as_object().is_some_and(|obj| {
+        obj.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "model" | "context" | "settings" | "max_parallel" | "unified_kv_cache"
+            )
+        })
+    }) && valid_profile(value)
+        && parallel(&value["settings"]) == Some(slots)
+        && (slots == 1 || unified)
+        && (!unified || value["settings"]["useUnifiedKvCache"] == true)
 }
 
 fn valid_resident(value: &Value) -> bool {
@@ -38,7 +86,6 @@ fn valid_resident(value: &Value) -> bool {
             .iter()
             .all(|key| value[*key].as_str().is_some_and(|s| !s.is_empty()))
         && valid_profile(value)
-        && value["context"].as_u64().unwrap() <= u64::from(u32::MAX)
 }
 
 fn snapshot(resident: &Value, busy: bool, fault: &str) -> Value {
@@ -70,6 +117,7 @@ fn main() -> io::Result<()> {
     let mut last = 0;
     let shared = Shared::default();
     let mut store = None;
+    let mut profiles = Vec::new();
     loop {
         let mut prefix = [0; 4];
         if input.read_exact(&mut prefix).is_err() {
@@ -111,7 +159,7 @@ fn main() -> io::Result<()> {
         let fault = fault.trim();
         let mut reply_id = id;
         let mut state = shared.lock().unwrap();
-        let busy = state.busy || fault == "busy";
+        let busy = state.predictions != 0 || fault == "busy";
         let resident = &mut state.resident;
         let result = match method {
             "hello" if params == &json!({"min":1,"max":1}) => {
@@ -124,7 +172,8 @@ fn main() -> io::Result<()> {
                 }
                 info
             }
-            "validate" if params.as_object().unwrap().len() == 3 && valid_profile(params) => {
+            "validate" if store.is_none() && profiles.len() < 2048 && validate(params) => {
+                profiles.push(params.clone());
                 json!({"valid":true})
             }
             "sim_listen" if store.is_none() && params.as_object().unwrap().len() == 1 => {
@@ -147,6 +196,11 @@ fn main() -> io::Result<()> {
                     && !busy
                     && resident.is_null()
                     && valid_resident(&params["resident"])
+                    && profiles.iter().any(|profile| {
+                        ["model", "context", "settings"]
+                            .iter()
+                            .all(|key| profile[*key] == params["resident"][*key])
+                    })
                     && fault != "load-fail" =>
             {
                 *resident = params["resident"].clone();
@@ -221,4 +275,19 @@ fn main() -> io::Result<()> {
         output.write_all(&body)?;
         output.flush()?;
     }
+}
+
+#[test]
+fn slots_require_matching_load_settings() {
+    let mut profile = json!({"model":"fixture","context":8192,"settings":{"lanes":1}});
+    assert!(validate(&profile));
+    profile["max_parallel"] = json!(2);
+    profile["unified_kv_cache"] = json!(true);
+    assert!(!validate(&profile));
+    profile["settings"]["maxParallelPredictions"] = json!(2);
+    assert!(!validate(&profile));
+    profile["settings"]["useUnifiedKvCache"] = json!(true);
+    assert!(validate(&profile));
+    profile["max_parallel"] = json!(3);
+    assert!(!validate(&profile));
 }

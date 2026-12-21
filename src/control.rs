@@ -166,6 +166,7 @@ pub fn format_phase(
     load_progress: Option<u8>,
     phase_chunks: u64,
     elapsed_ms: u64,
+    active: usize,
 ) -> Option<String> {
     let label = match phase {
         Phase::Idle => return None,
@@ -197,6 +198,9 @@ pub fn format_phase(
     } else if secs > 0 {
         text.push_str(&format!(" ({secs}s)"));
     }
+    if active > 1 {
+        text.push_str(&format!(" [{active} active]"));
+    }
     Some(text)
 }
 
@@ -221,6 +225,8 @@ pub struct Status {
     pub phase_chunks: u64,
     #[serde(default)]
     pub phase_elapsed_ms: u64,
+    #[serde(default)]
+    pub capacity: serde_json::Value,
     pub active: usize,
     pub queued: usize,
     pub blocked: bool,
@@ -349,6 +355,7 @@ async fn exchange(
             load_progress: m.load_progress,
             phase_chunks: m.phase_chunks,
             phase_elapsed_ms: m.phase_elapsed_ms(),
+            capacity: s.capacity(&m),
             active: m.active,
             queued: m.queued,
             blocked: m.blocked,

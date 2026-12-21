@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, Semaphore};
 
 pub(crate) struct Approval {
     pub digest: String,
@@ -30,6 +30,13 @@ pub(crate) struct Metrics {
     pub startup_stage: Option<Stage>,
     pub startup_resident: bool,
     pub active: usize,
+    pub peak_active: usize,
+    pub reserved_kv_tokens: u64,
+    pub active_prompt_processing: usize,
+    pub active_generating: usize,
+    pub active_draining: usize,
+    #[serde(skip)]
+    coord: Coordinator,
     pub queued: usize,
     pub blocked: bool,
     pub blocked_reason: Option<BlockReason>,
@@ -159,7 +166,7 @@ impl Backend {
     fn change(&mut self, method: &str, params: Value) -> Result<()> {
         self.change_with_progress(method, params, |_| {})
     }
-    fn unload(&mut self, stats: &Mutex<Metrics>) -> Result<()> {
+    fn unload(&mut self, stats: &Mutex<Metrics>) -> Result<u128> {
         if stats.lock().unwrap().blocked {
             return Err(Error::Blocked);
         }
@@ -188,10 +195,18 @@ impl Backend {
         self.verify(&Value::Null)?;
         self.journal.record(Stage::Empty)?;
         self.owned = Value::Null;
-        stats.lock().unwrap().verified_unload_us += started.elapsed().as_micros();
-        Ok(())
+        let elapsed = started.elapsed().as_micros();
+        let mut m = stats.lock().unwrap();
+        m.verified_unload_us += elapsed;
+        m.coord.resident = None;
+        Ok(elapsed)
     }
-    fn prepare(&mut self, target: &Target, stats: &Mutex<Metrics>) -> Result<String> {
+    fn prepare(
+        &mut self,
+        target: &Target,
+        stats: &Mutex<Metrics>,
+        info: &mut Admission,
+    ) -> Result<String> {
         stats
             .lock()
             .unwrap()
@@ -201,7 +216,7 @@ impl Backend {
             stats.lock().unwrap().reused += 1;
         } else {
             if !self.owned.is_null() {
-                self.unload(stats)?;
+                info.unload_us = self.unload(stats)?;
             }
             self.next = self.next.checked_add(1).ok_or(Error::Blocked)?;
             let intended = json!({
@@ -243,7 +258,14 @@ impl Backend {
             self.journal.record(Stage::Resident)?;
             self.owned = intended;
             let mut metrics = stats.lock().unwrap();
-            metrics.verified_load_us += started.elapsed().as_micros();
+            info.load_us = started.elapsed().as_micros();
+            metrics.verified_load_us += info.load_us;
+            info.lifecycle = match metrics.last_loaded_profile.as_deref() {
+                None => "startup",
+                Some(p) if p == target.profile => "reload",
+                _ => "transition",
+            };
+            metrics.coord.resident = Some(target.profile.clone());
             metrics.verified_load(&target.profile);
         }
         if stats.lock().unwrap().blocked {
@@ -265,6 +287,9 @@ pub(crate) struct Target {
     pub context: u32,
     settings: Value,
     pub cap: u32,
+    max_parallel: u32,
+    unified: bool,
+    grace: u64,
 }
 pub(crate) struct Scheduler {
     pub routes: BTreeMap<String, Target>,
@@ -274,7 +299,7 @@ pub(crate) struct Scheduler {
     pub stats: Mutex<Metrics>,
     pub body_slots: Semaphore,
     backend: Arc<Mutex<Backend>>,
-    gate: Arc<Semaphore>,
+    wake: Notify,
     pub closing: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Scheduler {
@@ -318,6 +343,9 @@ impl Scheduler {
                     context: p.context,
                     settings,
                     cap: route.output_cap,
+                    max_parallel: p.max_parallel,
+                    unified: p.unified_kv_cache,
+                    grace: p.switch_grace_ms,
                 },
             );
         }
@@ -406,6 +434,13 @@ impl Scheduler {
             next: 0,
             run,
         };
+        let body_limit = 9 + host
+            .config
+            .profiles
+            .iter()
+            .map(|p| p.max_parallel as usize)
+            .max()
+            .unwrap_or(1);
         Ok(Arc::new(Self {
             routes,
             diagnostics: Default::default(),
@@ -413,10 +448,10 @@ impl Scheduler {
             endpoint,
             stats: Mutex::new(stats),
             // Active + eight FIFO waiters + one reader to reach queue-full handling.
-            body_slots: Semaphore::new(10),
+            body_slots: Semaphore::new(body_limit),
             closing,
             backend: Arc::new(Mutex::new(backend)),
-            gate: Arc::new(Semaphore::new(1)),
+            wake: Notify::new(),
         }))
     }
     pub fn mode(&self) -> &'static str {
@@ -456,99 +491,306 @@ impl Scheduler {
     }
     pub fn drain(&self) {
         self.stats.lock().unwrap().draining = true;
-        self.gate.close();
+        self.wake.notify_waiters();
     }
-    pub async fn acquire(self: &Arc<Self>, until: Option<tokio::time::Instant>) -> Result<Lease> {
-        let start = Instant::now();
-        {
-            let mut m = self.stats.lock().unwrap();
-            if m.blocked || m.draining || crate::control::interrupted() {
-                return Err(Error::Blocked);
-            }
-            if m.queued >= 8 {
-                m.overflow += 1;
-                return Err(Error::Busy);
-            }
-            m.queued += 1;
-        }
-        let mut waiter = Waiting(Some(self));
-        let acquire = self.gate.clone().acquire_owned();
-        let permit = if let Some(end) = until {
-            let permit = tokio::time::timeout_at(end, acquire)
-                .await
-                .map_err(|_| Error::Timeout)?;
-            if tokio::time::Instant::now() >= end {
-                return Err(Error::Timeout);
-            }
-            permit
-        } else {
-            acquire.await
-        };
-        let mut m = self.stats.lock().unwrap();
-        m.queued -= 1;
-        waiter.0 = None;
-        if self
-            .limits()
-            .is_some_and(|a| Instant::now() >= a.expires || m.admitted >= a.max_requests)
-        {
-            m.blocked_reason = Some(BlockReason::QualificationLimit);
-            m.blocked = true;
-            self.gate.close();
-        }
-        if m.blocked || m.draining || crate::control::interrupted() || permit.is_err() {
-            m.blocked_waiters += 1;
-            return Err(Error::Blocked);
-        }
-        m.active = 1;
-        m.admitted += 1;
-        m.queue_us += start.elapsed().as_micros();
-        Ok(Lease {
-            scheduler: self.clone(),
-            _permit: permit.map_err(|_| Error::Blocked)?,
-            finished: false,
-            canceled: false,
-            started: None,
-            reason: BlockReason::PreparationFailedOrCancelled,
+    pub fn capacity(&self, m: &Metrics) -> Value {
+        let routes = self
+            .routes
+            .iter()
+            .map(|(id, t)| {
+                (
+                    id,
+                    json!({
+                        "profile": t.profile,
+                        "context": t.context,
+                        "max_parallel": t.max_parallel,
+                        "unified_kv_cache": t.unified,
+                        "switch_grace_ms": t.grace,
+                        "output_cap": t.cap
+                    }),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        json!({
+            "max_resident_profiles": 1,
+            "resident_profile": if m.blocked {None} else {m.coord.resident.as_ref()},
+            "active": m.active,
+            "peak_active": m.peak_active,
+            "queued": m.queued,
+            "reserved_kv_tokens": m.reserved_kv_tokens,
+            "routes": routes,
+            "active_prompt_processing": m.active_prompt_processing,
+            "active_generating": m.active_generating,
+            "active_draining": m.active_draining
         })
     }
-    pub fn begin_generating(&self) {
+    pub async fn acquire(
+        self: &Arc<Self>,
+        target: &Target,
+        prompt: u64,
+        cap: u32,
+        until: Option<tokio::time::Instant>,
+    ) -> Result<Lease> {
+        let start = Instant::now();
+        const TEMPLATE_MARGIN: u64 = 512;
+        let kv = (prompt + u64::from(cap) + TEMPLATE_MARGIN).min(target.context.into());
+        let mut waiter = Waiting {
+            scheduler: self,
+            id: None,
+        };
+        let mut reason = QueueReason::None;
+        loop {
+            // Register before checking state so a completion cannot be lost.
+            let notified = self.wake.notified();
+            let deadline = {
+                let mut m = self.stats.lock().unwrap();
+                if until.is_some_and(|end| tokio::time::Instant::now() >= end) {
+                    return Err(Error::Timeout);
+                }
+                if m.blocked || m.draining || crate::control::interrupted() {
+                    if let Some(id) = waiter.id.take() {
+                        m.remove(id);
+                        m.blocked_waiters += 1;
+                    }
+                    return Err(Error::Blocked);
+                }
+                let id = if let Some(id) = waiter.id {
+                    id
+                } else {
+                    if m.queued >= 8 {
+                        m.overflow += 1;
+                        return Err(Error::Busy);
+                    }
+                    m.coord.next += 1;
+                    let id = m.coord.next;
+                    m.coord.queue.push_back((id, target.profile.clone()));
+                    m.queued += 1;
+                    waiter.id = Some(id);
+                    id
+                };
+                let (eligible, deadline, why) = m.eligible(id, target, kv);
+                if eligible {
+                    if self.limits().is_some_and(|a| {
+                        Instant::now() >= a.expires || m.admitted >= a.max_requests
+                    }) {
+                        // The final active lease must still verify quiescence.
+                        if m.active > 0 {
+                            return Err(Error::Blocked);
+                        }
+                        m.blocked_reason = Some(BlockReason::QualificationLimit);
+                        m.blocked = true;
+                        self.wake.notify_waiters();
+                        return Err(Error::Blocked);
+                    }
+                    if m.coord.queue[0].0 != id {
+                        m.coord.coalesced += 1;
+                    } else {
+                        m.coord.grace_end = None;
+                        m.coord.coalesced = 0;
+                    }
+                    m.remove(id);
+                    waiter.id = None;
+                    let instance = match &m.coord.state {
+                        State::Serving(instance) => Some(instance.clone()),
+                        _ => None,
+                    };
+                    if instance.is_some() {
+                        m.reused += 1;
+                    } else {
+                        m.coord.state = State::Transitioning;
+                        m.coord.grace_ms = target.grace;
+                    }
+                    m.active += 1;
+                    m.peak_active = m.peak_active.max(m.active);
+                    m.reserved_kv_tokens += kv;
+                    m.admitted += 1;
+                    m.queue_us += start.elapsed().as_micros();
+                    self.wake.notify_waiters();
+                    return Ok(Lease {
+                        scheduler: self.clone(),
+                        id,
+                        kv,
+                        instance,
+                        info: Admission {
+                            active_slots: m.active,
+                            peak_active: m.peak_active,
+                            reserved_kv_tokens: m.reserved_kv_tokens,
+                            queue_reason: reason,
+                            lifecycle: "reuse",
+                            ..Default::default()
+                        },
+                        timeout: None,
+                        finished: false,
+                        canceled: false,
+                        started: None,
+                        reason: BlockReason::PreparationFailedOrCancelled,
+                    });
+                }
+                reason = why;
+                deadline
+            };
+            if let Some(end) = until.into_iter().chain(deadline.map(Into::into)).min() {
+                let _ = tokio::time::timeout_at(end, notified).await;
+            } else {
+                notified.await;
+            }
+        }
+    }
+    pub fn invalid_response(&self) {
         let mut m = self.stats.lock().unwrap();
-        if m.phase == Phase::PromptProcessing {
-            m.set_phase(Phase::Generating, None);
+        m.blocked = true;
+        m.blocked_reason
+            .get_or_insert(BlockReason::InferenceFailedOrCancelled);
+        self.wake.notify_waiters();
+    }
+    pub fn phase(&self, id: u64, phase: Phase) {
+        let mut m = self.stats.lock().unwrap();
+        if let Some(current) = m.coord.phases.get_mut(&id)
+            && *current != Phase::Draining
+        {
+            *current = phase;
+            m.aggregate();
         }
     }
     pub fn add_generating_chunks(&self, count: u64) {
-        if count == 0 {
-            return;
-        }
         let mut m = self.stats.lock().unwrap();
         if m.phase == Phase::Generating {
             m.phase_chunks = m.phase_chunks.saturating_add(count);
         }
     }
-    pub fn begin_draining(&self) {
-        let mut m = self.stats.lock().unwrap();
-        if matches!(m.phase, Phase::PromptProcessing | Phase::Generating) {
-            m.set_phase(Phase::Draining, None);
-        }
-    }
-}
-struct Waiting<'a>(Option<&'a Scheduler>);
-impl Drop for Waiting<'_> {
-    fn drop(&mut self) {
-        if let Some(s) = self.0 {
-            let mut m = s.stats.lock().unwrap();
-            m.queued -= 1;
-            m.canceled_waiters += 1;
-        }
-    }
 }
 
-// Keep the gate through delivery or verified cancellation, including the
-// final same-instance idle check. An unfinished lease always blocks.
+#[derive(Default)]
+enum State {
+    #[default]
+    Empty,
+    Transitioning,
+    Serving(String),
+    VerifyingIdle,
+    Resident,
+}
+// The metrics mutex also protects all admission decisions. Blocked is an
+// absorbing flag orthogonal to the state of surviving exchanges.
+#[derive(Default)]
+struct Coordinator {
+    state: State,
+    resident: Option<String>,
+    next: u64,
+    queue: std::collections::VecDeque<(u64, String)>,
+    phases: BTreeMap<u64, Phase>,
+    grace_ms: u64,
+    grace_end: Option<Instant>,
+    coalesced: u8,
+}
+impl Metrics {
+    fn remove(&mut self, id: u64) {
+        self.coord.queue.retain(|(i, _)| *i != id);
+        self.queued -= 1;
+    }
+    fn eligible(&self, id: u64, t: &Target, kv: u64) -> (bool, Option<Instant>, QueueReason) {
+        let c = &self.coord;
+        let (head, profile) = &c.queue[0];
+        if matches!(c.state, State::Transitioning | State::VerifyingIdle) {
+            return (false, None, QueueReason::SlotBusy);
+        }
+        let mut deadline = None;
+        let mut next = *head;
+        if let Some(resident) = &c.resident
+            && profile != resident
+        {
+            if let Some(end) = c
+                .grace_end
+                .filter(|end| *end > Instant::now() && c.coalesced < 2)
+            {
+                deadline = Some(end);
+                next = c
+                    .queue
+                    .iter()
+                    .find(|(_, p)| p == resident)
+                    .map_or(0, |(i, _)| *i);
+            } else if self.active > 0 {
+                return (false, None, QueueReason::ProfileDrain);
+            }
+        }
+        if next != id {
+            return (
+                false,
+                deadline,
+                if profile != &t.profile || deadline.is_some() {
+                    QueueReason::ProfileDrain
+                } else {
+                    QueueReason::SlotBusy
+                },
+            );
+        }
+        if self.active >= t.max_parallel as usize {
+            return (false, deadline, QueueReason::SlotBusy);
+        }
+        if self.reserved_kv_tokens + kv > u64::from(t.context) {
+            return (false, deadline, QueueReason::KvBudget);
+        }
+        (true, None, QueueReason::None)
+    }
+    fn aggregate(&mut self) {
+        let count = |p| self.coord.phases.values().filter(|&&x| x == p).count();
+        self.active_prompt_processing = count(Phase::PromptProcessing);
+        self.active_generating = count(Phase::Generating);
+        self.active_draining = count(Phase::Draining);
+        let p = if self.active_generating > 0 {
+            Phase::Generating
+        } else if self.active_prompt_processing > 0 {
+            Phase::PromptProcessing
+        } else if self.active_draining > 0 {
+            Phase::Draining
+        } else {
+            return;
+        };
+        if p != self.phase {
+            self.set_phase(p, None);
+        }
+    }
+}
+struct Waiting<'a> {
+    scheduler: &'a Scheduler,
+    id: Option<u64>,
+}
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            let mut m = self.scheduler.stats.lock().unwrap();
+            m.remove(id);
+            m.canceled_waiters += 1;
+            self.scheduler.wake.notify_waiters();
+        }
+    }
+}
+#[derive(Default, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum QueueReason {
+    #[default]
+    None,
+    SlotBusy,
+    KvBudget,
+    ProfileDrain,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Admission {
+    pub active_slots: usize,
+    pub peak_active: usize,
+    pub reserved_kv_tokens: u64,
+    pub queue_reason: QueueReason,
+    pub lifecycle: &'static str,
+    pub load_us: u128,
+    pub unload_us: u128,
+}
 pub(crate) struct Lease {
     scheduler: Arc<Scheduler>,
-    _permit: OwnedSemaphorePermit,
+    pub id: u64,
+    kv: u64,
+    instance: Option<String>,
+    pub info: Admission,
+    pub timeout: Option<Box<dyn Fn() -> Option<BlockReason> + Send + Sync>>,
     finished: bool,
     canceled: bool,
     started: Option<Instant>,
@@ -556,31 +798,56 @@ pub(crate) struct Lease {
 }
 impl Lease {
     pub async fn prepare(&mut self, target: &Target) -> Result<String> {
+        if let Some(instance) = self.instance.take() {
+            return Ok(instance);
+        }
         let s = self.scheduler.clone();
         let profile = target.clone();
         let start = Instant::now();
-        let result = tokio::task::spawn_blocking(move || {
-            s.backend.lock().unwrap().prepare(&profile, &s.stats)
+        let mut info = self.info;
+        let (result, info) = tokio::task::spawn_blocking(move || {
+            let result = s
+                .backend
+                .lock()
+                .unwrap()
+                .prepare(&profile, &s.stats, &mut info);
+            (result, info)
         })
         .await
         .map_err(|_| Error::Disconnected)?;
-        self.scheduler.stats.lock().unwrap().prepare_us += start.elapsed().as_micros();
-        result
+        self.info = info;
+        let mut m = self.scheduler.stats.lock().unwrap();
+        m.prepare_us += start.elapsed().as_micros();
+        let instance = result?;
+        m.coord.state = State::Serving(instance.clone());
+        self.scheduler.wake.notify_waiters();
+        Ok(instance)
     }
     pub fn attempt(&mut self) {
         self.started = Some(Instant::now());
         let mut m = self.scheduler.stats.lock().unwrap();
         m.attempts += 1;
-        m.set_phase(Phase::PromptProcessing, None);
+        m.coord.phases.insert(self.id, Phase::PromptProcessing);
+        m.aggregate();
     }
     pub async fn finish(mut self, canceled: bool) -> Result<()> {
         self.reason = BlockReason::QuiescenceUnverified;
-        self.scheduler
-            .stats
-            .lock()
-            .unwrap()
-            .set_phase(Phase::Verifying, None);
-        let backend = self.scheduler.backend.clone();
+        self.canceled = canceled;
+        let s = self.scheduler.clone();
+        {
+            let mut m = s.stats.lock().unwrap();
+            // Release non-final slots under this lock: two simultaneous
+            // completions must never both skip the final inspection.
+            if m.active > 1 || m.blocked {
+                self.release(&mut m, true);
+                return Ok(());
+            }
+            m.coord.state = State::VerifyingIdle;
+            m.coord.phases.remove(&self.id);
+            m.aggregate();
+            m.set_phase(Phase::Verifying, None);
+        }
+        let backend = s.backend.clone();
         tokio::task::spawn_blocking(move || {
             let mut backend = backend.lock().unwrap();
             backend.inspect()?;
@@ -588,43 +855,68 @@ impl Lease {
         })
         .await
         .map_err(|_| Error::Disconnected)??;
-        self.canceled = canceled;
-        self.finished = true;
-        if canceled {
-            crate::live::diagnostic("cancellation_settled");
-        }
+        self.release(&mut s.stats.lock().unwrap(), true);
         Ok(())
+    }
+    fn release(&mut self, m: &mut Metrics, success: bool) {
+        self.finished = true;
+        m.active -= 1;
+        m.reserved_kv_tokens -= self.kv;
+        m.coord.phases.remove(&self.id);
+        m.aggregate();
+        if m.active == 0 {
+            m.set_phase(Phase::Idle, None);
+            if success && !m.blocked {
+                let c = &mut m.coord;
+                c.state = State::Resident;
+                if c.queue
+                    .front()
+                    .is_none_or(|(_, p)| Some(p) == c.resident.as_ref())
+                {
+                    c.coalesced = 0;
+                }
+                if c.coalesced == 0 {
+                    c.grace_end =
+                        Some(Instant::now() + std::time::Duration::from_millis(c.grace_ms));
+                }
+            }
+        }
+        if let Some(t) = self.started {
+            m.response_us += t.elapsed().as_micros();
+        }
+        if !success {
+            m.failed += 1;
+            m.drain_failed |= m.draining || crate::control::interrupted();
+            m.blocked_reason.get_or_insert(self.reason);
+            m.blocked = true;
+        } else if self.canceled {
+            m.canceled_active += 1;
+            crate::live::diagnostic("cancellation_settled");
+        } else {
+            m.completed += 1;
+        }
+        if !m.blocked
+            && m.active == 0
+            && self
+                .scheduler
+                .limits()
+                .is_some_and(|a| m.admitted >= a.max_requests)
+        {
+            m.blocked_reason = Some(BlockReason::QualificationLimit);
+            m.blocked = true;
+        }
+        self.scheduler.wake.notify_waiters();
     }
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        let mut m = self.scheduler.stats.lock().unwrap();
-        m.active = 0;
-        m.set_phase(Phase::Idle, None);
-        if let Some(t) = self.started {
-            m.response_us += t.elapsed().as_micros()
-        }
-        if self.finished && self.canceled {
-            m.canceled_active += 1;
-        } else if self.finished {
-            m.completed += 1;
-            if self
-                .scheduler
-                .limits()
-                .is_some_and(|a| m.completed >= a.max_requests)
-            {
-                m.blocked_reason = Some(BlockReason::QualificationLimit);
-                m.blocked = true;
-                self.scheduler.gate.close();
+        if !self.finished {
+            if let Some(reason) = self.timeout.as_ref().and_then(|f| f()) {
+                self.reason = reason;
             }
-        } else {
-            m.failed += 1;
-            m.drain_failed = m.draining || crate::control::interrupted();
-            let reason = *m.blocked_reason.get_or_insert(self.reason);
-            m.blocked = true;
-            self.scheduler.gate.close();
-            drop(m);
-            crate::live::blocked(reason);
+            let s = self.scheduler.clone();
+            self.release(&mut s.stats.lock().unwrap(), false);
+            crate::live::blocked(self.reason);
         }
     }
 }
@@ -656,7 +948,8 @@ mod tests {
                 m.active_profile.as_deref(),
                 m.load_progress,
                 m.phase_chunks,
-                9500
+                9500,
+                1
             )
             .as_deref(),
             Some("loading developer 42% (9s)")
@@ -671,7 +964,8 @@ mod tests {
                 m.active_profile.as_deref(),
                 m.load_progress,
                 m.phase_chunks,
-                12000
+                12000,
+                1
             )
             .as_deref(),
             Some("prompt processing developer (12s)")
@@ -684,7 +978,8 @@ mod tests {
                 m.active_profile.as_deref(),
                 m.load_progress,
                 m.phase_chunks,
-                400
+                400,
+                1
             )
             .as_deref(),
             Some("generating developer (1 chunk)")
@@ -696,10 +991,11 @@ mod tests {
                 m.active_profile.as_deref(),
                 m.load_progress,
                 m.phase_chunks,
-                18_200
+                18_200,
+                2
             )
             .as_deref(),
-            Some("generating developer (142 chunks, 18s)")
+            Some("generating developer (142 chunks, 18s) [2 active]")
         );
         let snap = m.snapshot_json();
         assert_eq!(snap["phase"], "generating");
@@ -710,6 +1006,6 @@ mod tests {
         assert_eq!(m.active_profile, None);
         assert_eq!(m.load_progress, None);
         assert_eq!(m.phase_chunks, 0);
-        assert_eq!(format_phase(m.phase, None, None, 0, 0), None);
+        assert_eq!(format_phase(m.phase, None, None, 0, 0, 1), None);
     }
 }

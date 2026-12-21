@@ -22,14 +22,17 @@ pub(super) fn listen(endpoint: SocketAddr, shared: Arc<Mutex<State>>) -> Result<
     let worker_state = Arc::clone(&shared);
     let worker = thread::Builder::new()
         .spawn(move || {
+            let mut workers = Vec::<thread::JoinHandle<()>>::new();
             while !worker_state.lock().unwrap().stopping {
                 match listener.accept() {
                     Ok((mut socket, _)) => {
-                        if serve(&mut socket, &worker_state).is_err()
-                            && worker_state.lock().unwrap().busy
-                        {
-                            // An incomplete inference leaves quiescence unproven.
-                            break;
+                        workers.retain(|worker| !worker.is_finished());
+                        if workers.len() < 8 {
+                            let shared = worker_state.clone();
+                            workers.push(thread::spawn(move || {
+                                // A failed inference leaves its reservation held.
+                                let _ = serve(&mut socket, &shared);
+                            }));
                         }
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -38,13 +41,23 @@ pub(super) fn listen(endpoint: SocketAddr, shared: Arc<Mutex<State>>) -> Result<
                     Err(_) => break,
                 }
             }
+            for worker in workers {
+                worker.join().unwrap();
+            }
         })
         .map_err(|_| ())?;
     state.http_worker = Some(worker);
     Ok(())
 }
-fn result(model: &Model, generation: u64, body: &Value) -> Option<Value> {
+fn result(model: &Model, generation: u64, active: u64, body: &Value) -> Option<Value> {
     let fields = model.config["fields"].as_array()?;
+    let limit = fields
+        .iter()
+        .find(|field| field["key"] == "llm.load.numParallelSessions")
+        .map_or(Some(1), |field| field["value"].as_u64())?;
+    if active >= limit {
+        return None;
+    }
     let number = |key: &str| fields.iter().find(|field| field["key"] == key)?["value"].as_u64();
     Some(json!({
         "context": number("llm.load.contextLength")?,
@@ -79,9 +92,9 @@ fn serve(socket: &mut TcpStream, shared: &Mutex<State>) -> io::Result<()> {
             .model
             .as_ref()
             .filter(|model| model.info["identifier"] == body["model"])
-            .and_then(|model| result(model, state.generation, &body));
+            .and_then(|model| result(model, state.generation, state.predictions, &body));
         if response.is_some() {
-            state.busy = true;
+            state.predictions += 1;
             state.record("inference")?;
         }
         response
@@ -112,6 +125,6 @@ fn serve(socket: &mut TcpStream, shared: &Mutex<State>) -> io::Result<()> {
     };
     let mut state = shared.lock().unwrap();
     socket.write_all(last)?;
-    state.busy = false;
+    state.predictions -= 1;
     Ok(())
 }

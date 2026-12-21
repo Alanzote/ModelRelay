@@ -1,5 +1,13 @@
 # Architecture decisions
 
+## v3.1 offline implementation choices | 2026-12-21
+
+- One mutex protects the FIFO, resident state, slot phases, reservations and metrics. Backend IPC runs outside it. The first lease verifies the resident and opens Serving. Concurrent leases reuse its instance. Non-final releases decrement the count under the same lock that elects the final verifier. Blocking is permanent and independent of outstanding sibling leases. The existing journal format and valid transitions are unchanged.
+- Reserve one token per ingress byte, 32 per message, the clamped output allowance and a 512-token margin. Clamp the reservation to context so a large request can run alone. This deliberately overestimates many text requests. It is an admission estimate, not a tokenizer or a guarantee of available VRAM.
+- Cross-profile FIFO heads drain the active wave. A nonzero grace starts when final idle verification completes. Up to two warm follow-ups may bypass that head within one fixed deadline. Neither follow-up renews the deadline. Generation takes precedence over prompt processing and then draining in aggregate displays. Individual counts remain visible.
+- The native SDK map uses `llm.load.numParallelSessions` for `maxParallelPredictions`. Normalize the alternative load key in the plugin and reject conflicting values. The staged operator map differs from the exact Developer SDK fixture only in context and slot count. Historical configs omit new validation fields on the wire.
+- Coordinator queries loopback capacity once and passes its decision as `--max-slots 1` or `--max-slots 2`. This explicit choice selects the v3.1 skill pin. Unflagged legacy plans retain their alpha6 pin and serial behavior. Only the fixed Developer assignment route is eligible. A shared checkout cannot attribute changes to individual workers, so mixed pairs overlap analysis only. Writers wait for all readers to settle before edits. Reader checks compare content, ignored and untracked paths, modification times, directory timestamps and read-only flags. They detect ordinary write-and-restore cycles but cannot prove absence of changes that also restore all observed metadata. The first reservation fixes whether pairing is allowed.
+
 ## ModelRelay v3.1 qualified same-profile concurrency, switch grace and capacity-aware coordination | 2026-12-21
 
 Adopt the [v3.1 full concurrency plan](docs/v31-concurrency.md) for offline implementation and independent acceptance, revising the universal single-inference rule while preserving strict single-model residency (`max_resident_profiles = 1`), fail-closed ownership/recovery, and raw HTTP/SSE passthrough.

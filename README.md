@@ -1,5 +1,7 @@
 # ModelRelay
 
+[v3.1 concurrency](docs/v31-concurrency.md) is available for offline evaluation. Profiles default to one slot and no switch grace. The staged two-slot Developer profile and OpenCode fragment require separate live qualification before deployment. See [offline acceptance](TESTING.md#v31-offline-acceptance).
+
 [Developer parallel benchmark](docs/parallel-comparison.md) compares one and two prediction slots in an isolated engine and saves paired CSV and JSON reports.
 
 [Local performance diagnostics](docs/diagnostics.md) are off by default. Use the CLI or operator tray to capture content-free timings and optional hardware samples on an existing workload. No extra inference is needed.

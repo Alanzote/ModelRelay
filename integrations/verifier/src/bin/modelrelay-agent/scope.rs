@@ -53,7 +53,14 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
                 && t.attempts == 1,
             "task",
         )?;
-        require(!t.operations.is_empty(), "requirements")?;
+        if t.read_only {
+            require(
+                t.operations.is_empty() && t.needs.is_empty() && t.workspaces.is_empty(),
+                "read_only",
+            )?;
+        } else {
+            require(!t.operations.is_empty(), "requirements")?;
+        }
         require(
             t.needs.iter().all(|v| !v.trim().is_empty())
                 && t.needs.iter().collect::<BTreeSet<_>>().len() == t.needs.len(),
@@ -145,7 +152,37 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
     Ok(())
 }
 
-fn walk(dir: &Path, paths: &mut BTreeMap<String, u32>, links: &mut Snapshot) -> Result<()> {
+// In addition to byte hashes, seal write times and parent directories for
+// readers. This catches ordinary write-and-restore and create-delete cycles.
+type Stamps = BTreeMap<String, (std::time::SystemTime, bool)>;
+pub fn reader_seal() -> Result<String> {
+    let mut stamps = Stamps::new();
+    walk(
+        Path::new("."),
+        &mut BTreeMap::new(),
+        &mut Snapshot::new(),
+        Some(&mut stamps),
+    )?;
+    super::digest(&stamps)
+}
+fn walk(
+    dir: &Path,
+    paths: &mut BTreeMap<String, u32>,
+    links: &mut Snapshot,
+    mut stamps: Option<&mut Stamps>,
+) -> Result<()> {
+    if dir == Path::new(".")
+        && let Some(ref mut times) = stamps
+    {
+        let m = dir.metadata().map_err(|_| "inventory")?;
+        times.insert(
+            ".".into(),
+            (
+                m.modified().map_err(|_| "inventory")?,
+                m.permissions().readonly(),
+            ),
+        );
+    }
     for item in fs::read_dir(dir).map_err(|_| "inventory")? {
         let p = item.map_err(|_| "inventory")?.path();
         if p == Path::new("./.git") {
@@ -158,6 +195,15 @@ fn walk(dir: &Path, paths: &mut BTreeMap<String, u32>, links: &mut Snapshot) -> 
             .to_str()
             .ok_or("encoding")?
             .replace(std::path::MAIN_SEPARATOR, "/");
+        if let Some(ref mut times) = stamps {
+            times.insert(
+                name.clone(),
+                (
+                    m.modified().map_err(|_| "inventory")?,
+                    m.permissions().readonly(),
+                ),
+            );
+        }
         #[cfg(windows)]
         let linked = {
             use std::os::windows::fs::MetadataExt;
@@ -178,7 +224,7 @@ fn walk(dir: &Path, paths: &mut BTreeMap<String, u32>, links: &mut Snapshot) -> 
             continue;
         }
         if m.is_dir() {
-            walk(&p, paths, links)?;
+            walk(&p, paths, links, stamps.as_deref_mut())?;
             continue;
         }
         require(
@@ -199,7 +245,7 @@ fn walk(dir: &Path, paths: &mut BTreeMap<String, u32>, links: &mut Snapshot) -> 
 pub fn snapshot() -> Result<Snapshot> {
     let mut paths = BTreeMap::new();
     let mut links = Snapshot::new();
-    walk(Path::new("."), &mut paths, &mut links)?;
+    walk(Path::new("."), &mut paths, &mut links, None)?;
     let names = paths.keys().cloned().collect::<Vec<_>>();
     if names.is_empty() {
         return Ok(links);

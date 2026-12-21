@@ -16,17 +16,16 @@ pub fn listen(endpoint: &Value, shared: Shared) -> Option<String> {
     let listener = TcpListener::bind(address).ok()?;
     thread::Builder::new()
         .spawn(move || {
-            // One worker, one inference. Never resume after an ambiguous write.
+            let mut workers = Vec::<thread::JoinHandle<()>>::new();
             for incoming in listener.incoming() {
                 let Ok(mut socket) = incoming else { break };
-                let resident = {
-                    let mut state = shared.lock().unwrap();
-                    state.busy = true;
-                    state.resident.clone()
-                };
-                if serve(&mut socket, &resident, &shared).is_err() {
-                    shared.lock().unwrap().busy = true;
-                    break;
+                workers.retain(|worker| !worker.is_finished());
+                if workers.len() < 8 {
+                    let shared = shared.clone();
+                    workers.push(thread::spawn(move || {
+                        // A failed inference leaves its reservation held.
+                        let _ = serve(&mut socket, &shared);
+                    }));
                 }
             }
         })
@@ -41,15 +40,26 @@ fn fault() -> io::Result<String> {
     }
 }
 
-fn serve(socket: &mut TcpStream, resident: &Value, shared: &Shared) -> io::Result<()> {
+fn serve(socket: &mut TcpStream, shared: &Shared) -> io::Result<()> {
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     socket.set_nodelay(true)?;
     let Some(body) = crate::http_request::request(socket) else {
-        return respond(socket, shared, "400 Bad Request", b"invalid", false);
+        return socket.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
     };
-    if resident.is_null() || body["model"] != resident["instance"] {
-        return respond(socket, shared, "409 Conflict", b"conflict", false);
-    }
+    let resident = {
+        let mut state = shared.lock().unwrap();
+        let limit = super::parallel(&state.resident["settings"]).unwrap_or(0);
+        if state.predictions >= limit || body["model"] != state.resident["instance"] {
+            drop(state);
+            return socket.write_all(
+                b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+        state.predictions += 1;
+        state.resident.clone()
+    };
     record("inference")?;
     let mode = fault()?;
     match mode.trim() {
@@ -77,7 +87,22 @@ fn serve(socket: &mut TcpStream, resident: &Value, shared: &Shared) -> io::Resul
         socket.write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
         )?;
-        socket.write_all(first)?;
+        let id = body["fixture_id"].as_u64().filter(|n| (1..=99).contains(n));
+        if let Some(id) = id {
+            writeln!(socket, "data: {{\"reasoning\":\"r{id}\"}}\n")?;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while fs::exists(format!("hold-{id}"))? {
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            if fs::exists(format!("malformed-{id}"))? {
+                return finish(socket, shared, b"data: {\n\n");
+            }
+        } else {
+            socket.write_all(first)?;
+        }
         if mode.trim() == "large" {
             let block = [b'x'; 16384];
             for _ in 0..512 {
@@ -95,7 +120,8 @@ fn serve(socket: &mut TcpStream, resident: &Value, shared: &Shared) -> io::Resul
                 thread::sleep(Duration::from_millis(10));
             }
         }
-        socket.write_all(b"data: {\"id\":\"call_7\",\"tool\":\"t\"}\n\n")?;
+        let call = id.unwrap_or(7);
+        writeln!(socket, "data: {{\"id\":\"call_{call}\",\"tool\":\"t\"}}\n")?;
         socket.write_all(b"data: {\"usage\":3,\"finish\":\"stop\"}\n\n")?;
         return finish(socket, shared, b"data: [DONE]\n\n");
     }
@@ -137,8 +163,7 @@ fn respond(
 fn finish(socket: &mut TcpStream, shared: &Shared, bytes: &[u8]) -> io::Result<()> {
     // Serialize snapshots with completion, including a failed final write.
     let mut state = shared.lock().unwrap();
-    state.busy = false;
-    let result = socket.write_all(bytes);
-    state.busy = result.is_err();
-    result
+    socket.write_all(bytes)?;
+    state.predictions -= 1;
+    Ok(())
 }

@@ -48,6 +48,10 @@ pub fn discover(root: &Path) -> Result<Vec<String>> {
 struct Validation<'a> {
     model: &'a str,
     context: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_parallel: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unified_kv_cache: Option<bool>,
     settings: &'a RawValue,
 }
 #[derive(Deserialize)]
@@ -175,6 +179,8 @@ impl Supervisor {
                 Validation {
                     model: &model.key,
                     context: profile.context,
+                    max_parallel: (profile.max_parallel != 1).then_some(profile.max_parallel),
+                    unified_kv_cache: profile.unified_kv_cache.then_some(true),
                     settings: &profile.settings,
                 },
             )?;

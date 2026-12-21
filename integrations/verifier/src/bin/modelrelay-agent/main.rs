@@ -8,6 +8,7 @@ use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
+mod capacity;
 mod contract;
 mod preview;
 mod scope;
@@ -15,6 +16,7 @@ mod store;
 use contract::*;
 use scope::*;
 const SCHEMA: &str = "v3-alpha";
+const HASH_V31: &str = "3240a8e1d6d718a8fb095456709aaab456acce2710d49051cbba6df0e0f79d99";
 const HASH: &str = "10e046f8d886a2bafd452d5598afeb1def8671c1c099478c2745fc8bdd09514b";
 fn digest<T: Serialize>(t: &T) -> Result<String> {
     pin(&serde_json::to_vec(t).map_err(|_| "json")?)
@@ -82,7 +84,7 @@ fn is_ancestor(ancestor: &str, descendant: &str) -> Result<bool> {
 }
 fn info(s: &State, i: usize) -> Value {
     let r = &s.records[i];
-    json!({"assignment":s.assignment(i),"state":if i<s.cursor{"verified"}else{s.phase()},"activated":r.activated,"scratch":r.scratch,"skillHash":HASH,"route":"modelrelay/developer","task":s.plan.tasks[i],"progress":r.progress,"protected":s.plan.protected,"binding":s.binding,"baseline":s.head})
+    json!({"assignment":s.assignment(i),"state":s.assignment_phase(i),"activated":r.activated,"scratch":r.scratch,"skillHash":s.skill(i),"route":"modelrelay/developer","task":s.plan.tasks[i],"progress":r.progress,"protected":s.plan.protected,"binding":s.binding,"baseline":s.head})
 }
 fn approval_check(a: Approval, s: &State) -> Result<Approval> {
     require(
@@ -173,10 +175,11 @@ fn summary(s: &State) -> Value {
         "blocked" => "escalate",
         _ => "none",
     };
-    let mut v = json!({"state":phase,"batch":s.plan.batch,"binding":s.binding,"completed":s.cursor,"total":s.plan.tasks.len(),"pendingApproval":s.pending(),"current":s.plan.tasks.get(s.cursor).map(|_|s.assignment(s.cursor)),"next":next});
+    let mut v = json!({"state":phase,"batch":s.plan.batch,"binding":s.binding,"completed":s.records.len()-s.active().count(),"total":s.plan.tasks.len(),"pendingApproval":s.pending(),"current":s.plan.tasks.get(s.cursor).map(|_|s.assignment(s.cursor)),"next":next});
     if phase == "verified" {
         v["action"] = json!("run independent checks, then AG accept BATCH before committing");
     }
+    v["activeAssignments"] = json!(s.active().map(|i|json!({"assignment":s.assignment(i),"state":s.assignment_phase(i),"readOnly":s.plan.tasks[i].read_only})).collect::<Vec<_>>());
     if let Some(r) = s.records.get(s.cursor) {
         let elapsed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -322,6 +325,7 @@ fn parse_settle_flags(id: &str, rest: &[String]) -> Result<(Receipt, bool)> {
 }
 fn inline_brief(s: &State, i: usize) -> String {
     let t = &s.plan.tasks[i];
+    let hash = s.skill(i);
     let reference = s.assignment(i);
     let ops = t
         .operations
@@ -339,8 +343,8 @@ fn inline_brief(s: &State, i: usize) -> String {
     };
     let mut lines = vec![
         format!(
-            "1) Load modelrelay-developer via native skill. 2) Hash ONLY .opencode/skills/modelrelay-developer/SKILL.md via PowerShell and match SHA256 {HASH}. 3) ONLY AFTER matching hash, emit exact standalone commentary: READY v3-alpha {reference} developer modelrelay/developer {}. 4) Start work immediately using the frozen task below (no AG task call needed; use AG resume {reference} only after context loss). On success call AG submit {reference} --outcome \"...\" --check name=0 --deliver key=path [--unchanged path=reason] and stop; on blocker stop immediately and return FAILED {reference} without writing or submitting. Never settle.",
-            &HASH[..8]
+            "1) Load modelrelay-developer via native skill. 2) Hash ONLY .opencode/skills/modelrelay-developer/SKILL.md via PowerShell and match SHA256 {hash}. 3) ONLY AFTER matching hash, emit exact standalone commentary: READY v3-alpha {reference} developer modelrelay/developer {}. 4) Start work immediately using the frozen task below (no AG task call needed; use AG resume {reference} only after context loss). On success call AG submit {reference} --outcome \"...\" --check name=0 --deliver key=path [--unchanged path=reason] and stop; on blocker stop immediately and return FAILED {reference} without writing or submitting. Never settle.",
+            &hash[..8]
         ),
         format!("Objective: {}", t.objective),
         format!(
@@ -349,6 +353,14 @@ fn inline_brief(s: &State, i: usize) -> String {
             t.deliverables.join(", ")
         ),
     ];
+    if t.read_only {
+        lines.push(
+            "readOnly: true. No edits, including generated, ignored and untracked files."
+                .to_owned(),
+        );
+    } else if s.records[i].v31 {
+        lines.push("Check AG status before edits. No checkout mutation until every readOnly sibling has settled.".to_owned());
+    }
     if !s.plan.protected.is_empty() {
         lines.push(format!("Protected: {}", s.plan.protected.join(", ")));
     }
@@ -374,9 +386,10 @@ fn activate_current(
     current: &str,
     staged: bool,
     now: u64,
+    slots: Option<usize>,
 ) -> Result<Value> {
-    let i = s.cursor;
-    require(s.phase() == "eligible", "pending_work")?;
+    let i = s.records.len();
+    require(s.eligible(slots.unwrap_or(1)), "pending_work")?;
     require(
         !staged && current == s.head && files.is_none_or(|f| *f == s.base),
         "drift",
@@ -405,6 +418,9 @@ fn activate_current(
     }
     let permit = issue_permit()?;
     s.records.push(Record {
+        v31: slots.is_some() || s.plan.tasks.iter().any(|t| t.read_only),
+        allow_pair: slots == Some(2),
+        reader_seal: t.read_only.then(reader_seal).transpose()?,
         permit_digest: pin(permit.as_bytes())?,
         submitted_at: None,
         settled_at: None,
@@ -424,14 +440,15 @@ fn activate_current(
     let mut v = summary(s);
     v["assignment"] = json!(s.assignment(i));
     v["activated"] = json!(now);
-    v["skillHash"] = json!(HASH);
+    v["skillHash"] = json!(s.skill(i));
+    v["canPair"] = json!(slots == Some(2) && s.eligible(2));
     v["scratch"] = json!(s.records[i].scratch);
     v["next"] = json!("delegate");
     v["permit"] = json!(permit);
     let reference = s.assignment(i);
     let brief = inline_brief(s, i);
     v["dispatch"] =
-        json!({"role":"developer","assignment":reference,"skillHash":HASH,"brief":brief});
+        json!({"role":"developer","assignment":reference,"skillHash":s.skill(i),"brief":brief});
     Ok(v)
 }
 
@@ -439,6 +456,16 @@ fn run(args: &[String]) -> Result<Value> {
     if args.is_empty() || matches!(args[0].as_str(), "help" | "--help") {
         return serde_json::from_str(include_str!("help.json")).map_err(|_| "help");
     }
+    if args[0] == "capacity" {
+        return capacity::query(&args[1..]);
+    }
+    let (args, slots) = match args {
+        [cmd, _, flag, n] if cmd == "activate-next" && flag == "--max-slots" => {
+            require(matches!(n.as_str(), "1" | "2"), "slots")?;
+            (&args[..2], n.parse().ok())
+        }
+        _ => (args, None),
+    };
     require(args.len() >= 2, "usage")?;
     let (cmd, id) = (args[0].as_str(), args[1].as_str());
     let flag_mode = matches!(cmd, "submit" | "settle" | "approve" | "accept" | "abandon")
@@ -554,14 +581,16 @@ fn run(args: &[String]) -> Result<Value> {
         return Ok(v);
     }
     if cmd == "task" || cmd == "resume" {
-        require(assignment == Some(i) && i < s.records.len(), "inactive")?;
+        let i = assignment
+            .filter(|j| s.active().any(|k| k == *j))
+            .ok_or("inactive")?;
         return Ok(info(&s, i));
     }
     if cmd == "diff" {
         let j = assignment.ok_or("assignment")?;
         let record = s.records.get(j).ok_or("inactive")?;
         let live;
-        let changes = if j == i && !s.closed {
+        let changes = if record.settled_at.is_none() && !s.closed {
             live = delta(&s.plan, &s.plan.tasks[j], &s.base, &snapshot()?);
             &live
         } else {
@@ -576,7 +605,7 @@ fn run(args: &[String]) -> Result<Value> {
             })
             .collect();
         let live_after;
-        let after = if j == i && !s.closed {
+        let after = if record.settled_at.is_none() && !s.closed {
             live_after = preview::capture(&s.plan.tasks[j]);
             &live_after
         } else {
@@ -603,7 +632,10 @@ fn run(args: &[String]) -> Result<Value> {
     }
     require(!s.blocked, "blocked")?;
     if cmd == "block" {
-        require(assignment == Some(i) || assignment.is_none(), "inactive")?;
+        require(
+            assignment.is_none_or(|j| s.active().any(|k| k == j)),
+            "inactive",
+        )?;
         s.blocked = true;
         db.save(&s)?;
         return Ok(summary(&s));
@@ -657,17 +689,32 @@ fn run(args: &[String]) -> Result<Value> {
     }
     if cmd == "activate-next" {
         require(assignment.is_none(), "pending_work")?;
-        return activate_current(&mut s, &db, Some(&files), &current, staged, now);
+        return activate_current(&mut s, &db, Some(&files), &current, staged, now, slots);
     }
-    require(assignment == Some(i) && i < s.records.len(), "inactive")?;
+    let i = assignment
+        .filter(|j| s.active().any(|k| k == *j))
+        .ok_or("inactive")?;
     let changes = delta(&s.plan, &s.plan.tasks[i], &s.base, &files);
     let mut f = Vec::new();
     if staged || current != s.head {
         f.push(json!({"code":"git_drift","severity":"critical"}))
     }
+    // All workers share a checkout. Never attribute a change to the writer by guesswork.
+    let drift = if s.active().any(|j| s.plan.tasks[j].read_only) {
+        let seal = reader_seal()?;
+        files != s.base
+            || s.active().any(|j| {
+                s.plan.tasks[j].read_only && s.records[j].reader_seal.as_ref() != Some(&seal)
+            })
+    } else {
+        false
+    };
+    if drift {
+        f.push(json!({"code":"read_only_drift","severity":"critical"}));
+    }
     let mut chain_next = chain_file_next;
     match cmd {
-        "progress" if s.phase() == "active" => {
+        "progress" if s.assignment_phase(i) == "active" => {
             require(identifier(file()?), "milestone")?;
             let milestone = file()?;
             require(
@@ -686,21 +733,21 @@ fn run(args: &[String]) -> Result<Value> {
                 s.records[i].progress.push((file()?.into(), now));
             }
         }
-        "submit" if s.phase() == "active" => {
+        "submit" if s.assignment_phase(i) == "active" => {
             let sub: Submission = if flag_mode {
                 parse_submit_flags(id, &args[2..])?
             } else {
                 input(file()?)?
             };
             require(sub.assignment == id, "reference")?;
-            f.extend(inspect(&s, &changes, &sub));
+            f.extend(inspect(&s, i, &changes, &sub));
             if f.iter().all(|v| v["severity"] == "info") {
                 s.records[i].submitted_at = Some(now);
                 s.records[i].submitted = Some(sub);
                 s.records[i].seal = Some(digest(&files)?);
             }
         }
-        "settle" if s.phase() == "submitted" => {
+        "settle" if s.assignment_phase(i) == "submitted" => {
             let mut receipt: Receipt = if flag_mode {
                 let (r, next) = parse_settle_flags(id, &args[2..])?;
                 chain_next = next;
@@ -718,9 +765,10 @@ fn run(args: &[String]) -> Result<Value> {
             if s.records[i].seal != Some(digest(&files)?) {
                 f.push(json!({"code":"post_submission_drift","severity":"critical"}));
             }
-            f.extend(receipt_findings(&s, &receipt, now));
+            f.extend(receipt_findings(&s, i, &receipt, now));
             f.extend(inspect(
                 &s,
+                i,
                 &changes,
                 s.records[i].submitted.as_ref().ok_or("submission")?,
             ));
@@ -740,12 +788,19 @@ fn run(args: &[String]) -> Result<Value> {
     s.records[i].findings = f.clone();
     if ok && cmd == "settle" {
         s.records[i].after = preview::capture(&s.plan.tasks[i]);
-        s.cursor += 1;
+        while s
+            .records
+            .get(s.cursor)
+            .is_some_and(|r| r.settled_at.is_some())
+        {
+            s.cursor += 1;
+        }
         s.base = files;
     }
     db.save(&s)?;
     if ok && chain_next && s.phase() == "eligible" {
-        let mut v = activate_current(&mut s, &db, None, &current, staged, now)?;
+        let serial = s.records[i].v31.then_some(1);
+        let mut v = activate_current(&mut s, &db, None, &current, staged, now, serial)?;
         v["settled"] = json!(id);
         v["ok"] = json!(true);
         v["findings"] = json!(f);

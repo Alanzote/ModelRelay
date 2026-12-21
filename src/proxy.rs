@@ -42,6 +42,7 @@ struct Deadline {
     absolute: Option<Instant>,
     disconnected: bool,
     partial_event: bool,
+    slot: Option<u64>,
 }
 impl Deadline {
     fn passive(seconds: u64) -> Self {
@@ -51,6 +52,7 @@ impl Deadline {
             absolute: None,
             disconnected: false,
             partial_event: false,
+            slot: None,
         }
     }
     fn preparation(now: Instant) -> Self {
@@ -60,6 +62,7 @@ impl Deadline {
             absolute: None,
             disconnected: false,
             partial_event: false,
+            slot: None,
         }
     }
     fn inference(now: Instant) -> Self {
@@ -69,6 +72,7 @@ impl Deadline {
             absolute: Some(now + Duration::from_secs(3600)),
             disconnected: false,
             partial_event: false,
+            slot: None,
         }
     }
     // Never reset a disconnect observed during preparation when arming the
@@ -100,6 +104,7 @@ type Clock = Arc<Mutex<Deadline>>;
 // when the client disappears. Only downstream transport errors become a sink.
 // Queued requests, simulation and bounded qualification retain normal EOF.
 struct Downstream {
+    scheduler: Arc<Scheduler>,
     socket: TcpStream,
     clock: Option<Clock>,
 }
@@ -120,7 +125,11 @@ impl Downstream {
         if !d.disconnected {
             d.disconnected = true;
             d.bound_fragment();
+            let slot = d.slot;
             drop(d);
+            if let Some(id) = slot {
+                self.scheduler.phase(id, crate::control::Phase::Draining);
+            }
             crate::live::diagnostic("client_disconnected");
         }
         true
@@ -198,12 +207,6 @@ async fn serve_operator(socket: TcpStream, scheduler: Arc<Scheduler>) {
         use std::task::Poll;
         let before = *clock.lock().unwrap();
         if Instant::now() >= before.at {
-            if let Some(reason) = before.reason {
-                let mut stats = scheduler.stats.lock().unwrap();
-                if stats.active != 0 {
-                    stats.blocked_reason = Some(reason);
-                }
-            }
             return Poll::Ready(());
         }
         if connection.as_mut().poll(cx).is_ready() {
@@ -660,6 +663,7 @@ async fn serve_one(socket: TcpStream, scheduler: Arc<Scheduler>, clock: Option<C
     let tracking: Tracking = Arc::default();
     let connection = tracking.clone();
     let downstream = Downstream {
+        scheduler: scheduler.clone(),
         socket,
         clock: clock.clone(),
     };
@@ -787,7 +791,9 @@ async fn handle(
             "/health" => reply(200, json!({"mode":s.mode()})),
             "/status" | "/metrics" => {
                 let m = s.stats.lock().unwrap();
-                reply(200, m.snapshot_json())
+                let mut data = m.snapshot_json();
+                data["capacity"] = s.capacity(&m);
+                reply(200, data)
             }
             "/v1/models" => reply(
                 200,
@@ -817,8 +823,8 @@ async fn handle(
     if declared_oversize && request.headers().contains_key("expect") {
         return Ok(oversized(&s));
     }
-    // Hold through queueing and upload. At most 80 MiB of input payload,
-    // plus transient parse copies and one gated upstream serialization.
+    // Hold through queueing and upload. Bound simultaneous input payloads,
+    // plus transient parse copies and per-slot upstream serialization.
     let Ok(_slot) = s.body_slots.try_acquire() else {
         return Ok(reject(
             &s,
@@ -873,6 +879,7 @@ async fn handle(
             "Invalid generation parameters.",
         ))
     };
+    let mut cap = target.cap;
     let mut found = false;
     for key in ["max_tokens", "max_completion_tokens"] {
         if let Some(v) = fields.get_mut(key) {
@@ -883,6 +890,7 @@ async fn handle(
                 return invalid_generation();
             }
             found = true;
+            cap = limit.min(target.cap.into()) as u32;
             if limit > u64::from(target.cap) {
                 *v = raw(target.cap)?
             }
@@ -902,17 +910,25 @@ async fn handle(
         return invalid_generation();
     };
     let streaming = streaming.unwrap_or(false);
+    let messages = fields
+        .get("messages")
+        .and_then(|v| crate::diagnostics::Trace::count_messages(v.get()));
+    // Charge one token per ingress byte plus per-message template overhead.
+    // Large estimates consume the entire context and run alone.
+    let prompt = request_bytes as u64 + 32 * messages.unwrap_or(0) as u64;
     let mut trace = s.diagnostics.begin(
         s.mode(),
         target.profile_index,
         target.context,
-        target.cap,
+        cap,
         request_bytes,
         streaming,
     );
     let mut lease = if let Some(c) = &clock {
         *c.lock().unwrap() = Deadline::passive(FIFO_WAIT.as_secs() + 120);
-        let admission = s.acquire(Some(Instant::now() + FIFO_WAIT)).await;
+        let admission = s
+            .acquire(target, prompt, cap, Some(Instant::now() + FIFO_WAIT))
+            .await;
         *c.lock().unwrap() = Deadline::passive(120);
         match admission {
             Ok(lease) => {
@@ -930,17 +946,25 @@ async fn handle(
             Err(error) => return Err(error),
         }
     } else {
-        s.acquire(None).await?
+        s.acquire(target, prompt, cap, None).await?
     };
     if let Some(t) = &mut trace {
-        t.admitted(&s.stats.lock().unwrap())
+        t.admitted(&lease.info)
+    }
+    if let Some(timer) = clock.clone() {
+        lease.timeout = Some(Box::new(move || {
+            let d = *timer.lock().unwrap();
+            if Instant::now() >= d.at {
+                d.reason
+            } else {
+                None
+            }
+        }));
     }
     let prepared = lease.prepare(target).await;
     if let Some(t) = &mut trace {
-        t.prepared(&s.stats.lock().unwrap(), prepared.is_ok());
-        if let Some(messages) = fields.get("messages") {
-            t.messages(messages.get())
-        }
+        t.prepared(&lease.info, prepared.is_ok());
+        t.messages(messages);
     }
     let instance = prepared?;
     if clock
@@ -983,6 +1007,9 @@ async fn handle(
         return Err(Error::Cancelled);
     }
     lease.attempt();
+    if let Some(timer) = &clock {
+        timer.lock().unwrap().slot = Some(lease.id);
+    }
     if let Some(t) = &mut trace {
         t.sent()
     }
@@ -1024,10 +1051,17 @@ async fn handle(
             },
         ))
     });
+    if completion
+        .as_ref()
+        .is_some_and(|c| matches!(*c.lock().unwrap(), Completion::Invalid))
+    {
+        s.invalid_response();
+    }
+    let slot_id = lease.id;
     *tracking.lock().unwrap() = Some((lease, driver, completion.clone(), trace.clone()));
     let scheduler_for_frame = s.clone();
     let mut generating = false;
-    let mut draining_phase = false;
+
     let body = body.map_frame(move |frame| {
         if let Some(bytes) = frame.data_ref() {
             let mut capture = trace.as_ref().map(|t| t.lock().unwrap());
@@ -1041,19 +1075,18 @@ async fn handle(
                     .lock()
                     .unwrap()
                     .observe_with(bytes, capture.as_deref_mut());
+                if matches!(*c.lock().unwrap(), Completion::Invalid) {
+                    scheduler_for_frame.invalid_response();
+                }
                 if progress {
                     if !generating {
                         generating = true;
-                        scheduler_for_frame.begin_generating();
+                        scheduler_for_frame.phase(slot_id, crate::control::Phase::Generating);
                     }
                     scheduler_for_frame.add_generating_chunks(chunks);
                 }
                 if let Some(clock) = &clock {
                     let mut d = clock.lock().unwrap();
-                    if d.disconnected && !draining_phase {
-                        draining_phase = true;
-                        scheduler_for_frame.begin_draining();
-                    }
                     if progress {
                         d.progress(Instant::now());
                     } else if streaming && !bytes.is_empty() {
@@ -1064,7 +1097,7 @@ async fn handle(
             } else if !bytes.is_empty() {
                 if !generating {
                     generating = true;
-                    scheduler_for_frame.begin_generating();
+                    scheduler_for_frame.phase(slot_id, crate::control::Phase::Generating);
                 }
                 scheduler_for_frame.add_generating_chunks(1);
             }

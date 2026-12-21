@@ -2,7 +2,7 @@
 use crate::{
     Error, Result,
     hardware::{self, Monitor},
-    scheduler::Metrics,
+    scheduler::{Admission, QueueReason},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -185,10 +185,11 @@ impl Recorder {
                 stream,
                 start_us,
                 lifecycle: "not_prepared",
+                queue_reason: QueueReason::None,
                 outcome: "incomplete",
                 ..Default::default()
             },
-            before: None,
+
             last: None,
         })
     }
@@ -398,6 +399,10 @@ struct Row {
     prepare_us: Option<u128>,
     load_us: Option<u128>,
     unload_us: Option<u128>,
+    active_slots: usize,
+    peak_active: usize,
+    reserved_kv_tokens: u64,
+    queue_reason: QueueReason,
     lifecycle: &'static str,
     sent_us: Option<u128>,
     http: Option<u16>,
@@ -421,14 +426,14 @@ struct Row {
 pub(crate) struct Trace {
     session: Arc<Session>,
     row: Row,
-    before: Option<(u64, u64, u64, u128, u128)>,
+
     last: Option<u128>,
 }
 impl Trace {
     fn now(&self) -> u128 {
         self.session.start.elapsed().as_micros()
     }
-    pub fn messages(&mut self, raw: &str) {
+    pub fn count_messages(raw: &str) -> Option<usize> {
         // Count without allocating a vector proportional to the number of messages.
         struct Count;
         impl<'de> serde::de::Visitor<'de> for Count {
@@ -447,39 +452,25 @@ impl Trace {
                 Ok(count)
             }
         }
-        self.row.messages = serde::Deserializer::deserialize_seq(
-            &mut serde_json::Deserializer::from_str(raw),
-            Count,
-        )
-        .ok();
+        serde::Deserializer::deserialize_seq(&mut serde_json::Deserializer::from_str(raw), Count)
+            .ok()
     }
-    pub fn admitted(&mut self, m: &Metrics) {
+    pub fn messages(&mut self, n: Option<usize>) {
+        self.row.messages = n;
+    }
+    pub fn admitted(&mut self, m: &Admission) {
         self.session.active.fetch_add(1, Relaxed);
         self.row.queue_us = Some(self.now() - self.row.start_us);
-        self.before = Some((
-            m.startup,
-            m.transitions,
-            m.reloads,
-            m.verified_load_us,
-            m.verified_unload_us,
-        ));
+        self.row.active_slots = m.active_slots;
+        self.row.peak_active = m.peak_active;
+        self.row.reserved_kv_tokens = m.reserved_kv_tokens;
+        self.row.queue_reason = m.queue_reason;
     }
-    pub fn prepared(&mut self, m: &Metrics, success: bool) {
-        let (a, b, c, l, u) = self.before.unwrap();
+    pub fn prepared(&mut self, m: &Admission, success: bool) {
         self.row.prepare_us = Some(self.now() - self.row.start_us - self.row.queue_us.unwrap());
-        self.row.load_us = Some(m.verified_load_us - l);
-        self.row.unload_us = Some(m.verified_unload_us - u);
-        self.row.lifecycle = if m.startup > a {
-            "startup"
-        } else if m.transitions > b {
-            "transition"
-        } else if m.reloads > c {
-            "reload"
-        } else if success {
-            "reuse"
-        } else {
-            "failed"
-        };
+        self.row.load_us = Some(m.load_us);
+        self.row.unload_us = Some(m.unload_us);
+        self.row.lifecycle = if success { m.lifecycle } else { "failed" };
     }
     pub fn sent(&mut self) {
         self.row.sent_us = Some(self.now())
@@ -563,11 +554,11 @@ impl Drop for Trace {
                 r.estimated_generation_tps = Some((n - 1) as f64 * 1e6 / (last - first) as f64);
             }
         }
-        self.session
-            .send(Event::Request(Box::new(std::mem::take(r))));
-        if self.before.is_some() {
+        if r.queue_us.is_some() {
             self.session.active.fetch_sub(1, Relaxed);
         }
+        self.session
+            .send(Event::Request(Box::new(std::mem::take(r))));
     }
 }
 
@@ -594,7 +585,7 @@ mod tests {
         let mut t = rec.begin("simulation", 0, 4096, 32, 128, true).unwrap();
         s.sample_once(&mut Fake);
         assert!(rx.try_recv().is_err());
-        t.admitted(&Metrics::default());
+        t.admitted(&Admission::default());
         s.sample_once(&mut Fake);
         drop(t);
         s.sample_once(&mut Fake);
@@ -628,10 +619,12 @@ mod tests {
     fn numeric_projection_and_estimates() {
         let (rec, _s, rx) = fixture();
         let mut t = rec.begin("simulation", 0, 4096, 32, 128, true).unwrap();
-        t.messages(r#"[{"content":"PRIVATE"},{"arguments":"PRIVATE"}]"#);
-        let mut m = Metrics::default();
+        t.messages(Trace::count_messages(
+            r#"[{"content":"PRIVATE"},{"arguments":"PRIVATE"}]"#,
+        ));
+        let mut m = Admission::default();
         t.admitted(&m);
-        m.reloads += 1;
+        m.lifecycle = "reload";
         t.prepared(&m, true);
         t.response(200);
         t.row.sent_us = Some(100);

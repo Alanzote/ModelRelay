@@ -1,5 +1,19 @@
 # ModelRelay status
 
+## v3.1 offline implementation and acceptance | 2026-12-21
+
+Implemented on `a76e137`. The relay defaults to serial admission. Opt-in same-profile slots share one resident and a conservative context budget. FIFO switching supports bounded grace. HTTP and pipe status expose capacity, and the tray and CLI report aggregate activity. The staged Developer preset is 128K with two predictions and 17/41 CPU expert layers. The provider fragment is repository-only. The alpha6 upgrade and rollback use the explicit `--v3-1` package selector.
+
+**Directly measured offline on Windows**
+
+- Locked offline workspace build, formatting, strict all-target Clippy, 27 Rust tests, and the separately built native plugin (9 tests) and mock (1 test) passed. Git whitespace checks passed.
+- [Stream and packaging acceptance](tests/concurrency31.py) passed 12/12 with synthetic peers. Coverage includes concurrent SSE byte isolation, admission during load, slot and KV queueing, verified journal boundaries, disconnect, malformed response and timeout isolation, drain ordering, grace expiry and cap, two-slot shutdown, diagnostics, plugin parity, config bounds and exact role rollback.
+- [Agent acceptance](tests/agent31.py) passed 13/13, including an alpha6 snapshot produced by the original binary, serial and mixed assignments, independent settlement, permits, observed file drift, preserved slot ceilings and loopback fallback. Mixed workers can overlap analysis. A writer must wait for reader settlement before edits. File and metadata snapshots are not continuous monitoring.
+- All 14 required regression suites passed. Simulation 19, native routing 6, supervised 12, diagnostics 2, operator CLI 12, operator deadlines 6, tray 1, agent3 18, skills3 1, skills CLI 27, verifier26 11, verifier27 4, OpenCode roles 7 and compatibility 3. The isolated desktop run also passed live_cli 18 and desktop_windows 9 against disposable peers. One repeat simulation run saw WinError 10053 on a partial upload. The unchanged case passed separately and the full rerun passed 19/19.
+- The initial nested Windows job prevented operator launch. Desktop reruns used a verified job-free parent and isolated control namespaces without relaxing launcher checks. The tray menu now keeps the Busy state label stable and shows phase separately. Installed OpenCode 2.6.6 failed the existing executable pin. Both suites ran with the exact pinned 2.5.1 binary from the local cache in temporary APPDATA. The original installation was unchanged.
+
+**NOT RUN** Live LM Studio inference, GPU headroom and 17-vs-19 layer comparison, live concurrency or cancellation qualification, native T3 dispatch and deferred-writer resumption, deployment, live provider changes and pilot project rollout. These require separate approval. See [decisions](DECISIONS.md) and [reproduction](TESTING.md#v31-offline-acceptance).
+
 ## v3.1 concurrency plan & evidence consolidation | 2026-12-21
 
 Recorded the [v3.1 full concurrency plan](docs/v31-concurrency.md) and ADR in [DECISIONS.md](DECISIONS.md) following two verified multi-turn pilot project simulations and tonight's live pilot project diagnostics capture. Offline implementation thread ready to launch; live qualification, deployment, and pilot project upgrades remain held for separate approval.

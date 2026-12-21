@@ -13,6 +13,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
+const V31: &str = "fa6b262849de7b8e42c20e8eccaa244b56788ecb4601e860757def2abb58f598";
+const V31_OUTPUTS: [&str; 3] = [
+    "d973b4c3bd9ca4fa323ef9b2303ef36250c5938d3529557e861200a1f7b4b3f8",
+    "8622fe70ac1c2fa1ef6102595f20500a4b6ea783390a6253eed1f8f300028d35",
+    "3240a8e1d6d718a8fb095456709aaab456acce2710d49051cbba6df0e0f79d99",
+];
 const ALPHA: &str = "30ff67f4d67097fd05235d7ad01925a0b28eae4d81aec2edd3d1ea004571527e";
 const ALPHA_OUTPUTS: [&str; 3] = [
     "694bbc77ec4153482738a00353bf36355d83de6660b3e0e0f3dcb5808597eb8f",
@@ -55,7 +61,9 @@ const V27_OUTPUTS: [&str; 3] = [
     "504629cbd03c3731c1af1a1f04c2d78f4de33a139636ded9eda277fa31b5dd74",
 ];
 fn release_pin(path: &Path) -> &'static str {
-    if path.ends_with("skills-v3-alpha6") {
+    if path.ends_with("skills-v3.1") {
+        V31
+    } else if path.ends_with("skills-v3-alpha6") {
         ALPHA
     } else {
         PIN
@@ -123,6 +131,9 @@ pub struct Project {
     /// Explicitly select the experimental v3 package
     #[arg(long)]
     alpha: bool,
+    /// Select the capacity-aware v3.1 preview between closed batches
+    #[arg(long = "v3-1", alias = "v3.1", conflicts_with = "alpha")]
+    v31: bool,
     /// Existing project root. Installation creates .opencode/skills as needed
     #[arg(default_value = ".")]
     project: PathBuf,
@@ -223,6 +234,7 @@ impl Bundle {
             return Ok(());
         }
         let expected = match self.manifest.as_str() {
+            V31 => V31_OUTPUTS,
             ALPHA => ALPHA_OUTPUTS,
             ALPHA5 => ALPHA5_OUTPUTS,
             ALPHA4 => ALPHA4_OUTPUTS,
@@ -302,7 +314,8 @@ struct Paths {
 }
 
 impl Paths {
-    fn new(project: &Path, alpha: bool) -> Result<Self> {
+    fn new(arg: &Project) -> Result<Self> {
+        let project = arg.project.as_path();
         let input = if project.is_absolute() {
             project.to_owned()
         } else {
@@ -347,7 +360,9 @@ impl Paths {
         directory(&home)?;
         let home = home.canonicalize()?;
         let state = home.join("skill-state");
-        let package = home.join(if alpha {
+        let package = home.join(if arg.v31 {
+            "skills-v3.1"
+        } else if arg.alpha {
             "skills-v3-alpha6"
         } else {
             "skills-v2.7"
@@ -355,6 +370,7 @@ impl Paths {
         if home.starts_with(&project)
             || project.starts_with(&state)
             || project.starts_with(home.join("skills-v2.7"))
+            || project.starts_with(home.join("skills-v3.1"))
             || project.starts_with(home.join("skills-v3-alpha6"))
             || project.starts_with(home.join("skills-v3-alpha5"))
             || project.starts_with(home.join("skills-v3-alpha4"))
@@ -606,6 +622,7 @@ fn installed_version(bundle: &Option<Bundle>) {
         Some(b) if b.manifest == V2_4_PIN => println!("Installed v2.4  {V2_4_PIN}"),
         Some(b) if b.manifest == V2_5_PIN => println!("Installed v2.5  {V2_5_PIN}"),
         Some(b) if b.manifest == V2_6_PIN => println!("Installed v2.6  {V2_6_PIN}"),
+        Some(b) if b.manifest == V31 => println!("Installed v3.1  {V31}"),
         Some(b) if b.manifest == ALPHA => println!("Installed v3-alpha6  {ALPHA}"),
         Some(b) if b.manifest == ALPHA5 => println!("Installed v3-alpha5  {ALPHA5}"),
         Some(b) if b.manifest == ALPHA4 => println!("Installed v3-alpha4  {ALPHA4}"),
@@ -622,10 +639,12 @@ pub fn run(action: Action) -> Result<()> {
     let arg = match &action {
         Plan(p) | Status(p) | Install(p) | Update(p) | Uninstall(p) | Rollback(p) => p,
     };
-    let paths = Paths::new(&arg.project, arg.alpha)?;
+    let paths = Paths::new(arg)?;
     println!("Skills directory  {}", paths.skills.display());
     let source = package(&paths.package)?;
-    if arg.alpha {
+    if arg.v31 {
+        println!("Available release v3.1  {V31}");
+    } else if arg.alpha {
         println!("Available release v3-alpha6  {ALPHA}");
     } else {
         println!("Available release v2.7  {PIN}");
@@ -640,18 +659,22 @@ pub fn run(action: Action) -> Result<()> {
     let old = paths.receipt(&source)?;
     if matches!(action, Update(_))
         && old.current.as_ref().is_some_and(|b| {
-            matches!(
+            let alpha = matches!(
                 b.manifest.as_str(),
                 ALPHA | ALPHA5 | ALPHA4 | ALPHA3 | ALPHA2 | ALPHA1
-            ) && !arg.alpha
-                || arg.alpha
-                    && !matches!(
-                        b.manifest.as_str(),
-                        PIN | ALPHA1 | ALPHA2 | ALPHA3 | ALPHA4 | ALPHA5 | ALPHA
-                    )
+            );
+            if arg.v31 {
+                !alpha && b.manifest != PIN && b.manifest != V31
+            } else if arg.alpha {
+                !alpha && b.manifest != PIN
+            } else {
+                alpha || b.manifest == V31
+            }
         })
     {
-        return Err("Use explicit v2.7 to Alpha upgrade or rollback".into());
+        return Err(
+            "Upgrade from v2.7 or Alpha with the explicit package flag, or use rollback".into(),
+        );
     }
     let desired = match action {
         Uninstall(_) => None,
@@ -704,7 +727,7 @@ pub fn run(action: Action) -> Result<()> {
     if answer.trim_end_matches(['\r', '\n']) != "APPLY" {
         return Err("confirmation declined".into());
     }
-    if Paths::new(&arg.project, arg.alpha)?.project != paths.project
+    if Paths::new(arg)?.project != paths.project
         || paths.receipt(&source)? != old
         || package(&paths.package)? != source
     {

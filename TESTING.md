@@ -311,3 +311,18 @@ With the isolated synthetic plugin example built as above, run `python -B tests/
 Run the v2.6 offline checks plus `python -B tests/verifier27.py -v`. Workspace Rust tests include deterministic expiry and late-wake boundaries. Check legacy compatibility, mixed schemas, changed assignment bytes, future clocks, premature staging or commit, serial dependency ordering and exact v2.6 rollback. The pilot is separate from offline acceptance.
 
 Only with explicit live approval, an idle exclusive loopback operator on port 1236 and the pinned OpenCode build, run `cargo build --release --workspace --locked --offline`, then `python -B tests/timing_pilot.py`. Each standalone Developer trial uses a disposable Git repository, isolated OpenCode environment, a narrow skill and shell allowlist and a fixed arithmetic fixture. Productive runs require a correct file and result verification. Missing-input runs must fail without edits or repeated inspection. Check READY order, tool counts, clock queries, relay request and transition deltas, wall time and correctness. Settlement identifiers are fixture values. This does not test T3 delegation or imply general performance gains. Never compare a model-loading trial directly with warm trials.
+
+## v3.1 offline acceptance
+
+On a Windows desktop outside restrictive nested jobs, run the locked offline workspace build and the mock and native builds from the existing offline instructions, including both native examples. Then run these independent suites from the repository root.
+
+```powershell
+python -B tests/concurrency31.py
+python -B tests/agent31.py
+python -B tests/isolated_controls.py --tray
+python -B tests/operator_deadlines.py
+```
+
+The stream suite builds disposable binaries with private control pipe names, including a scaled-deadline copy. All model traffic goes to owned synthetic peers. The assignment suite builds the original alpha6 snapshot writer from Git commit `a76e137` offline. Keep that commit available. Run the historical single-slot suites as specified in [the acceptance plan](docs/v31-concurrency.md). OpenCode compatibility and role delivery require the exact pinned executable. Never substitute the installed backend or a real project.
+
+For disposable packaging, render `python -B tools/render_roles_v3_1.py PATH/skills-v3.1` alongside the test CLI. Select the package explicitly with `modelrelay skills plan --v3-1 PROJECT`. The suite checks consented alpha6 upgrade and exact rollback. Keep live upgrades between closed batches and subject to separate approval.

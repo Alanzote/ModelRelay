@@ -16,7 +16,7 @@
           "name": "ModelRelay Developer",
           "capabilities": {"tools": true, "input": ["text", "image"], "output": ["text"]},
           "compatibility": {"reasoningField": "reasoning_content"},
-          "limit": {"context": 65536, "output": 32768}
+          "limit": {"context": 131072, "output": 32768}
         }
       }
     }

@@ -185,6 +185,12 @@ pub(crate) struct Profile {
     pub model: String,
     pub backend: String,
     pub context: u32,
+    #[serde(default = "one")]
+    pub max_parallel: u32,
+    #[serde(default)]
+    pub unified_kv_cache: bool,
+    #[serde(default)]
+    pub switch_grace_ms: u64,
     pub settings: Box<RawValue>,
 }
 #[derive(Deserialize, serde::Serialize)]
@@ -246,6 +252,9 @@ impl Config {
             if !backends.contains_key(p.backend.as_str())
                 || !models.contains_key(p.model.as_str())
                 || p.context == 0
+                || !(1..=4).contains(&p.max_parallel)
+                || (p.max_parallel > 1 && !p.unified_kv_cache)
+                || p.switch_grace_ms > 15000
                 || p.settings.get().len() > 60000
                 || !p.settings.get().starts_with('{')
             {
@@ -266,4 +275,8 @@ impl Config {
         }
         Ok(c)
     }
+}
+
+fn one() -> u32 {
+    1
 }

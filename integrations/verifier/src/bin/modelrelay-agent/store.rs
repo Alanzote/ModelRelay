@@ -45,7 +45,18 @@ pub fn open() -> Result<Store> {
         .read(true)
         .write(true)
         .open(dir.join("owner.lock")))?;
-    lock.try_lock().map_err(|_| "busy")?;
+    // Workers may submit simultaneously. Serialize the complete read/check/save
+    // transaction, with a bounded wait if another process stops responding.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            Err(_) => return Err("busy"),
+        }
+    }
     Ok(Store { dir, _lock: lock })
 }
 impl Store {

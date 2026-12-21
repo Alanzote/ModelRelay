@@ -22,7 +22,7 @@ pub(super) struct Peer {
 struct State {
     active: Option<TcpStream>,
     stopping: bool,
-    busy: bool,
+    predictions: u64,
     #[cfg(not(test))]
     http_worker: Option<JoinHandle<()>>,
     fault: String,
@@ -99,7 +99,7 @@ impl Peer {
     }
     pub(super) fn reset_backend(&self) {
         let mut state = self.state.lock().unwrap();
-        if state.busy {
+        if state.predictions != 0 {
             return;
         }
         state.model = None;
@@ -195,7 +195,7 @@ impl State {
             return None;
         }
         self.record(endpoint).ok()?;
-        if self.busy && matches!(endpoint, "loadModel" | "unloadModel") {
+        if self.predictions != 0 && matches!(endpoint, "loadModel" | "unloadModel") {
             return None;
         }
         if endpoint == "loadModel" {
@@ -244,7 +244,7 @@ impl State {
                 json!({"fields":fields})
             }
             "getInstanceProcessingState" => json!({
-                "status":if self.busy || self.fault == "busy" {"generating"} else {"idle"},
+                "status":if self.predictions != 0 || self.fault == "busy" {"generating"} else {"idle"},
                 "queued":u8::from(self.fault == "queued")
             }),
             "unloadModel" => {

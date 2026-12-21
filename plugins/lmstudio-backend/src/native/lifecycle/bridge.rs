@@ -9,6 +9,22 @@ use std::{
     path::Path,
 };
 
+impl Profile {
+    // Residents carry the original five fields. Only match a profile that
+    // already passed validation, including the exact complete settings maps.
+    pub(crate) fn validated_resident<'a>(
+        profiles: &'a [Self],
+        resident: &Value,
+    ) -> Option<&'a Self> {
+        let expected = Self::from_settings(
+            resident["model"].as_str()?.to_owned(),
+            resident["context"].as_u64()?.try_into().ok()?,
+            serde_json::from_value(resident["settings"].clone()).ok()?,
+        )?;
+        profiles.iter().find(|p| **p == expected)
+    }
+}
+
 fn dispatch<'p>(
     controller: &mut Controller<'p>,
     profiles: &'p [Profile],
@@ -41,12 +57,7 @@ fn dispatch<'p>(
             {
                 return Err(());
             }
-            let request = json!({
-                "model":resident["model"], "context":resident["context"],
-                "settings":resident["settings"]
-            });
-            let expected = Profile::parse(&request.to_string()).ok_or(())?;
-            let target = profiles.iter().find(|p| **p == expected).ok_or(())?;
+            let target = Profile::validated_resident(profiles, resident).ok_or(())?;
             let mut progress_ok = true;
             let changed = controller.select_as(target, id.to_owned(), &mut |pct| {
                 if progress_ok && framing::progress(output, req_id, pct).is_err() {

@@ -166,6 +166,7 @@ fn describe(view: &Snapshot) -> (String, TrayIcon, String) {
                 s.load_progress,
                 s.phase_chunks,
                 s.phase_elapsed_ms,
+                s.active,
             );
             let (name, icon) = if s.draining {
                 ("Draining".into(), TrayIcon::Pending)
@@ -398,6 +399,10 @@ impl Tray {
     }
     fn menu(&mut self, h: HWND, point: usize) -> bool {
         let (label, _, details) = self.summary();
+        let activity = label
+            .strip_prefix("Busy (")
+            .and_then(|p| p.strip_suffix(')'));
+        let state = if activity.is_some() { "Busy" } else { &label };
         let idle = self.job.is_none();
         let can_stop = matches!(&self.view,Ok(Some(s)) if !s.draining);
         let phase = match &self.view {
@@ -442,10 +447,18 @@ impl Tray {
                     AppendMenuW(menu, MF_GRAYED, 0, wide(&line).as_ptr());
                 }
             }
+            if let Some(activity) = activity {
+                AppendMenuW(
+                    menu,
+                    MF_GRAYED,
+                    0,
+                    wide(&activity.replace('&', "&&")).as_ptr(),
+                );
+            }
             for (id, text, enabled) in [
                 (
                     DETAILS,
-                    format!("&Details — {label}"),
+                    format!("&Details — {state}"),
                     self.details_window.as_ref().is_none_or(|j| j.is_finished()),
                 ),
                 (REFRESH, "&Refresh".into(), idle),
@@ -651,6 +664,7 @@ mod tests {
             load_progress: None,
             phase_chunks: 0,
             phase_elapsed_ms: 0,
+            capacity: Default::default(),
             active,
             queued,
             blocked,

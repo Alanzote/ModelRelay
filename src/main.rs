@@ -73,6 +73,7 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
                     s.load_progress,
                     s.phase_chunks,
                     s.phase_elapsed_ms,
+                    s.active,
                 )
                 .map(|p| format!(" | {p}"))
                 .unwrap_or_default();
@@ -142,6 +143,7 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
                 s.load_progress,
                 s.phase_chunks,
                 s.phase_elapsed_ms,
+                s.active,
             )
             .map(|p| format!("\nActivity: {p}"))
             .unwrap_or_default();

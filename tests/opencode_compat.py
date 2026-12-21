@@ -11,7 +11,7 @@ from fixtures.opencode_peer import peer
 
 EXE = Path(os.environ["APPDATA"]) / "npm/node_modules/@opencode/cli/bin/opencode.exe"
 PROVIDER = Path("integrations/opencode/provider-fragment.json")
-ROUTES = {"architect": 524288, "developer": 65536}
+ROUTES = {"architect": 524288, "developer": 131072}
 NATIVE = "@opencode/ai/providers/openai-compatible"
 
 

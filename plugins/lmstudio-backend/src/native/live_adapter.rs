@@ -18,7 +18,7 @@ struct Begin {
 }
 
 // The operator pins the model and all nine prediction values in relay.json.
-// Match the two reviewed SDK-derived load maps independently before connecting.
+// Match the reviewed SDK-derived load maps independently before connecting.
 fn reviewed(profile: &Profile) -> bool {
     let Some(context) = profile
         .load
@@ -31,7 +31,7 @@ fn reviewed(profile: &Profile) -> bool {
         524288 => include_str!(
             "../../../../spikes/lmstudio-readonly/tests/fixtures/architect-sdk-native.json"
         ),
-        65536 => include_str!(
+        65536 | 131072 => include_str!(
             "../../../../spikes/lmstudio-readonly/tests/fixtures/developer-sdk-native.json"
         ),
         _ => return false,
@@ -45,9 +45,20 @@ fn reviewed(profile: &Profile) -> bool {
         && load["fields"].as_array().is_some_and(|fields| {
             fields.len() == 39
                 && fields.iter().all(|f| {
-                    f["key"]
-                        .as_str()
-                        .is_some_and(|k| profile.load.get(k) == Some(&f["value"]))
+                    let Some(key) = f["key"].as_str() else {
+                        return false;
+                    };
+                    // The staged 128K preset differs from the 64K SDK map
+                    // only in these two values. Keep every other pin exact.
+                    match (context, key) {
+                        (131072, "llm.load.contextLength") => {
+                            profile.load.get(key) == Some(&json!(131072))
+                        }
+                        (131072, "llm.load.numParallelSessions") => {
+                            profile.load.get(key) == Some(&json!(2))
+                        }
+                        _ => profile.load.get(key) == Some(&f["value"]),
+                    }
                 })
         })
 }

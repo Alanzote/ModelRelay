@@ -20,6 +20,17 @@ def fields(kv):
     return json.dumps(values, sort_keys=True)
 
 
+def parallel_profile():
+    p = profile("developer")
+    p.update(context=131072, max_parallel=2, unified_kv_cache=True)
+    for item in p["settings"]["load"]["fields"]:
+        if item["key"] == "llm.load.contextLength":
+            item["value"] = 131072
+        if item["key"] == "llm.load.numParallelSessions":
+            item["value"] = 2
+    return p
+
+
 class Peer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
@@ -40,6 +51,7 @@ class Peer(socketserver.ThreadingTCPServer):
         self.chat_reply = None
         self.response_chunks = None
         self.load_delay = 0
+        self.parallel = False
 
     def handle_error(self, request, client_address):
         import sys
@@ -82,8 +94,9 @@ class Handler(socketserver.StreamRequestHandler):
                 layer, = p["loadConfigStack"]["layers"]
                 assert layer["layerName"] == "apiOverride"
                 s.load = layer["config"]
-                assert fields(s.load) in [fields(profile(k)["settings"]["load"])
-                                          for k in ("architect", "developer")]
+                developer = parallel_profile() if s.parallel else profile("developer")
+                assert fields(s.load) in (fields(profile("architect")["settings"]["load"]),
+                                          fields(developer["settings"]["load"]))
                 s.info = dict(type="llm", modelKey=p["modelKey"], identifier=p["identifier"],
                               instanceReference=f"resident-{idx}", deviceIdentifier=None)
                 if s.load_delay:
