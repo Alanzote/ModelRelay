@@ -47,3 +47,34 @@ With LM Studio initially absent, the disposable operator reported ready 4.250 se
 Two Developer streams generated while a third queued. During disconnect one slot drained while its sibling generated. Two warm follow-ups ran before Architect and the next Developer waited through the switch. After returning to Developer the relay reported two transitions and zero reserved tokens at idle. Stop began with two generating slots at 82.657 seconds. Both completed with 128 chunks each. Across 14 attempts, 13 finished and one cancellation settled. At 89.563 seconds the operator verified empty residency and listener shutdown. The completion hash matched the journal. Native history showed three verified load and unload cycles ending empty. The test-owned app exited normally and no test listeners or workers remained.
 
 Whole-device sampling roughly every 0.35 seconds peaked at 22,126 MiB during Developer, leaving 2,438 MiB nominal headroom. This is 1,216 MiB more headroom than the earlier 17/41 operator run. Desktop usage, sampling and synthetic inputs can vary. The isolated long-input cases above remain the only long-context measurements. No installed settings changed. Content-free records are under the ignored local/v31-cpu19-live directory.
+
+## Repeat launches and sustained traffic on 19/41
+
+Used the same pinned disposable release binaries and two-slot Developer profile as the preceding run, now recorded in `8c63595`. Each launch started with the application and listeners absent. These were cold application processes on a running Windows desktop. The OS file cache was left intact. Times below include starting the operator and querying status.
+
+| Launch | Ready (s) | First output (s) | Outcome |
+|---|---:|---:|---|
+| 1 | 4.360 | 19.188 | Three completions and verified drain |
+| 2 | 4.609 | 19.469 | Three completions and verified drain |
+| 3 | 4.375 | 19.485 | Cold request succeeded, later oversized input blocked the run |
+| 4 with recovery | 5.485 | 20.313 | Empty service verified before admission |
+
+No launch needed a harness delay or inference retry. The first two stopped while two streams were generating. Both journals sealed and matched their receipts.
+
+### Oversized input and recovery
+
+The third launch reached 16 completed streams and one settled disconnect before the harness supplied 192,049 tokens to a 131,072-token Developer context. The native backend returned HTTP 400 for context overflow. The relay blocked, the queued sibling received HTTP 503 and normal stop could not certify unload. The conservative reservation saturates at the profile limit to permit one large request alone. It cannot enforce an exact tokenizer limit. Keep sufficient room for formatting and output.
+
+Repeated inventory checks found only the test-owned third instance, idle with zero queued work. After verifying process ownership and connection state, the operator conducting the test unloaded that exact instance, verified empty inventory twice and exited the application normally. The next cold startup verified fresh empty residency and wrote a recovery receipt whose hash matched the preserved journal. The corrected run used new inputs. No failed request was replayed.
+
+### Sustained run after recovery
+
+**Passed for in-context synthetic traffic.** The fourth launch lasted 832.781 seconds including startup and shutdown. After the initial concurrency and grace checks, the timed workload ran 738.734 seconds including a short paired warm-up and four complete ten-request rounds. The harness finished the current round after crossing ten minutes.
+
+Each round verified overlapping output from two Developer streams with a third queued. A roughly 120K request held a reservation of 121,029 tokens. A roughly 72K request queued despite a free slot and produced output after the first finished. Each round also verified a disconnect draining alongside generation, a long Architect request with Developer waiting, and warm Developer reuse. Each round ended with zero active, queued and reserved tokens.
+
+Across the entire fourth launch, 51 requests completed with terminal SSE evidence and five intentional disconnects settled independently. The relay recorded one startup, ten switches and 45 reuses. Both final streams finished during stop. All 11 native cycles recorded load, verification, unload and empty inventory. The completion receipt matched the journal. The test-owned application exited normally.
+
+**VRAM.** Across 2,276 whole-device samples, peak usage was 23,395 MiB and peak reported GPU temperature was 74.95 °C. The second sampler started during round two and collected 886 direct free-memory readings. At the same peak it reported **748 MiB free** and 422 MiB reserved by the driver. Total minus used was 1,169 MiB. Independently rounded GPU counters can differ by 1 MiB. The earlier short-run figures are nominal margins and overstate allocatable memory. Between-load usage varied across rounds, so the change cannot be attributed solely to inference. Sampling can miss transient peaks.
+
+Keep 19/41 for now. This result covers one RTX 4090 and one synthetic workload window. It gives no minimum free-memory guarantee under other desktop loads. No integrated T3 or project rollout was attempted. Local counters and samples are under the ignored v31-repeat1 through v31-repeat3 directories.

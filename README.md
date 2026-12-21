@@ -1,6 +1,6 @@
 # ModelRelay
 
-[v3.1 concurrency](docs/v31-concurrency.md) is available for offline evaluation. Profiles default to one slot and no switch grace. The staged two-slot Developer profile and OpenCode fragment require separate live qualification before deployment. See [offline acceptance](TESTING.md#v31-offline-acceptance).
+[v3.1 concurrency](docs/v31-concurrency.md) defaults to one slot and no switch grace. The [19/41 two-slot Developer profile](reference/lmstudio/qwen4-q6-128k-p2-cpu19.load.json) passed [disposable live qualification](docs/v31-live.md#repeat-launches-and-sustained-traffic-on-1941) with limited VRAM headroom. Deployment and integrated agent testing remain separate. See [offline acceptance](TESTING.md#v31-offline-acceptance).
 
 [Developer parallel benchmark](docs/parallel-comparison.md) compares one and two prediction slots in an isolated engine and saves paired CSV and JSON reports.
 

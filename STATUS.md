@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## v3.1 repeated startup and sustained qualification | 2026-12-21
+
+**19/41 selected.** Four fresh application launches produced immediate-request output in 19.188–20.313 seconds from launch, including one verified recovery. The [live qualification report](docs/v31-live.md#repeat-launches-and-sustained-traffic-on-1941) records a 12-minute 19-second mixed workload, ten switches, 51 complete streams and five intentional cancellations across the successful run. Final drain, empty inventory and history hashes verified.
+
+**Limits.** Direct free VRAM fell to 748 MiB. The earlier 2,438 MiB figure was total minus used during a shorter run. A separate oversized input in the first sustained attempt exceeded context and blocked the operator. Recovery verified before the fresh in-context trial. Native agent dispatch and deployment remain NOT RUN. No installed files changed.
+
 ## v3.1 cold startup and 19/41 live qualification | 2026-12-21
 
 **Passed one cold process launch and a 14-request disposable operator run.** The native plugin now waits for a unique local model catalog entry before readiness. With the [19/41 map](reference/lmstudio/qwen4-q6-128k-p2-cpu19.load.json), immediate inference succeeded without a harness delay. Peak sampled GPU usage was 22,126 of 24,564 MiB, leaving 2,438 MiB. See the [live report](docs/v31-live.md#cold-start-with-1941-cpu-expert-layers) for timing, concurrency and cleanup evidence.
