@@ -170,6 +170,8 @@ Run `python -B tests/live_cli.py -v` for [direct startup acceptance](tests/live_
 
 The [independent acceptance suite](tests/supervised.py) builds a fresh configuration against an [owned single-port HTTP and WebSocket peer](tests/supervised_peer.py). The offline entry point builds the dedicated native-live example. No test selects an installed backend. Coverage includes refusal before contact, cross-directory collision, one-time admission, expiry, startup residency, ordered routing, stream fidelity, cancellation, mismatched maps, lost replies, invalid completion, redaction and a blocked gate.
 
+With the same builds, run `python -B tests/cold_catalog.py` to check delayed indexing, deadline expiry, ambiguous or remote matches and exact 128K dual-slot profile admission. The delayed case requires one load for the first prediction and no load before it.
+
 The [supervised runbook](docs/m3-supervised-qualification.md) covers separate live approval, limits and P07 restoration. Never substitute live endpoints into the offline entry point.
 
 ## Optional OpenCode compatibility

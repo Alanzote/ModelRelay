@@ -37,3 +37,13 @@ The first cold process reported ready but the native load channel explicitly ret
 - Sampled peak was 23,342 MiB with Developer through LM Studio, leaving 1,222 MiB nominal headroom. Sampling ran about every 0.35 seconds. The test-owned background app exited normally. No test listeners or engine workers remained.
 
 The content-free local event and GPU records are in the ignored v31-live-20261221 directory. This run did not qualify a 19-layer native profile, sustained mixed workloads, a live malicious or malformed stream, native T3 dispatch or project deployment. Keep the staged profile unchanged pending a separately reviewed native map and live comparison.
+
+## Cold start with 19/41 CPU expert layers
+
+A follow-up release build based on 07a14a9 included the native catalog check and the [reviewed profile](../reference/lmstudio/qwen4-q6-128k-p2-cpu19.load.json). Developer retained 131,072 context, two slots, unified q8_0 K/V and 1,500 ms grace. Only the expert ratio changed from the earlier dual-slot map. Architect was unchanged.
+
+With LM Studio initially absent, the disposable operator reported ready 4.250 seconds after launch. The harness submitted the first synthetic request immediately after checking status. First output arrived at 19.125 seconds from launch and the 32-chunk stream finished at 19.594 seconds. There was no fixed indexing delay or load retry. This single successful launch cannot establish how frequently indexing lags the listener. The offline peer independently forced that ordering.
+
+Two Developer streams generated while a third queued. During disconnect one slot drained while its sibling generated. Two warm follow-ups ran before Architect and the next Developer waited through the switch. After returning to Developer the relay reported two transitions and zero reserved tokens at idle. Stop began with two generating slots at 82.657 seconds. Both completed with 128 chunks each. Across 14 attempts, 13 finished and one cancellation settled. At 89.563 seconds the operator verified empty residency and listener shutdown. The completion hash matched the journal. Native history showed three verified load and unload cycles ending empty. The test-owned app exited normally and no test listeners or workers remained.
+
+Whole-device sampling roughly every 0.35 seconds peaked at 22,126 MiB during Developer, leaving 2,438 MiB nominal headroom. This is 1,216 MiB more headroom than the earlier 17/41 operator run. Desktop usage, sampling and synthetic inputs can vary. The isolated long-input cases above remain the only long-context measurements. No installed settings changed. Content-free records are under the ignored local/v31-cpu19-live directory.

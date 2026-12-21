@@ -66,7 +66,7 @@ class Lifetime(unittest.TestCase):
                         self.exercise(cli, mode)
                         if mode == "deny":
                             self.assertFalse(find(CLASS))
-                            self.assertEqual(peer.sessions, 0)
+                            self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
                             self.assertFalse((cli.parent / "runs").exists())
             finally:
                 h = find(CLASS)

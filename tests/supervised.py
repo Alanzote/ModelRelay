@@ -87,7 +87,7 @@ class Supervised(unittest.TestCase):
         with setup() as (s, argv):
             for args in [argv[:3] + ["0"*64] + argv[4:], [CLI, "simulate", argv[2]]]:
                 reject(args)
-            self.assertEqual(s.sessions, 0)
+            self.assertEqual((s.sessions, s.catalog_sessions), (0, 0))
             with running(argv) as c:
                 self.assertEqual(c.get("/health")["mode"], "qualification")
                 self.assertEqual(c.get()["attempts"], 0)
@@ -109,7 +109,7 @@ class Supervised(unittest.TestCase):
                 self.assertFalse(proc.stdout)
                 self.assertIn(b"error:", proc.stderr)
                 self.assertFalse((argv[2] / ".modelrelay").exists())
-                self.assertEqual(s.sessions, 0)
+                self.assertEqual((s.sessions, s.catalog_sessions), (0, 0))
 
     def test_refuse_foreign_instance(self):
         with setup() as (s, argv):
@@ -137,7 +137,7 @@ class Supervised(unittest.TestCase):
             path.write_bytes(json.dumps(cfg).encode())
             argv[3] = hashlib.sha256(path.read_bytes()).hexdigest()
             reject(argv)
-            self.assertEqual(s.sessions, 0)
+            self.assertEqual((s.sessions, s.catalog_sessions), (0, 0))
         with setup() as (s, argv):
             argv[5] = "1"
             proc = subprocess.run(argv, timeout=5, capture_output=True)

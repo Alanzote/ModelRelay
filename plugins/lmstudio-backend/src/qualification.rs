@@ -5,6 +5,7 @@ mod http_request;
 mod profile;
 use profile::Profile;
 mod native {
+    #[cfg(not(test))]
     #[path = "fixture_adapter.rs"]
     mod adapter;
     pub(crate) mod lifecycle;

@@ -74,7 +74,7 @@ class Window(unittest.TestCase):
             self.assertIn(b"hard-linked", result.stderr)
             self.assertIn(b"standalone", result.stderr)
             self.assertFalse(Path(str(path) + ".consumed").exists())
-            self.assertEqual(peer.sessions, 0)
+            self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
 
     def test_second_terminal_stop_releases_bridge(self):
         with setup() as (s, argv):
@@ -110,7 +110,7 @@ class Window(unittest.TestCase):
                 result = subprocess.run(cmd, timeout=6, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(Path(str(path)+".consumed").exists())
-                self.assertEqual(s.sessions, 0)
+                self.assertEqual((s.sessions, s.catalog_sessions), (0, 0))
 
     def test_raw_stream_then_switch_and_single_use(self):
         with setup() as (s, argv):

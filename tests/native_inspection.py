@@ -69,6 +69,10 @@ def send_frame(conn, data):
 def handshake(conn, reader, mode):
     if reader.readline(4096) != b"GET /llm HTTP/1.1\r\n":
         raise AssertionError("wrong namespace")
+    finish_handshake(conn, reader, mode)
+
+
+def finish_handshake(conn, reader, mode):
     headers = {}
     while True:
         line = reader.readline(4096)

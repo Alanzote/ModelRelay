@@ -48,8 +48,7 @@ fn reviewed(profile: &Profile) -> bool {
                     let Some(key) = f["key"].as_str() else {
                         return false;
                     };
-                    // The staged 128K preset differs from the 64K SDK map
-                    // only in these two values. Keep every other pin exact.
+                    // Only the two reviewed 128K/2 expert splits are eligible.
                     match (context, key) {
                         (131072, "llm.load.contextLength") => {
                             profile.load.get(key) == Some(&json!(131072))
@@ -57,10 +56,50 @@ fn reviewed(profile: &Profile) -> bool {
                         (131072, "llm.load.numParallelSessions") => {
                             profile.load.get(key) == Some(&json!(2))
                         }
+                        (131072, "llm.load.numCpuExpertLayersRatio") => {
+                            let ratio = profile.load.get(key);
+                            ratio == Some(&f["value"]) || ratio == Some(&json!(19.0_f64 / 41.0))
+                        }
                         _ => profile.load.get(key) == Some(&f["value"]),
                     }
                 })
         })
+}
+
+// Listener availability can precede indexing on cold startup. Poll only
+// the read-only catalog, never retry a load or an ambiguous exchange.
+fn wait_for_model(endpoint: SocketAddr, key: &str, until: Instant) -> Result<(), ()> {
+    let mut catalog = super::wire::connect_namespace(endpoint, "system")?;
+    loop {
+        let now = Instant::now();
+        if now >= until {
+            return Err(());
+        }
+        *catalog.deadline() = until.min(now + super::wire::TIMEOUT);
+        let models = catalog.rpc("listDownloadedModels", None)?;
+        let mut found = false;
+        for item in models.as_array().ok_or(())? {
+            let candidate = item["modelKey"]
+                .as_str()
+                .filter(|k| !k.is_empty())
+                .ok_or(())?;
+            if candidate == key {
+                if found
+                    || item["type"] != "llm"
+                    || item.get("deviceIdentifier") != Some(&Value::Null)
+                {
+                    return Err(());
+                }
+                found = true;
+            }
+        }
+        if found && Instant::now() < until {
+            return Ok(());
+        }
+        std::thread::sleep(
+            Duration::from_millis(250).min(until.saturating_duration_since(Instant::now())),
+        );
+    }
 }
 
 pub(super) struct Adapter {
@@ -118,6 +157,13 @@ impl Adapter {
         {
             return Err(());
         }
+        // Stay inside the host's 15-second begin deadline.
+        let until = Instant::now() + Duration::from_secs(12);
+        wait_for_model(
+            b.endpoint,
+            &d.model,
+            limits.map_or(until, |(end, _)| end.min(until)),
+        )?;
         self.limits = limits;
         Ok((b.endpoint, json!({"endpoint":b.endpoint,"run":self.run})))
     }

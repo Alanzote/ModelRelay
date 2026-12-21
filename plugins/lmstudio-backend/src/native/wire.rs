@@ -21,6 +21,10 @@ pub(super) struct Identity {
 }
 
 pub(super) fn connect(endpoint: SocketAddr) -> Result<Client, ()> {
+    connect_namespace(endpoint, "llm")
+}
+
+pub(super) fn connect_namespace(endpoint: SocketAddr, namespace: &str) -> Result<Client, ()> {
     if endpoint.ip() != Ipv4Addr::LOCALHOST || endpoint.port() == 0 {
         return Err(());
     }
@@ -38,7 +42,7 @@ pub(super) fn connect(endpoint: SocketAddr) -> Result<Client, ()> {
         .max_message_size(Some(MAX_MESSAGE_BYTES));
     // The single handshake API never follows redirects.
     let (mut ws, _) = tungstenite::client::client_with_config(
-        format!("ws://{endpoint}/llm"),
+        format!("ws://{endpoint}/{namespace}"),
         stream,
         Some(config),
     )
@@ -100,7 +104,7 @@ impl Client {
         Ok(id)
     }
 
-    fn rpc(&mut self, endpoint: &str, reference: Option<&str>) -> Result<Value, ()> {
+    pub(super) fn rpc(&mut self, endpoint: &str, reference: Option<&str>) -> Result<Value, ()> {
         let id = self.sequence()?;
         let mut request = json!({"type":"rpcCall","callId":id,"endpoint":endpoint});
         // listLoaded omits parameter entirely.

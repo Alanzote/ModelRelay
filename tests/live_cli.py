@@ -88,7 +88,7 @@ class Direct(unittest.TestCase):
     def test_internal_verb_does_not_authorize_execution(self):
         with package() as (peer, cli, live):
             invoke(cli, "__operator", "0-0000000000000000")
-            self.assertEqual(peer.sessions, 0)
+            self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
             self.assertFalse((live.parent / "runs").exists())
 
     def test_start_does_not_wait_for_input(self):
@@ -117,7 +117,7 @@ class Direct(unittest.TestCase):
             text = invoke(cli, "doctor", "--port", "0", success=True)
             for word in ("deep", "fast", "sha-256", "idle", "identifier", "stop"):
                 self.assertIn(word, text)
-            self.assertEqual(peer.sessions, 0)
+            self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
             self.assertFalse(list(live.parent.glob("runs/*")))
             self.assertFalse((live / ".modelrelay").exists())
 
@@ -133,7 +133,7 @@ class Direct(unittest.TestCase):
                 path.write_bytes(data)
             live.rename(cli.parent / "other")
             self.assertIn("live", invoke(cli, "doctor", "--port", "0"))
-            self.assertEqual(peer.sessions, 0)
+            self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
 
     def test_occupied_port_before_plugin(self):
         with package() as (peer, cli, _), socket.socket() as listener:
@@ -143,7 +143,7 @@ class Direct(unittest.TestCase):
             port = str(listener.getsockname()[1])
             for action in ("doctor", "start"):
                 self.assertIn(port, invoke(cli, action, "--port", port))
-            self.assertEqual(peer.sessions, 0)
+            self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
 
     def test_foreign_resident_untouched(self):
         with package() as (peer, cli, _):

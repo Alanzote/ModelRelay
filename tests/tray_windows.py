@@ -180,7 +180,7 @@ class Tray(unittest.TestCase):
                 post(self.h, register("TaskbarCreated"), 0, 0)
                 post(self.h, 0x111, 3, 0)  # Untrusted WM_COMMAND must not start.
                 self.click("refresh", "stopped")
-                self.assertEqual(peer.sessions, 0)
+                self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
                 self.click("start", "stopped")
                 self.click("details", "running")
                 row = self.status()

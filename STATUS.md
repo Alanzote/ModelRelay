@@ -1,5 +1,13 @@
 # ModelRelay status
 
+## v3.1 cold startup and 19/41 live qualification | 2026-12-21
+
+**Passed one cold process launch and a 14-request disposable operator run.** The native plugin now waits for a unique local model catalog entry before readiness. With the [19/41 map](reference/lmstudio/qwen4-q6-128k-p2-cpu19.load.json), immediate inference succeeded without a harness delay. Peak sampled GPU usage was 22,126 of 24,564 MiB, leaving 2,438 MiB. See the [live report](docs/v31-live.md#cold-start-with-1941-cpu-expert-layers) for timing, concurrency and cleanup evidence.
+
+**Offline** — Four catalog tests and 12 concurrency tests passed, along with native inspection, routing, supervised, diagnostics, CLI, desktop and tray regressions. Workspace and plugin formatting, strict Clippy and locked offline Rust tests passed.
+
+**NOT RUN** — Repeated cold-start reliability, sustained mixed workloads, native agent dispatch and deployment. Installed profiles, binaries and integrations are unchanged.
+
 ## v3.1 live qualification and VRAM comparison | 2026-12-21
 
 **Directly measured on d364e94.** The [live report](docs/v31-live.md) records 30 isolated engine requests and a disposable 14-request operator run with 13 completed SSE responses and one independently drained disconnect. The first cold-start attempt failed before inference with a missing-model error. Native recovery and the subsequent indexed run both verified. Cold-start model availability remains a rollout risk.

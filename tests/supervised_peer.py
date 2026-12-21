@@ -6,7 +6,7 @@ import threading
 import time
 from contextlib import contextmanager
 
-from native_inspection import handshake, read_frame, send_frame, profile, PREDICTION
+from native_inspection import finish_handshake, read_frame, send_frame, profile, PREDICTION
 
 EVENTS = (b'data: {"choices":[{"delta":{"reasoning_content":"step"}}]}\n\n'
           b'data: {"choices":[{"delta":{"tool_calls":[{"id":"call_7","index":0}]}}]}\n\n'
@@ -20,12 +20,14 @@ def fields(kv):
     return json.dumps(values, sort_keys=True)
 
 
-def parallel_profile():
+def parallel_profile(layers=17):
     p = profile("developer")
     p.update(context=131072, max_parallel=2, unified_kv_cache=True)
     for item in p["settings"]["load"]["fields"]:
         if item["key"] == "llm.load.contextLength":
             item["value"] = 131072
+        if item["key"] == "llm.load.numCpuExpertLayersRatio":
+            item["value"] = layers / 41
         if item["key"] == "llm.load.numParallelSessions":
             item["value"] = 2
     return p
@@ -43,7 +45,11 @@ class Peer(socketserver.ThreadingTCPServer):
         self.calls = []
         self.ids = []
         self.errors = []
-        self.sessions = 0
+        self.sessions = 0  # Continuous /llm lifecycle sessions only
+        self.catalog_sessions = 0
+        self.catalog_queries = 0
+        self.layers = 17
+        self.catalog = lambda: [dict(type="llm", modelKey=self.model_key, deviceIdentifier=None)]
         self.fault = ""
         self.release = threading.Event()
         self.disconnect = threading.Event()
@@ -72,8 +78,21 @@ class Handler(socketserver.StreamRequestHandler):
 
     def native(self):
         s = self.server
+        line = self.rfile.readline(4096)
+        if line == b"GET /system HTTP/1.1\r\n":
+            s.catalog_sessions += 1
+            finish_handshake(self.connection, self.rfile, "")
+            seq = 0
+            while self.rfile.peek(1):
+                req = read_frame(self.rfile)
+                assert req == dict(type="rpcCall", endpoint="listDownloadedModels", callId=seq)
+                s.catalog_queries += 1
+                send_frame(self.connection, dict(type="rpcResult", callId=seq, result=s.catalog()))
+                seq += 1
+            return
         s.sessions += 1
-        handshake(self.connection, self.rfile, "")
+        assert line == b"GET /llm HTTP/1.1\r\n"
+        finish_handshake(self.connection, self.rfile, "")
         seq = 0
         while self.rfile.peek(1):
             if self.rfile.peek(1)[0] == 136:
@@ -94,7 +113,7 @@ class Handler(socketserver.StreamRequestHandler):
                 layer, = p["loadConfigStack"]["layers"]
                 assert layer["layerName"] == "apiOverride"
                 s.load = layer["config"]
-                developer = parallel_profile() if s.parallel else profile("developer")
+                developer = parallel_profile(s.layers) if s.parallel else profile("developer")
                 assert fields(s.load) in (fields(profile("architect")["settings"]["load"]),
                                           fields(developer["settings"]["load"]))
                 s.info = dict(type="llm", modelKey=p["modelKey"], identifier=p["identifier"],

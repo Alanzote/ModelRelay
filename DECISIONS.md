@@ -1,5 +1,11 @@
 # Architecture decisions
 
+## Native cold startup and 19-layer profile | 2026-12-21
+
+The native-live adapter checks the read-only system catalog before opening its lifecycle session. Both routes must already name the same model. Require a unique exact local LLM match. Poll an absent key every 250 ms for up to 12 seconds within the host's 15-second begin window, respecting earlier qualification expiry. Reject ambiguous matches, malformed replies and transport failures. Keep the separate residency and idle checks. Never replay a load or inference.
+
+Allow the reviewed 19/41 CPU expert ratio alongside 17/41 only for the pinned 131,072-context, two-session map. Keep the earlier presets and installed defaults unchanged. The extra measured memory margin makes 19/41 the preferred candidate for further workload trials.
+
 ## v3.1 offline implementation choices | 2026-12-21
 
 - One mutex protects the FIFO, resident state, slot phases, reservations and metrics. Backend IPC runs outside it. The first lease verifies the resident and opens Serving. Concurrent leases reuse its instance. Non-final releases decrement the count under the same lock that elects the final verifier. Blocking is permanent and independent of outstanding sibling leases. The existing journal format and valid transitions are unchanged.

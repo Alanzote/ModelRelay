@@ -51,7 +51,7 @@ class Desktop(unittest.TestCase):
             configure(live, self.fixture)
             invoke(cli, "start", "--port", "0")
             self.assertFalse((self.fixture.parent / "launched").exists())
-            self.assertEqual(peer.sessions, 0)
+            self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
             self.assertFalse(list(cli.parent.glob("runs/*")))
 
     def test_pin_drift(self):
@@ -64,7 +64,7 @@ class Desktop(unittest.TestCase):
             invoke(cli, "doctor", "--port", "0")
             invoke(cli, "start", "--port", "0")
             self.assertFalse(list(cli.parent.glob("runs/*")))
-            self.assertEqual(peer.sessions, 0)
+            self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
 
     def test_cold_then_attach(self):
         with package() as (peer, cli, live):
@@ -109,7 +109,7 @@ class Desktop(unittest.TestCase):
                     pins["desktop"]["launch_args"] = flags
                     file.write_text(json.dumps(pins))
                     invoke(cli, "doctor", "--port", "0")
-            self.assertEqual(peer.sessions, 0)
+            self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
 
     def test_interrupted_service_recovery(self):
         with package() as (peer, cli, live):
