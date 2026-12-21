@@ -1,5 +1,13 @@
 # ModelRelay status
 
+## v3.1 deployed for pilot project testing | 2026-12-21
+
+S11 was accepted with no pending work before and after the upgrade. With the operator stopped, installed the exact qualified CLI and native-live plugin, the 19/41 Developer preset, the release tray launcher and the v3.1 agent in the operator and user bin. The separate legacy verifier was left in place. Only the ModelRelay Developer context changed in the user OpenCode provider, from 65,536 to 131,072. pilot project skill transaction 14 upgraded Architect, Coordinator and Developer from alpha6 to v3.1. Verified all three against the pinned bundle, all unrelated skill bytes unchanged and a clean pilot project Git tree.
+
+Defender reported no threats in staging. Doctor, backup and deployment hashes passed. The installed operator and tray started on the desktop. The pilot project agent verified two Developer slots, one writer, one resident and a shared 131,072 context with 1,500 ms Developer grace. Architect remains serial at 524,288. Initial state was idle, empty, unblocked and diagnostics off. The user reported opening a browser and a related app during qualification. The GPU measurements are whole-device and cannot establish per-process attribution.
+
+Rollback materials are in the ignored local/backup-before-v31-a352808 directory. Between closed batches, stop the operator and tray, use the current CLI's skills rollback with `--v3-1` for transaction 14, and check installed hashes against the backup manifest before restoring owned files. Preserve run journals and skill receipts. **NOT RUN** — a pilot project task or diagnostic capture on this deployment. Reload the installed Architect skill in a fresh session before starting work.
+
 ## v3.1 repeated startup and sustained qualification | 2026-12-21
 
 **19/41 selected.** Four fresh application launches produced immediate-request output in 19.188–20.313 seconds from launch, including one verified recovery. The [live qualification report](docs/v31-live.md#repeat-launches-and-sustained-traffic-on-1941) records a 12-minute 19-second mixed workload, ten switches, 51 complete streams and five intentional cancellations across the successful run. Final drain, empty inventory and history hashes verified.
