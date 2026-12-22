@@ -10,7 +10,7 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
-FIXTURES = Path("spikes/lmstudio-readonly/tests/fixtures")
+FIXTURES = Path("plugins/lmstudio-backend/fixtures")
 PLUGIN = Path("local/lmstudio-plugin/debug/lmstudio-backend.exe")
 CLI = Path("target/debug/modelrelay.exe")
 RESIDENT = json.loads((FIXTURES / "residents.json").read_bytes())["result"][0]

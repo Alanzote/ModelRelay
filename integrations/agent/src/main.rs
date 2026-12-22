@@ -1,5 +1,5 @@
 //! Passive project-local contract operations. Only native agents dispatch work.
-use modelrelay_verify::{Result, git, pin, require};
+use modelrelay_agent::{Result, git, pin, require};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{

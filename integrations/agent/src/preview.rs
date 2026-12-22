@@ -5,7 +5,7 @@ pub fn capture(t: &Task) -> Images {
     let mut texts = Images::new();
     for name in &t.preview_paths {
         let path = Path::new(name);
-        if modelrelay_verify::regular(name).is_err() {
+        if modelrelay_agent::regular(name).is_err() {
             continue;
         }
         if let Ok(meta) = path.metadata()

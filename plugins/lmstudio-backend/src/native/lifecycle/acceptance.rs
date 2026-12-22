@@ -5,11 +5,11 @@ use std::{fs, path::PathBuf};
 
 const ARCHITECT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../spikes/lmstudio-readonly/tests/fixtures/architect-sdk-native.json"
+    "/fixtures/architect-sdk-native.json"
 ));
 const DEVELOPER: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../spikes/lmstudio-readonly/tests/fixtures/developer-sdk-native.json"
+    "/fixtures/developer-sdk-native.json"
 ));
 
 fn profile(native: &str, context: u32) -> Profile {

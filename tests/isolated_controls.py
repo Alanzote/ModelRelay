@@ -12,7 +12,7 @@ def copy_operator_sources(root):
     """Keep disposable builds on the same Windows packaging path as the CLI."""
     for name in ("Cargo.toml", "Cargo.lock", "build.rs"):
         shutil.copyfile(name, root / name)
-    for name in ("src", "resources/windows", "integrations/verifier",
+    for name in ("src", "resources/windows", "integrations/agent",
                  "contracts/monitor", "plugins/windows-monitor"):
         shutil.copytree(name, root / name)
 
@@ -46,7 +46,7 @@ def main():
             dest = root / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(name, dest)
-        fixtures = "spikes/lmstudio-readonly/tests/fixtures"
+        fixtures = "plugins/lmstudio-backend/fixtures"
         shutil.copytree(fixtures, root / fixtures)
         isolate_control(root)
         subprocess.run(["cargo", "build", "--locked", "--offline", "--target-dir", "target"],

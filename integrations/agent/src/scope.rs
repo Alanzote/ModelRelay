@@ -1,5 +1,5 @@
 use super::*;
-use modelrelay_verify::{git_input, regular, safe};
+use modelrelay_agent::{git_input, regular, safe};
 use std::collections::BTreeSet;
 
 #[derive(Deserialize, Serialize)]

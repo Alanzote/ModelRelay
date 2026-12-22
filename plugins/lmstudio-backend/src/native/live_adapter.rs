@@ -28,12 +28,8 @@ fn reviewed(profile: &Profile) -> bool {
         return false;
     };
     let native = match context {
-        524288 => include_str!(
-            "../../../../spikes/lmstudio-readonly/tests/fixtures/architect-sdk-native.json"
-        ),
-        65536 | 131072 => include_str!(
-            "../../../../spikes/lmstudio-readonly/tests/fixtures/developer-sdk-native.json"
-        ),
+        524288 => include_str!("../../fixtures/architect-sdk-native.json"),
+        65536 | 131072 => include_str!("../../fixtures/developer-sdk-native.json"),
         _ => return false,
     };
     let Ok(load) = serde_json::from_str::<Value>(native) else {

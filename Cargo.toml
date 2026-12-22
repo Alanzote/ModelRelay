@@ -1,7 +1,7 @@
 [workspace]
-members = ["integrations/verifier", "contracts/monitor", "plugins/windows-monitor"]
+members = ["integrations/agent", "contracts/monitor", "plugins/windows-monitor"]
 resolver = "3"
-exclude = ["fixtures/mock-backend", "plugins/lmstudio-backend", "spikes/http-transport", "spikes/lmstudio-readonly"]
+exclude = ["fixtures/mock-backend", "plugins/lmstudio-backend"]
 
 [package]
 name = "modelrelay"
