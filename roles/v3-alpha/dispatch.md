@@ -1,4 +1,0 @@
-## Dispatcher
-
-For each implementation worker use settle ASSIGNMENT FILE after native settlement with observed native and child IDs, dispatch and finish UTC seconds, route, actual full skill hash, ordered events, pending count and settled status. Never fabricate events or copy the expected hash as observation. On failed or cancelled work preserve effects, record block ASSIGNMENT and escalate to root. Check state before advancing. Never override an approval.
-Keep research separate. Dispatch one read-only Architect leaf directly or a research Coordinator for multiple leaves, all on Architect route. Use bounded native briefs with scope, exclusions, sources, hash, dependencies and evidence. Research Coordinator forwards the root Architect hash to leaves. No implementation CLI for research. Require native settlement and root corroboration of findings before implementation.

@@ -7,6 +7,7 @@ use std::{
     env, fs,
     io::Write,
     path::{Component, Path, PathBuf},
+    sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
 mod capacity;
@@ -17,9 +18,13 @@ mod store;
 use contract::*;
 use scope::*;
 const SCHEMA: &str = "v3-alpha";
-const HASH_V32: &str = "b0e33694a2d723a6a554fd1ec66f0dff8a55aa9e8ca58bc7000441fbd9f6519e";
 const HASH_V31: &str = "3240a8e1d6d718a8fb095456709aaab456acce2710d49051cbba6df0e0f79d99";
 const HASH: &str = "10e046f8d886a2bafd452d5598afeb1def8671c1c099478c2745fc8bdd09514b";
+
+fn current_developer_hash() -> &'static str {
+    static HASH_CURRENT: OnceLock<String> = OnceLock::new();
+    HASH_CURRENT.get_or_init(modelrelay_skills::developer_sha256)
+}
 
 pub struct AgentError {
     pub code: &'static str,
@@ -164,7 +169,8 @@ fn detect_v32_skill() -> Option<String> {
         return None;
     }
     let bytes = fs::read(p).ok()?;
-    (sha256_bytes(&bytes).as_deref() == Some(HASH_V32)).then(|| HASH_V32.to_owned())
+    let expected = current_developer_hash();
+    (sha256_bytes(&bytes).as_deref() == Some(expected)).then(|| expected.to_owned())
 }
 // Only the activation caller sees this one-use capability. The worker receives dispatch alone.
 fn issue_permit() -> Result<String> {

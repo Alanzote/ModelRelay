@@ -170,25 +170,20 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
         self.deliver(ROLES, ("architect", "coordinator", "developer", "architect"), 2)
 
     def test_research_skill_delivery_stays_on_architect(self):
-        mapping = json.loads(Path("roles/v2.7/routes.json").read_bytes())["research"]
+        mapping = json.loads(Path("roles/routes.json").read_bytes())["research"]
         self.assertEqual(mapping, dict.fromkeys(("architect", "coordinator"), "modelrelay/architect"))
         self.deliver({role: route.split("/")[1] for role, route in mapping.items()},
                      ("architect", "coordinator", "architect", "architect"), 0)
 
-    def test_alpha_skill_delivery(self):
-        self.deliver(ROLES, ("architect", "coordinator", "developer", "architect"), 2, alpha=True)
-
-    def deliver(self, routes, sequence, transitions, alpha=False):
+    def deliver(self, routes, sequence, transitions):
         directory = self.repo / ".opencode" / "skills"
-        cli, bundle = skills_cli.package(self.repo.parent / "operator")
+        cli = skills_cli.package(self.repo.parent / "operator")
         skills_cli.command(cli, "install", self.repo, "APPLY\n")
-        if alpha:
-            bundle = cli.parent / "skills-v3-alpha6"
-            subprocess.run([sys.executable, "-B", "tools/render_roles_v3_alpha6.py", bundle], check=True)
-            subprocess.run([cli, "skills", "update", "--alpha", self.repo], input="APPLY\n",
-                           capture_output=True, text=True, check=True)
         for path in skills_cli.FILES:
-            self.assertEqual((directory / path).read_bytes(), (bundle / path).read_bytes())
+            self.assertEqual(
+                hashlib.sha256((directory / path).read_bytes()).hexdigest(),
+                skills_cli.V32_OUTPUTS[path.as_posix()],
+            )
         with setup(8) as (backend, argv):
             backend.parallel = True
             use_public_routes(argv)

@@ -1,3 +1,0 @@
-## Coordinator
-
-Use native records and only modelrelay-agent status, review, activate-next, resume and settlement operations for implementation. No repository audits, diffs, arbitrary shell inspection or rerunning checks. Stay on Developer profile. Activate one eligible task at a time, forward returned dispatch unchanged with skill bootstrap. Validate evidence, use proven preauthorized contingencies only and recover missing evidence from existing records. Never decide acceptance or expand authority. Stop on conflict or blocked dependencies and return compact references. Consolidate decisions only when independent safe work is explicitly permitted. End once all native work settles.

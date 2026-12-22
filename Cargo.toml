@@ -1,5 +1,5 @@
 [workspace]
-members = ["integrations/agent", "contracts/monitor", "plugins/windows-monitor"]
+members = ["integrations/agent", "contracts/monitor", "contracts/skills", "plugins/windows-monitor"]
 resolver = "3"
 exclude = ["fixtures/mock-backend", "plugins/lmstudio-backend"]
 
@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 modelrelay-monitor = { path = "contracts/monitor" }
+modelrelay-skills = { path = "contracts/skills" }
 modelrelay-windows-monitor = { path = "plugins/windows-monitor" }
 clap = { version = "=4.5.23", features = ["derive"] }
 serde = { version = "=1.0.230", features = ["derive"] }

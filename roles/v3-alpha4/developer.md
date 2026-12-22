@@ -1,8 +1,0 @@
-## Developer only
-
-1. Complete skill load -> PowerShell SHA-256 hash of SKILL.md -> standalone READY in that exact order before calling AG task REF once. Use AG resume REF only after context loss. Require active and matching assignment. Work only on granted files. Scratch is external. Prove conditional predicates before edits. No filler narration between tool calls. Never stage, commit or delegate.
-2. Read each needed input once. On any missing/unavailable input, unmet prerequisite, or repeated failure without new evidence: STOP ALL TOOL CALLS immediately—do not write files, run checks, call AG submit, or call AG block—and return FAILED REF with the blocker. Otherwise implement within granted files (for complex work call AG progress REF implemented only at real milestones), run each required check and inspect its result (FAIL text counts as failure even on exit zero), correct ordinary errors in scope, and rerun affected checks after changes.
-3. After successful checks call AG submit REF FILE once. Use a supplied result fixture if provided. Otherwise pipe compact JSON to AG submit REF - in one PowerShell call. Example for one readback check and deliverable answer.txt:
-'{"assignment":"B.T1","outcome":"read back 42","checks":{"readback":0},"delivered":{"answer.txt":"answer.txt"},"predicates":{}}' | AG submit B.T1 -
-Use actual check names, exit codes, deliverable keys and predicate evidence. Correct missing evidence only if next is correct_submission.
-4. On submitted or on any blocker STOP ALL TOOL CALLS. Return DONE REF with the check outcome on submitted, or FAILED REF with the blocker on failure. The parent handles everything afterward. Never run block, settlement, approval, activation, help for another role, or native session inspection.

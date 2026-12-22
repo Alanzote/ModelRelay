@@ -13,7 +13,7 @@ def copy_operator_sources(root):
     for name in ("Cargo.toml", "Cargo.lock", "build.rs"):
         shutil.copyfile(name, root / name)
     for name in ("src", "resources/windows", "integrations/agent",
-                 "contracts/monitor", "plugins/windows-monitor"):
+                 "contracts/monitor", "contracts/skills", "plugins/windows-monitor", "roles"):
         shutil.copytree(name, root / name)
 
 

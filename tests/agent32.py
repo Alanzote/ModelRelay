@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -188,20 +189,23 @@ class AgentV32(unittest.TestCase):
         self.call("block", "S14")
         self.call("abandon", "S14", "--native-settled", "--reason", "done checking v31 brief")
 
-        # Install rendered v3.2 Developer skill into repo, commit clean, and verify auto-pin to V32.
-        rendered = self.base / "skills-v3.2"
+        # Install embedded v3.2 skills via modelrelay CLI, commit clean, and verify auto-pin to V32.
+        portable = self.base / "portable"
+        portable.mkdir()
+        cli_copy = portable / "modelrelay.exe"
+        shutil.copyfile(simulation.CLI, cli_copy)
         subprocess.run(
-            [sys.executable, "-B", "tools/render_roles_v3_2.py", str(rendered)],
+            [str(cli_copy), "skills", "install", str(self.repo)],
+            input="APPLY\n",
+            text=True,
             check=True,
             capture_output=True,
             timeout=10,
         )
         dst = self.repo / ".opencode/skills/modelrelay-developer/SKILL.md"
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes((rendered / "modelrelay-developer/SKILL.md").read_bytes())
         self.assertEqual(hashlib.sha256(dst.read_bytes()).hexdigest(), V32)
-        self.git("-c", "core.autocrlf=false", "add", ".opencode/skills/modelrelay-developer/SKILL.md")
-        self.git("-c", "user.name=Test", "-c", "user.email=a@example.invalid", "commit", "-qm", "install v3.2 developer skill")
+        self.git("-c", "core.autocrlf=false", "add", ".opencode/skills")
+        self.git("-c", "user.name=Test", "-c", "user.email=a@example.invalid", "commit", "-qm", "install v3.2 skills")
         self.plan["baseline"] = self.git("rev-parse", "HEAD").strip()
 
         self.call("plan", self.file(dict(self.plan, batch="S15")))

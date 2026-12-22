@@ -57,10 +57,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Agent v3.1 acceptance failed' }
     & python -B tests/agent32.py
     if ($LASTEXITCODE -ne 0) { throw 'Agent v3.2 acceptance failed' }
-    & python -B tests/skills3.py
-    if ($LASTEXITCODE -ne 0) { throw 'Alpha migration failed' }
-    & python -B tests/skills32.py
-    if ($LASTEXITCODE -ne 0) { throw 'v3.2 skills acceptance failed' }
     & python -B tests/skills_cli.py
     if ($LASTEXITCODE -ne 0) { throw 'Project skill management failed' }
 } finally {

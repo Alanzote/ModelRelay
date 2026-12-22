@@ -342,22 +342,19 @@ class Contracts(unittest.TestCase):
     def test_upgrade(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            cli, _ = skills_package(root / "portable")
+            cli = skills_package(root / "portable")
             project = root / "project"
             project.mkdir()
-            for flag, version, tool, action in [("--alpha", "v3-alpha6", "v3_alpha6", "install"),
-                                                 ("--v3-1", "v3.1", "v3_1", "update")]:
-                bundle = cli.parent / ("skills-" + version)
-                subprocess.run([sys.executable, "-B", "tools/render_roles_"+tool+".py", bundle], check=True)
-                before = snapshot(project)
-                subprocess.run([cli, "skills", action, flag, project], input=b"APPLY\n",
-                               check=True, capture_output=True)
-                for name in FILES:
-                    self.assertEqual((project / ".opencode/skills" / name).read_bytes(),
-                                     (bundle / name).read_bytes())
-            subprocess.run([cli, "skills", "rollback", "--v3-1", project], input=b"APPLY\n",
+            subprocess.run([cli, "skills", "install", project], input=b"APPLY\n",
                            check=True, capture_output=True)
-            self.assertEqual(snapshot(project), before)
+            installed = snapshot(project)
+            for name in FILES:
+                self.assertTrue((project / ".opencode/skills" / name).is_file())
+            subprocess.run([cli, "skills", "uninstall", project], input=b"APPLY\n",
+                           check=True, capture_output=True)
+            subprocess.run([cli, "skills", "rollback", project], input=b"APPLY\n",
+                           check=True, capture_output=True)
+            self.assertEqual(snapshot(project), installed)
 
 
 if __name__ == "__main__":

@@ -246,6 +246,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "modelrelay-monitor",
+ "modelrelay-skills",
  "modelrelay-windows-monitor",
  "serde",
  "serde_json",
@@ -257,6 +258,7 @@ dependencies = [
 name = "modelrelay-agent"
 version = "3.2.0"
 dependencies = [
+ "modelrelay-skills",
  "serde",
  "serde_json",
  "windows-sys",
@@ -267,6 +269,13 @@ name = "modelrelay-monitor"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "modelrelay-skills"
+version = "3.2.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
