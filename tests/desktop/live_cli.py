@@ -6,12 +6,16 @@ from contextlib import contextmanager
 import hashlib
 import json
 import os
+from pathlib import Path
 import signal
 import shutil
 import socket
 import subprocess
 import sys
 import unittest
+
+for _sub in ("fixtures", "offline"):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / _sub))
 from supervised_peer import EVENTS
 
 from simulation import Client

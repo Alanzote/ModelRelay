@@ -1,9 +1,12 @@
 """Cold catalog and 19/41 profile gates, using only the disposable native peer."""
 import hashlib
 import json
+from pathlib import Path
 import subprocess
+import sys
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fixtures"))
 from supervised import setup, running, reject
 from supervised_peer import parallel_profile, EVENTS
 

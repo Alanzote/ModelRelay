@@ -5,6 +5,7 @@ import ctypes
 import http.client
 import json
 import os
+from pathlib import Path
 import shutil
 import signal
 import socket
@@ -13,6 +14,8 @@ import sys
 import time
 import unittest
 
+for _sub in ("fixtures", "offline"):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / _sub))
 from simulation import CLI, Client, FIRST, SSE, installation
 from supervised import setup
 

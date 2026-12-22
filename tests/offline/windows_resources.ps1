@@ -54,7 +54,7 @@ function Read-RelayIconDigest([string]$Path, [int]$Size, [int]$Group = 0) {
     }
 }
 
-$manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../Cargo.toml') -Raw
+$manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../Cargo.toml') -Raw
 if ($manifest -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') { throw 'Missing package version' }
 $version = $Matches[1]
 $names = [ordered]@{
@@ -63,7 +63,7 @@ $names = [ordered]@{
 }
 $sizes = 16, 20, 24, 32, 40, 48, 64, 128, 256
 # Shell extraction can scale a missing size. Check the source frames independently.
-$ico = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot '../resources/windows/modelrelay.ico'))
+$ico = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot '../../resources/windows/modelrelay.ico'))
 if ([BitConverter]::ToUInt32($ico, 0) -ne 65536 -or [BitConverter]::ToUInt16($ico, 4) -ne $sizes.Count) {
     throw 'Invalid application icon directory'
 }

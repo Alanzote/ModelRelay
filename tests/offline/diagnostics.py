@@ -1,10 +1,14 @@
 """Black-box diagnostics acceptance. Only our simulation PID and disposable data root."""
 import json
 import os
+from pathlib import Path
+import sys
 import time
 import unittest
 from unittest.mock import patch
 
+for _sub in ("fixtures", "desktop"):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / _sub))
 from operator_cli import serving, command
 from simulation import CLI, SSE, installation
 from supervised import setup

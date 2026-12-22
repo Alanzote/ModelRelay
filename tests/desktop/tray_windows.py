@@ -5,9 +5,12 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 import unittest
 
+for _sub in ("fixtures", "offline"):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / _sub))
 from live_cli import package, invoke
 from simulation import Client
 from supervised_peer import EVENTS

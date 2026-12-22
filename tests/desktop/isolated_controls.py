@@ -51,13 +51,19 @@ def main():
         isolate_control(root)
         subprocess.run(["cargo", "build", "--locked", "--offline", "--target-dir", "target"],
                        check=True, cwd=root, timeout=240)
-        suites = ["diagnostics.py", "operator_cli.py", "live_cli.py", "desktop_windows.py"]
+        tests_root = Path(__file__).resolve().parents[1]
+        suites = [
+            tests_root / "offline/diagnostics.py",
+            tests_root / "desktop/operator_cli.py",
+            tests_root / "desktop/live_cli.py",
+            tests_root / "desktop/desktop_windows.py",
+        ]
         if args.lifetime:
-            suites.insert(0, "launcher_lifetime.py")
+            suites.insert(0, tests_root / "desktop/launcher_lifetime.py")
         if args.tray:
-            suites.append("tray_windows.py")
+            suites.append(tests_root / "desktop/tray_windows.py")
         for suite in suites:
-            subprocess.run([sys.executable, "-B", Path(__file__).resolve().with_name(suite)],
+            subprocess.run([sys.executable, "-B", suite],
                            cwd=root, check=True, timeout=200)
 
 

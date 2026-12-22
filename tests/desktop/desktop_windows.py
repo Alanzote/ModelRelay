@@ -34,7 +34,8 @@ class Desktop(unittest.TestCase):
         cls.build = tempfile.TemporaryDirectory(dir="local")
         cls.addClassCleanup(cls.build.cleanup)
         cls.fixture = Path(cls.build.name).resolve() / "Synthetic Desktop.exe"
-        subprocess.run(["rustc", "--edition=2024", Path(__file__).with_name("desktop_fixture.rs"),
+        subprocess.run(["rustc", "--edition=2024",
+                        Path(__file__).resolve().parents[1] / "fixtures" / "desktop_fixture.rs",
                         "-o", cls.fixture], check=True, timeout=60)
 
     def test_external(self):

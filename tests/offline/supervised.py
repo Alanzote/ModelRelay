@@ -4,12 +4,14 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fixtures"))
 from native_inspection import CLI, profile
 from simulation import Client
 from supervised_peer import backend, EVENTS

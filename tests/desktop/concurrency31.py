@@ -13,6 +13,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+for _sub in ("fixtures", "offline"):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / _sub))
 import supervised
 from isolated_controls import copy_operator_sources, isolate_control
 from live_cli import package, started, invoke
