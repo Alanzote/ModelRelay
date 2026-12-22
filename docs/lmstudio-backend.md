@@ -1,0 +1,33 @@
+# LM Studio Backend Plugin
+
+[`plugins/lmstudio-backend`](../plugins/lmstudio-backend/) implements the ModelRelay inference backend contract over LM Studio's native loopback WebSocket protocol while leaving chat inference on direct loopback HTTP (`127.0.0.1:1234`).
+
+## Executables & authority separation
+
+- **Default binary (`lmstudio-backend.exe`):** Read-only inspection only (`observe`); rejects all lifecycle mutations.
+- **Qualification fixture (`--example native-fixture`):** Embedded synthetic WebSocket + HTTP peer for offline routing tests.
+- **Operator/qualification adapter (`--example native-live`):** Performs verified `inspect`, `load` (streaming `0–100%` IPC progress), and `unload` against LM Studio under explicit operator/qualification rules.
+
+## Reviewed hardware profiles
+
+Reference snapshots live in [`reference/lmstudio/`](../reference/lmstudio/) and pinned native SDK load maps in [`plugins/lmstudio-backend/fixtures/`](../plugins/lmstudio-backend/fixtures/):
+
+| Parameter | Architect (`modelrelay/architect`) | Developer / Coordinator (`modelrelay/developer`) |
+| --- | --- | --- |
+| Reference snapshot | `qwen4-q6-512k.load.json` | `qwen4-q6-128k-p2-cpu19.load.json` (historical 64K: `qwen4-q6-64k.load.json`) |
+| Context length | `524,288` | `131,072` (unified KV) |
+| Parallel predictions | `1` (`max_parallel = 1`) | `2` (`max_parallel = 2`, `unified_kv_cache = true`) |
+| CPU MoE expert layers | `31/41` | `19/41` (17/41 also accepted on 128K/2) |
+| K/V cache & flash attn | `q8_0 / q8_0`, GPU unified KV, Flash Attention on | same |
+| Eval / physical batch | `2560 / 2560`, 8 CPU threads | same |
+| Engram override | `-ot per_layer_token_embd=CPU` | same |
+
+The adapter validates all 40 native load fields (39 SDK-derived fields + `llm.load.llama.cpuThreadPoolSize = 8`) and 9 base prediction fields before connecting, normalizing `llm.load.maxParallelPredictions` / `llm.load.numParallelSessions` and rejecting unknown, missing, or conflicting fields.
+
+## Cold startup & safety limits
+
+- **Cold catalog readiness:** Before opening a lifecycle session, `native-live` polls the read-only local model catalog every 250 ms (up to 12 s) until a unique exact local LLM match appears, preventing cold-start missing-model failures immediately after launching LM Studio.
+- **Exclusive use & fail-closed ownership:** LM Studio's native API does not provide a server-wide exclusive lease, an atomic unload-by-instance-reference, or HTTP-request-to-native-cancel correlation. ModelRelay therefore requires exclusive local access, verifies identity and idle state (`status == "idle"`, `queued == 0`) on `0 ↔ 1` active transitions, drains disconnected HTTP streams rather than assuming abort, and permanently blocks on any ambiguity.
+- **Desktop/service lifecycle:** Owned startup and graceful shutdown (GUI `WM_CLOSE` or `--run-as-service` + `lms server stop`) only apply to processes/listeners launched by the current operator run; pre-existing external LM Studio instances are never stopped.
+
+For original R01–R04 feasibility findings and M1/M3/v3.1 live evidence, see [`docs/history/phase0-r04/`](history/phase0-r04/) and [`docs/history/v2-v3-alpha/v31-live.md`](history/v2-v3-alpha/v31-live.md).

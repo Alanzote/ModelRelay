@@ -1,0 +1,15 @@
+# ModelRelay Evolution & Historical Evidence
+
+This directory preserves dated discovery notes, feasibility spikes, live qualification reports, and superseded version plans verbatim so the evolution of ModelRelay remains traceable.
+
+For current architecture, CLI usage, and testing, see the living guides in [`docs/`](../) and the root [`README.md`](../../README.md).
+
+## Timeline
+
+| Era | Dates | Directory | Highlights |
+| --- | --- | --- | --- |
+| **Phase 0 & R01–R04** | 2026-12-10 – 2026-12-12 | [`phase0-r04/`](phase0-r04/) | Initial environment discovery ([`phase0-discovery.md`](phase0-r04/phase0-discovery.md)), native LM Studio WebSocket protocol analysis ([`protocol-notes.md`](phase0-r04/protocol-notes.md)), idle/identity limits ([`idle-identity-evidence.md`](phase0-r04/idle-identity-evidence.md)), Rust read-only/lifecycle/transport feasibility ([`r01-readonly-evidence.md`](phase0-r04/r01-readonly-evidence.md), [`r02-sdk-live-evidence.md`](phase0-r04/r02-sdk-live-evidence.md), [`r03-v3-live-evidence.md`](phase0-r04/r03-v3-live-evidence.md), [`r04-feasibility.md`](phase0-r04/r04-feasibility.md)), and early desktop proposal ([`desktop-installation.md`](phase0-r04/desktop-installation.md)). |
+| **M1–M4 Foundations** | 2026-12-12 – 2026-12-18 | [`m1-m4/`](m1-m4/) | Consolidated live qualification ([`m1-live-evidence.md`](m1-m4/m1-live-evidence.md)), plugin contract v1 ([`m2-contract.md`](m1-m4/m2-contract.md)), scheduler simulation & supervised live routing ([`m3-simulation.md`](m1-m4/m3-simulation.md), [`m3-live-routing.md`](m1-m4/m3-live-routing.md)), OpenCode/T3 role delivery & nested receipts ([`m4-opencode.md`](m1-m4/m4-opencode.md), [`m4-nested.md`](m1-m4/m4-nested.md), [`w01-status.md`](m1-m4/w01-status.md)), 8 MiB request-size ceiling ([`request-size.md`](m1-m4/request-size.md)), and Windows Defender checks ([`v24-defender-investigation.md`](m1-m4/v24-defender-investigation.md)). |
+| **v2.6 – v3.1 Pilots & Benchmarks** | 2026-12-19 – 2026-12-21 | [`v2-v3-alpha/`](v2-v3-alpha/) | Legacy verifier contracts ([`v26.md`](v2-v3-alpha/v26.md), [`v27.md`](v2-v3-alpha/v27.md)), transition to `modelrelay-agent` ([`v3-alpha.md`](v2-v3-alpha/v3-alpha.md), [`agent-alpha.md`](v2-v3-alpha/agent-alpha.md), [`alpha-comparison.md`](v2-v3-alpha/alpha-comparison.md)), manual skill trial guide ([`project-skills.md`](v2-v3-alpha/project-skills.md)), isolated RTX 4090 engine & direct-vs-relay comparisons ([`prefill.md`](v2-v3-alpha/prefill.md), [`chat-comparison.md`](v2-v3-alpha/chat-comparison.md), [`parallel-comparison.md`](v2-v3-alpha/parallel-comparison.md)), and v3.1 live 19/41 qualification ([`v31-live.md`](v2-v3-alpha/v31-live.md)). |
+| **Status Archive** | 2026-12-10 – 2026-12-21 | [`status-archive.md`](status-archive.md) | Verbatim pre-v3.1 status entries moved from root `STATUS.md`. |
+| **Code Archive Tag** | 2026-12-22 | Git tag `archive/pre-v32-cleanup` | Preserves the original `spikes/`, historical `roles/v1`–`roles/v3.1`, legacy `modelrelay-verify`, one-off pilots, and `tools/render_roles*.py` scripts prior to the v3.2 repository cleanup. |

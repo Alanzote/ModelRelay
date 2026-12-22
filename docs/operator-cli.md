@@ -49,7 +49,7 @@ If status is unknown, run `modelrelay status` from the original executable. Mult
 
 ## Find a command
 
-Use [project skills](project-skills.md) to install or inspect the three roles with `modelrelay skills --help`. Skill management works with the relay stopped.
+Use [skills and agent workflow](skills-and-agent.md) to install or inspect the embedded v3.2 roles with `modelrelay skills --help` and `modelrelay agent --help`. Use [local performance diagnostics](diagnostics.md) for `modelrelay diagnostics --help` (including offline `diagnostics report`). Skill management works with the relay stopped.
 
 Run `modelrelay.exe` without arguments for the command list. Use `-h` for a summary, `--help` for full help and `-V` or `--version` for the package version. In PowerShell, prefix the executable with `.\` when running it from its own directory.
 
@@ -209,45 +209,6 @@ Use `modelrelay status`, tray Details or the `blocked_reason` field in status JS
 | Blocked after restart | Keep history intact. See [forced exit recovery](#recovery-after-a-forced-exit). |
 | Port in use | Choose a different simulation port or omit `--port` for automatic selection. |
 
-## Live qualification
+## Bounded qualification (`modelrelay qualify`)
 
-The [supervised qualification procedure](m3-supervised-qualification.md) still requires a reviewed configuration, explicit operator acknowledgements and a bounded window. Use `modelrelay help qualify` to inspect its syntax. The [M4 launcher](../tools/m4_window.py) can forward a second, public loopback port to the qualification listener. Its ready record identifies both ports. The backend endpoint is a third address.
-
-The updated launcher requires a CLI that emits the run ID at startup. Use the executable path in the reviewed plan. Match the status listener to `upstream_port` and the PID to `pid` in the launcher's ready record. Pass its `run_id` to `stop --run`. The launcher releases its public `port` after the child exits. The separate stop file and absolute expiry remain hard limits that can interrupt a stream. Leave enough time to drain before expiry.
-
-Stopping a legacy qualification run leaves its resident and external LM Studio running. A blocked or interrupted operation needs independent resolution. Preserve the journal and do not replay a request or start a fresh window to clear an uncertain operation.
-
-## Background operator acceptance
-
-On 2026-12-14 the previous foreground CLI passed a user-reported project trial with successful profile switches. A separate approved live check of the new background release began with empty LM Studio, returned the launcher to PowerShell in 0.12 seconds and listed both neutral routes. One short Developer request completed with one startup load and no failed admissions. Independent inspection found one resident before stop. Targeted stop took 4.05 seconds. Native history ended in verified load, unload and empty. Two subsequent checks found zero residents. The original LM Studio process and listener remained and port 1236 was released. This measured local HTTP inference and cleanup. T3 catalog refresh, long-duration use and installed skill automation remain unmeasured.
-
-## Live streaming shutdown
-
-On 2026-12-14 the operator authorized one live test on Windows at revision `a1b5fbe`. The release build and qualification plugin ran from a fresh directory with a two-admission limit, a 360-second deadline and OS-assigned loopback ports. The plan digest was `521003374bfe6b6501af940ebb54bbf69e8cfdeb31f364ac26f5d1c1ca2ab093`. The restarted LM Studio process reported empty residency twice before launch.
-
-| Check | Direct observation |
-| --- | --- |
-| Startup | The targeted status matched the launcher PID and upstream listener. No requests were active or queued. |
-| First admission | The Developer profile loaded once. The JSON response passed the arithmetic check. Unqualified status discovered the same run. |
-| Second admission | The client received an SSE event before a separate CLI process issued a targeted stop. Status changed from serving to draining with one active request and zero queued. |
-| Stream completion | The client received 160 JSON events, a terminal finish reason and the final `[DONE]` marker. Both serving intervals ended resident in the journal. |
-| Shutdown | The stop check completed in 2.5 seconds. The stop command and launcher both exited zero. Both listeners disappeared. Repeating the stop returned exit code 1. |
-| External backend | The original LM Studio PID and start time remained unchanged. No unload was recorded. Two read-only observations found the same Developer instance idle with zero queued and all 49 configuration fields matching. The saved settings hash was unchanged. |
-
-This run measured graceful completion of an active stream. It did not establish engine cancellation, atomic exclusion of other clients or the correctness of the streamed text. Ctrl+C and drain timeout were exercised only with isolated fixtures.
-
-## Live tray update 2026-12-18
-
-The previous run was idle after 187 completed requests and zero failures. Stop verified empty residency. Both prior executables were backed up before installing the [reviewed tray build](roadmap.md#windows-application-identity) at `8b754d6`. Candidate and installed hashes matched. Both sets passed on-demand Defender scans without a new detection. The original v2.4 quarantine remains intact.
-
-The GUI launcher displayed the native tray menu. Refresh, Start and Details showed the expected state and authenticated run. Developer and Architect each completed a live SSE request with the expected answer and terminal evidence. Both showed Busy and returned to Running. Metrics recorded one startup load, one transition, no reloads and zero failures.
-
-Restart displayed Restart pending with Start, Stop and Restart disabled, then returned to the same port with a new run and empty residency. Stop and a fresh Start passed. Quit tray left the operator running. Reopening the launcher showed the same run, and Windows confirmed notification-area registration. The existing LM Studio listener retained its process and pilot project's skills still matched v2.4.
-
-Live verification covered menu labels, controls, shell registration and backend state. Artwork was checked by shell extraction. No live failure was induced to display the red tile.
-
-## Live tray acceptance
-
-On 2026-12-17 the matching CLI and Windows launcher were deployed after backing up the previous CLI. Both installed hashes matched the release build. LM Studio 0.4.31 was opened separately and checked empty on loopback. Launching the notification icon and confirming Start produced an idle operator on port 1236 with no loaded model.
-
-Two sequential T3 Code requests through OpenCode returned the correct arithmetic results on Developer and Architect. The relay recorded two completions, one startup load, one profile transition and zero same-profile reloads. Tray Details showed Architect. Restart removed the resident before the second confirmation and produced a new run on the same port with no model loaded. Stop closed that idle run. Both completion hashes matched their histories. The same external listener remained on port 1234, two final checks found no residents, and doctor verified port 1236 was free. The tray stayed open. Active stream drain was tested with the mock backend only.
+For bounded, supervised qualification windows, run `modelrelay help qualify` to inspect its flags and limits. Historical qualification runbooks and dated Dec 2026 live tray/operator acceptance records are archived under [`docs/history/m1-m4/`](history/m1-m4/m3-supervised-qualification.md) and [`docs/history/status-archive.md`](history/status-archive.md).

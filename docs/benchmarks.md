@@ -1,0 +1,24 @@
+# Engine Benchmarks
+
+The [`benchmarks/`](../benchmarks/) directory holds standalone local `llama-server.exe` benchmark harnesses used to evaluate hardware parameter combinations directly on the GPU (outside ModelRelay's relay path):
+
+- [`benchmarks/prefill.py`](../benchmarks/prefill.py) — Compares cold and warm prompt evaluation across installed LM Studio `llama.cpp` CUDA runtime builds (`--profile developer|architect`, `--rounds N`, preview by default, `--run` for live execution).
+- [`benchmarks/parallel_compare.py`](../benchmarks/parallel_compare.py) — Sweeps context sizes (`64K`, `96K`, `128K`), prediction slots (`--parallel 1` vs `2`), CPU MoE layer splits (`--n-cpu-moe`), and synthetic multi-turn workloads (`--suite quick|full|pilot project`), saving paired CSV and JSON summaries under ignored `local/parallel/`.
+
+## Relationship to `modelrelay diagnostics`
+
+- Use **`modelrelay diagnostics`** ([`docs/diagnostics.md`](diagnostics.md)) to measure **live relay workloads** (queueing, profile switching, TTFT, generation stalls, and GPU/PCIe/VRAM samples on real agent traffic).
+- Use **`benchmarks/`** only during an exclusive GPU window (with ModelRelay and LM Studio stopped) to evaluate raw engine flags or runtime upgrades.
+
+## Offline tests
+
+```powershell
+./tools/test.ps1 -Benchmarks -SkipBuild
+# or directly:
+python -B benchmarks/tests/prefill_offline.py -v
+python -B benchmarks/tests/parallel_compare_offline.py -v
+```
+
+## Notes & future direction
+
+The current Python scripts are machine-specific references (targeting local RTX 4090 / Qwen4 GGUF paths). Historical benchmark design notes and recorded runs are archived in [`docs/history/v2-v3-alpha/prefill.md`](history/v2-v3-alpha/prefill.md) and [`docs/history/v2-v3-alpha/parallel-comparison.md`](history/v2-v3-alpha/parallel-comparison.md). A future hardware-agnostic `modelrelay benchmark` module is planned to replace hardcoded paths and model names.
