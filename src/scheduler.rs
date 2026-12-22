@@ -40,6 +40,8 @@ pub(crate) struct Metrics {
     pub queued: usize,
     pub blocked: bool,
     pub blocked_reason: Option<BlockReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_detail: Option<String>,
     pub draining: bool,
     #[serde(skip)]
     pub drain_failed: bool,
@@ -134,44 +136,127 @@ struct Backend {
     owned: Value,
     next: u64,
     run: Option<String>,
+    last_detail: Option<String>,
+}
+
+fn stage_label(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Empty => "empty",
+        Stage::Loading => "loading",
+        Stage::Resident => "resident",
+        Stage::Serving => "serving",
+        Stage::Unloading => "unloading",
+    }
+}
+
+fn startup_block_detail(stage: Stage, has_resident: bool) -> Option<String> {
+    match (stage != Stage::Empty, has_resident) {
+        (true, true) => Some(format!(
+            "previous journal ended at {} and backend already has a resident model",
+            stage_label(stage)
+        )),
+        (true, false) => Some(format!(
+            "previous journal ended at {} instead of empty",
+            stage_label(stage)
+        )),
+        (false, true) => Some("backend already had a resident model at startup".into()),
+        (false, false) => None,
+    }
 }
 
 impl Backend {
-    fn verify(&mut self, expected: &Value) -> Result<()> {
-        let s: Snapshot = self
-            .session
-            .as_mut()
-            .ok_or(Error::Disconnected)?
-            .call("snapshot", json!({}))?;
-        if !s.idle || s.epoch != self.epoch || s.resident != *expected {
+    fn set_detail(&mut self, msg: impl Into<String>) {
+        self.last_detail = crate::ipc::sanitize_detail(&msg.into());
+    }
+    fn take_detail(&mut self) -> Option<String> {
+        self.last_detail.take()
+    }
+    fn verify_with(&mut self, expected: &Value, prefix: Option<&str>) -> Result<()> {
+        self.last_detail = None;
+        let format_msg = |msg: String| match prefix {
+            Some(p) => format!("{p}: {msg}"),
+            None => msg,
+        };
+        let Some(session) = self.session.as_mut() else {
+            self.set_detail(format_msg("backend session disconnected".into()));
+            return Err(Error::Disconnected);
+        };
+        let s: Snapshot = match session.call("snapshot", json!({})) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let raw = if error == Error::Rejected {
+                    session
+                        .take_detail()
+                        .unwrap_or_else(|| "backend rejected verification".into())
+                } else {
+                    format!("backend IPC error ({error:?})")
+                };
+                self.set_detail(format_msg(raw));
+                return Err(error);
+            }
+        };
+        if !s.idle {
+            self.set_detail(format_msg("backend reported busy (not idle)".into()));
+            return Err(Error::Unverified);
+        }
+        if s.epoch != self.epoch {
+            self.set_detail(format_msg("backend session epoch changed".into()));
+            return Err(Error::Unverified);
+        }
+        if s.resident != *expected {
+            let why = if expected.is_null() {
+                "resident still loaded when empty expected"
+            } else if s.resident.is_null() {
+                "expected resident disappeared"
+            } else {
+                "resident profile or configuration mismatch"
+            };
+            self.set_detail(format_msg(why.into()));
             return Err(Error::Unverified);
         }
         Ok(())
     }
     fn inspect(&mut self) -> Result<()> {
-        self.verify(&self.owned.clone())
+        self.verify_with(&self.owned.clone(), None)
     }
     fn change_with_progress(
         &mut self,
+        action: &str,
         method: &str,
         params: Value,
         on_progress: impl FnMut(u8),
     ) -> Result<()> {
-        let applied: Applied = self
-            .session
-            .as_mut()
-            .ok_or(Error::Disconnected)?
-            .call_with_progress(method, params, on_progress)?;
+        self.last_detail = None;
+        let Some(session) = self.session.as_mut() else {
+            self.set_detail(format!("{action}: backend session disconnected"));
+            return Err(Error::Disconnected);
+        };
+        let applied: Applied = match session.call_with_progress(method, params, on_progress) {
+            Ok(applied) => applied,
+            Err(error) => {
+                let raw = if error == Error::Rejected {
+                    session
+                        .take_detail()
+                        .unwrap_or_else(|| "backend rejected operation".into())
+                } else {
+                    format!("backend IPC error ({error:?})")
+                };
+                self.set_detail(format!("{action}: {raw}"));
+                return Err(error);
+            }
+        };
         if !applied.applied {
+            self.set_detail(format!("{action}: backend did not confirm operation"));
             return Err(Error::Unverified);
         }
         Ok(())
     }
-    fn change(&mut self, method: &str, params: Value) -> Result<()> {
-        self.change_with_progress(method, params, |_| {})
+    fn change(&mut self, action: &str, method: &str, params: Value) -> Result<()> {
+        self.change_with_progress(action, method, params, |_| {})
     }
     fn unload(&mut self, stats: &Mutex<Metrics>) -> Result<u128> {
         if stats.lock().unwrap().blocked {
+            self.set_detail("scheduler already blocked before unload");
             return Err(Error::Blocked);
         }
         let unloading_profile = self.owned["profile"].as_str().map(str::to_owned);
@@ -179,12 +264,17 @@ impl Backend {
             .lock()
             .unwrap()
             .set_phase(Phase::Unloading, unloading_profile.as_deref());
-        self.journal.record(Stage::Unloading)?;
+        if let Err(e) = self.journal.record(Stage::Unloading) {
+            self.set_detail("unload journal write failed");
+            return Err(e);
+        }
         if stats.lock().unwrap().blocked {
+            self.set_detail("scheduler blocked during unload");
             return Err(Error::Blocked);
         }
         let started = Instant::now();
         self.change(
+            "unload",
             if self.run.is_some() {
                 "qualify_unload"
             } else {
@@ -196,8 +286,11 @@ impl Backend {
             .lock()
             .unwrap()
             .set_phase(Phase::Verifying, unloading_profile.as_deref());
-        self.verify(&Value::Null)?;
-        self.journal.record(Stage::Empty)?;
+        self.verify_with(&Value::Null, Some("post-unload check"))?;
+        if let Err(e) = self.journal.record(Stage::Empty) {
+            self.set_detail("empty journal write failed");
+            return Err(e);
+        }
         self.owned = Value::Null;
         let elapsed = started.elapsed().as_micros();
         let mut m = stats.lock().unwrap();
@@ -211,11 +304,12 @@ impl Backend {
         stats: &Mutex<Metrics>,
         info: &mut Admission,
     ) -> Result<String> {
+        self.last_detail = None;
         stats
             .lock()
             .unwrap()
             .set_phase(Phase::Verifying, Some(&target.profile));
-        self.inspect()?;
+        self.verify_with(&self.owned.clone(), Some("pre-request check"))?;
         if self.owned["profile"] == target.profile {
             let mut m = stats.lock().unwrap();
             m.reused += 1;
@@ -231,17 +325,25 @@ impl Backend {
                     stats.lock().unwrap().short_residency_switches += 1;
                 }
             }
-            self.next = self.next.checked_add(1).ok_or(Error::Blocked)?;
+            self.next = self.next.checked_add(1).ok_or_else(|| {
+                self.set_detail("instance counter exhausted");
+                Error::Blocked
+            })?;
             let intended = json!({
                 "profile": target.profile, "model": target.model,
                 "context": target.context, "settings": target.settings,
                 "instance": format!("{}-{}", self.run.as_deref().unwrap_or("simulation"), self.next)
             });
             if stats.lock().unwrap().blocked {
+                self.set_detail("scheduler already blocked before load");
                 return Err(Error::Blocked);
             }
-            self.journal.record(Stage::Loading)?;
+            if let Err(e) = self.journal.record(Stage::Loading) {
+                self.set_detail("load journal write failed");
+                return Err(e);
+            }
             if stats.lock().unwrap().blocked {
+                self.set_detail("scheduler blocked during load");
                 return Err(Error::Blocked);
             }
             stats
@@ -250,6 +352,7 @@ impl Backend {
                 .set_phase(Phase::Loading, Some(&target.profile));
             let started = Instant::now();
             self.change_with_progress(
+                "load",
                 if self.run.is_some() {
                     "qualify_load"
                 } else {
@@ -267,8 +370,11 @@ impl Backend {
                 .lock()
                 .unwrap()
                 .set_phase(Phase::Verifying, Some(&target.profile));
-            self.verify(&intended)?;
-            self.journal.record(Stage::Resident)?;
+            self.verify_with(&intended, Some("post-load check"))?;
+            if let Err(e) = self.journal.record(Stage::Resident) {
+                self.set_detail("resident journal write failed");
+                return Err(e);
+            }
             self.owned = intended;
             let mut metrics = stats.lock().unwrap();
             info.load_us = started.elapsed().as_micros();
@@ -282,13 +388,20 @@ impl Backend {
             metrics.verified_load(&target.profile);
         }
         if stats.lock().unwrap().blocked {
+            self.set_detail("scheduler blocked before serving");
             return Err(Error::Blocked);
         }
-        self.journal.record(Stage::Serving)?;
+        if let Err(e) = self.journal.record(Stage::Serving) {
+            self.set_detail("serving journal write failed");
+            return Err(e);
+        }
         self.owned["instance"]
             .as_str()
             .map(str::to_owned)
-            .ok_or(Error::Unverified)
+            .ok_or_else(|| {
+                self.set_detail("prepared resident missing instance identifier");
+                Error::Unverified
+            })
     }
 }
 
@@ -430,12 +543,13 @@ impl Scheduler {
         if !first.idle || first.epoch == 0 || (approval.is_some() && !first.resident.is_null()) {
             return Err(Error::Unverified);
         }
+        let startup_blocked = journal.stage() != Stage::Empty || !first.resident.is_null();
         let stats = Metrics {
             startup_stage: Some(journal.stage()),
             startup_resident: !first.resident.is_null(),
-            blocked_reason: (journal.stage() != Stage::Empty || !first.resident.is_null())
-                .then_some(BlockReason::StartupResidencyOrJournal),
-            blocked: journal.stage() != Stage::Empty || !first.resident.is_null(),
+            blocked_reason: startup_blocked.then_some(BlockReason::StartupResidencyOrJournal),
+            blocked_detail: startup_block_detail(journal.stage(), !first.resident.is_null()),
+            blocked: startup_blocked,
             ..Metrics::default()
         };
         let closing = session.closing.clone();
@@ -446,6 +560,7 @@ impl Scheduler {
             owned: Value::Null,
             next: 0,
             run,
+            last_detail: None,
         };
         let body_limit = 9 + host
             .config
@@ -583,14 +698,22 @@ impl Scheduler {
                 };
                 let (eligible, deadline, why) = m.eligible(id, target, kv);
                 if eligible {
-                    if self.limits().is_some_and(|a| {
-                        Instant::now() >= a.expires || m.admitted >= a.max_requests
-                    }) {
+                    if let Some(a) = self
+                        .limits()
+                        .filter(|a| Instant::now() >= a.expires || m.admitted >= a.max_requests)
+                    {
                         // The final active lease must still verify quiescence.
                         if m.active > 0 {
                             return Err(Error::Blocked);
                         }
                         m.blocked_reason = Some(BlockReason::QualificationLimit);
+                        m.blocked_detail.get_or_insert_with(|| {
+                            if Instant::now() >= a.expires {
+                                format!("qualification time window ({}s) expired", a.seconds)
+                            } else {
+                                format!("qualification request limit ({}) reached", a.max_requests)
+                            }
+                        });
                         m.blocked = true;
                         self.wake.notify_waiters();
                         return Err(Error::Blocked);
@@ -638,6 +761,7 @@ impl Scheduler {
                         canceled: false,
                         started: None,
                         reason: BlockReason::PreparationFailedOrCancelled,
+                        detail: None,
                     });
                 }
                 reason = why;
@@ -650,11 +774,14 @@ impl Scheduler {
             }
         }
     }
-    pub fn invalid_response(&self) {
+    pub fn invalid_response(&self, detail: impl Into<String>) {
         let mut m = self.stats.lock().unwrap();
         m.blocked = true;
         m.blocked_reason
             .get_or_insert(BlockReason::InferenceFailedOrCancelled);
+        if m.blocked_detail.is_none() {
+            m.blocked_detail = crate::ipc::sanitize_detail(&detail.into());
+        }
         self.wake.notify_waiters();
     }
     pub fn phase(&self, id: u64, phase: Phase) {
@@ -798,19 +925,25 @@ pub(crate) struct Admission {
     pub load_us: u128,
     pub unload_us: u128,
 }
+pub(crate) type TimeoutProbe = Box<dyn Fn() -> Option<(BlockReason, String)> + Send + Sync>;
+
 pub(crate) struct Lease {
     scheduler: Arc<Scheduler>,
     pub id: u64,
     kv: u64,
     instance: Option<String>,
     pub info: Admission,
-    pub timeout: Option<Box<dyn Fn() -> Option<BlockReason> + Send + Sync>>,
+    pub timeout: Option<TimeoutProbe>,
     finished: bool,
     canceled: bool,
     started: Option<Instant>,
     pub reason: BlockReason,
+    pub detail: Option<String>,
 }
 impl Lease {
+    pub fn set_detail(&mut self, msg: impl Into<String>) {
+        self.detail = crate::ipc::sanitize_detail(&msg.into());
+    }
     pub async fn prepare(&mut self, target: &Target) -> Result<String> {
         if let Some(instance) = self.instance.take() {
             return Ok(instance);
@@ -819,20 +952,31 @@ impl Lease {
         let profile = target.clone();
         let start = Instant::now();
         let mut info = self.info;
-        let (result, info) = tokio::task::spawn_blocking(move || {
-            let result = s
-                .backend
-                .lock()
-                .unwrap()
-                .prepare(&profile, &s.stats, &mut info);
-            (result, info)
+        let (result, info, detail) = tokio::task::spawn_blocking(move || {
+            let mut backend = s.backend.lock().unwrap();
+            let result = backend.prepare(&profile, &s.stats, &mut info);
+            let detail = if result.is_err() {
+                backend.take_detail()
+            } else {
+                None
+            };
+            (result, info, detail)
         })
         .await
-        .map_err(|_| Error::Disconnected)?;
+        .map_err(|_| {
+            self.set_detail("preparation task interrupted");
+            Error::Disconnected
+        })?;
         self.info = info;
         let mut m = self.scheduler.stats.lock().unwrap();
         m.prepare_us += start.elapsed().as_micros();
-        let instance = result?;
+        let instance = match result {
+            Ok(instance) => instance,
+            Err(error) => {
+                self.detail = detail.or_else(|| Some(format!("preparation failed ({error:?})")));
+                return Err(error);
+            }
+        };
         m.coord.state = State::Serving(instance.clone());
         self.scheduler.wake.notify_waiters();
         Ok(instance)
@@ -846,6 +990,7 @@ impl Lease {
     }
     pub async fn finish(mut self, canceled: bool) -> Result<()> {
         self.reason = BlockReason::QuiescenceUnverified;
+        self.detail = None;
         self.canceled = canceled;
         let s = self.scheduler.clone();
         {
@@ -862,13 +1007,33 @@ impl Lease {
             m.set_phase(Phase::Verifying, None);
         }
         let backend = s.backend.clone();
-        tokio::task::spawn_blocking(move || {
+        let (result, detail) = tokio::task::spawn_blocking(move || {
             let mut backend = backend.lock().unwrap();
-            backend.inspect()?;
-            backend.journal.record(Stage::Resident)
+            let result = backend.inspect().and_then(|()| {
+                backend.journal.record(Stage::Resident).inspect_err(|_| {
+                    backend.set_detail("post-inference journal write failed");
+                })
+            });
+            let detail = if result.is_err() {
+                backend.take_detail()
+            } else {
+                None
+            };
+            (result, detail)
         })
         .await
-        .map_err(|_| Error::Disconnected)??;
+        .map_err(|_| {
+            self.set_detail("post-inference idle verification task interrupted");
+            Error::Disconnected
+        })?;
+        if let Err(error) = result {
+            self.detail = detail.or_else(|| {
+                Some(format!(
+                    "post-inference idle verification failed ({error:?})"
+                ))
+            });
+            return Err(error);
+        }
         self.release(&mut s.stats.lock().unwrap(), true);
         Ok(())
     }
@@ -902,6 +1067,9 @@ impl Lease {
             m.failed += 1;
             m.drain_failed |= m.draining || crate::control::interrupted();
             m.blocked_reason.get_or_insert(self.reason);
+            if m.blocked_detail.is_none() {
+                m.blocked_detail = self.detail.take();
+            }
             m.blocked = true;
         } else if self.canceled {
             m.canceled_active += 1;
@@ -911,12 +1079,15 @@ impl Lease {
         }
         if !m.blocked
             && m.active == 0
-            && self
+            && let Some(a) = self
                 .scheduler
                 .limits()
-                .is_some_and(|a| m.admitted >= a.max_requests)
+                .filter(|a| m.admitted >= a.max_requests)
         {
             m.blocked_reason = Some(BlockReason::QualificationLimit);
+            m.blocked_detail.get_or_insert_with(|| {
+                format!("qualification request limit ({}) reached", a.max_requests)
+            });
             m.blocked = true;
         }
         self.scheduler.wake.notify_waiters();
@@ -925,12 +1096,36 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         if !self.finished {
-            if let Some(reason) = self.timeout.as_ref().and_then(|f| f()) {
+            if let Some((reason, detail)) = self.timeout.as_ref().and_then(|f| f()) {
                 self.reason = reason;
+                self.detail = crate::ipc::sanitize_detail(&detail);
+            } else if self.detail.is_none() {
+                let fallback = match self.reason {
+                    BlockReason::PreparationFailedOrCancelled => {
+                        Some("preparation cancelled or failed before inference")
+                    }
+                    BlockReason::InferenceFailedOrCancelled => {
+                        Some("inference failed or connection closed before completion")
+                    }
+                    BlockReason::QuiescenceUnverified => {
+                        Some("post-inference idle verification failed")
+                    }
+                    _ => None,
+                };
+                if let Some(msg) = fallback {
+                    self.detail = Some(msg.to_owned());
+                }
             }
             let s = self.scheduler.clone();
-            self.release(&mut s.stats.lock().unwrap(), false);
-            crate::live::blocked(self.reason);
+            let (reason, detail) = {
+                let mut m = s.stats.lock().unwrap();
+                self.release(&mut m, false);
+                (
+                    m.blocked_reason.unwrap_or(self.reason),
+                    m.blocked_detail.clone(),
+                )
+            };
+            crate::live::blocked(reason, detail.as_deref());
         }
     }
 }

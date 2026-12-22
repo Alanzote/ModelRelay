@@ -184,30 +184,39 @@ fn describe(view: &Snapshot) -> (String, TrayIcon, String) {
             let activity = phase
                 .map(|p| format!("\nActivity: {p}"))
                 .unwrap_or_default();
-            (
-                name,
-                icon,
-                format!(
-                    "Run {}\nListener http://{}\nBackend http://{} | {}\nLast verified profile {} (current residency unknown){}\nActive {} • queued {} • blocked {}{} • draining {}\nDiagnostics: {}",
-                    s.run_id,
-                    s.listener,
-                    s.backend,
-                    if s.desktop_close {
-                        "Owned desktop or listener stops if idle"
-                    } else {
-                        "External backend stays open"
-                    },
-                    s.last_verified_profile.as_deref().unwrap_or("none"),
-                    activity,
-                    s.active,
-                    s.queued,
-                    s.blocked,
-                    s.blocked_reason
-                        .map(|r| format!(" ({r:?})"))
-                        .unwrap_or_default(),
-                    s.draining, if s.diagnostics.is_empty(){"unavailable"} else {&s.diagnostics}
-                ),
-            )
+            let mut details = format!(
+                "Run {}\nListener http://{}\nBackend http://{} | {}\nLast verified profile {} (current residency unknown){}\nActive {} • queued {} • blocked {}{} • draining {}\nDiagnostics: {}",
+                s.run_id,
+                s.listener,
+                s.backend,
+                if s.desktop_close {
+                    "Owned desktop or listener stops if idle"
+                } else {
+                    "External backend stays open"
+                },
+                s.last_verified_profile.as_deref().unwrap_or("none"),
+                activity,
+                s.active,
+                s.queued,
+                s.blocked,
+                s.blocked_reason
+                    .map(|r| format!(" ({r:?})"))
+                    .unwrap_or_default(),
+                s.draining,
+                if s.diagnostics.is_empty() {
+                    "unavailable"
+                } else {
+                    &s.diagnostics
+                }
+            );
+            if s.blocked {
+                details.push_str("\n\n");
+                details.push_str(&control::format_blocked_details(
+                    s.blocked_reason,
+                    s.blocked_detail.as_deref(),
+                ));
+            }
+            (name, icon, details)
         }
     }
 }
@@ -250,6 +259,81 @@ fn fallback_icon(state: TrayIcon) -> HICON {
     }
 }
 
+const TIP_PREFIX: &str = "ModelRelay — ";
+const MAX_TIP_UTF16: usize = 127;
+
+fn tooltip_for_status(label: &str, view: &Snapshot, refreshing: bool) -> String {
+    let max_body = MAX_TIP_UTF16 - TIP_PREFIX.encode_utf16().count();
+    let raw = match view {
+        Ok(Some(s)) if refreshing => {
+            if s.blocked && !s.draining {
+                let detail = s
+                    .blocked_detail
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty());
+                match (s.blocked_reason, detail) {
+                    (Some(r), Some(d)) => format!("Blocked: {} — {d}", r.label()),
+                    (Some(r), None) => format!("Blocked: {} · {}", r.label(), s.listener),
+                    (None, Some(d)) => format!("Blocked: {d}"),
+                    (None, None) => format!(
+                        "{label} · {} active · {} queued · {}",
+                        s.active, s.queued, s.listener
+                    ),
+                }
+            } else {
+                format!(
+                    "{label} · {} active · {} queued · {}",
+                    s.active, s.queued, s.listener
+                )
+            }
+        }
+        _ => label.to_owned(),
+    };
+    control::truncate_utf16(&raw, max_body)
+}
+
+fn menu_status_lines(s: &Status) -> Vec<String> {
+    let profile = s.last_verified_profile.as_deref().unwrap_or("none");
+    let mut lines = vec![
+        format!(
+            "{}   ·   {} active   ·   {} queued",
+            s.listener, s.active, s.queued
+        ),
+        format!("Last verified: {}", profile.replace('&', "&&")),
+        format!(
+            "Diagnostics: {}",
+            if s.diagnostics.is_empty() {
+                "unavailable".to_string()
+            } else {
+                s.diagnostics
+                    .split_whitespace()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .replace('&', "&&")
+            }
+        ),
+    ];
+    if s.blocked {
+        let reason = match s.blocked_reason {
+            Some(r) => format!("Blocked: {} ({r:?})", r.label()),
+            None => "Blocked: reason unspecified".to_string(),
+        };
+        lines.push(reason.replace('&', "&&"));
+        if let Some(detail) = s
+            .blocked_detail
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            let concise = control::truncate_utf16(detail, 96);
+            lines.push(format!("Cause: {}", concise.replace('&', "&&")));
+        }
+    }
+    lines
+}
+
 fn notify(hwnd: HWND, op: u32, label: &str, state: TrayIcon) -> bool {
     unsafe {
         // No LR_SHARED. The shell copies this handle during add or modify.
@@ -276,11 +360,12 @@ fn notify(hwnd: HWND, op: u32, label: &str, state: TrayIcon) -> bool {
             hIcon: icon,
             ..Default::default()
         };
+        let tip = control::truncate_utf16(&format!("{TIP_PREFIX}{label}"), MAX_TIP_UTF16);
         for (slot, c) in data
             .szTip
             .iter_mut()
-            .take(127)
-            .zip(format!("ModelRelay — {label}").encode_utf16())
+            .take(MAX_TIP_UTF16)
+            .zip(tip.encode_utf16())
         {
             *slot = c
         }
@@ -329,13 +414,11 @@ impl Tray {
     }
     fn paint(&mut self, h: HWND) {
         let (label, icon, _) = self.summary();
-        let tip = match &self.view {
-            Ok(Some(s)) if self.job.is_none() || self.action == REFRESH => format!(
-                "{label} · {} active · {} queued · {}",
-                s.active, s.queued, s.listener
-            ),
-            _ => label.to_owned(),
-        };
+        let tip = tooltip_for_status(
+            &label,
+            &self.view,
+            self.job.is_none() || self.action == REFRESH,
+        );
         self.installed =
             (self.installed && notify(h, NIM_MODIFY, &tip, icon)) || notify(h, NIM_ADD, &tip, icon);
     }
@@ -423,27 +506,7 @@ impl Tray {
             if let Ok(Some(s)) = &self.view
                 && (idle || self.action == REFRESH)
             {
-                let profile = s.last_verified_profile.as_deref().unwrap_or("none");
-                for line in [
-                    format!(
-                        "{}   ·   {} active   ·   {} queued",
-                        s.listener, s.active, s.queued
-                    ),
-                    format!("Last verified: {}", profile.replace('&', "&&")),
-                    format!(
-                        "Diagnostics: {}",
-                        if s.diagnostics.is_empty() {
-                            "unavailable".to_string()
-                        } else {
-                            s.diagnostics
-                                .split_whitespace()
-                                .take(2)
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                                .replace('&', "&&")
-                        }
-                    ),
-                ] {
+                for line in menu_status_lines(s) {
                     AppendMenuW(menu, MF_GRAYED, 0, wide(&line).as_ptr());
                 }
             }
@@ -520,11 +583,14 @@ impl Tray {
         };
         match selected {
             DETAILS => {
+                let icon_flag =
+                    if matches!(&self.view, Ok(Some(s)) if s.blocked) || self.view.is_err() {
+                        MB_ICONWARNING
+                    } else {
+                        MB_ICONINFORMATION
+                    };
                 self.details_window = Some(thread::spawn(move || {
-                    dialog(
-                        &format!("Status snapshot — {label}\n{details}"),
-                        MB_ICONINFORMATION,
-                    );
+                    dialog(&format!("Status snapshot — {label}\n{details}"), icon_flag);
                 }));
             }
             REFRESH | START | STOP | RESTART | STANDARD..=EXPORT => self.begin(h, selected),
@@ -670,6 +736,7 @@ mod tests {
             queued,
             blocked,
             blocked_reason: None,
+            blocked_detail: None,
             draining,
         }))
     }
@@ -729,6 +796,63 @@ mod tests {
         assert_eq!(actual, "Busy (generating architect (58 chunks, 7s))");
         assert_eq!(icon as u16, 2);
         assert!(details.contains("Activity: generating architect (58 chunks, 7s)"));
+    }
+
+    #[test]
+    fn blocked_state_renders_verbose_details_menu_and_bounded_tooltip() {
+        let mut view = state(0, 0, true, false);
+        if let Ok(Some(ref mut s)) = view {
+            s.last_verified_profile = Some("architect".into());
+            s.blocked_reason = Some(control::BlockReason::QuiescenceUnverified);
+            s.blocked_detail = Some(
+                "prediction config drift (10 vs 9 fields): extra llm.prediction.repeatPenalty"
+                    .into(),
+            );
+        }
+        let (label, icon, details) = describe(&view);
+        assert_eq!((label.as_str(), icon as u16), ("Blocked", 4));
+        assert!(details.contains("Blocked details:"));
+        assert!(details.contains("Reason: Idle check failed (QuiescenceUnverified)"));
+        assert!(details.contains(
+            "Cause: prediction config drift (10 vs 9 fields): extra llm.prediction.repeatPenalty"
+        ));
+        assert!(details.contains("What happened:"));
+        assert!(details.contains("Next step:"));
+
+        let tip = tooltip_for_status(&label, &view, true);
+        let full_tip = format!("{TIP_PREFIX}{tip}");
+        assert!(full_tip.encode_utf16().count() <= MAX_TIP_UTF16);
+        assert!(tip.contains("Idle check failed"));
+        assert!(tip.contains("llm.prediction.repeatPenalty"));
+
+        let Ok(Some(ref status)) = view else {
+            panic!();
+        };
+        let lines = menu_status_lines(status);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "Blocked: Idle check failed (QuiescenceUnverified)")
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("Cause: prediction config drift"))
+        );
+
+        let mut long_view = state(0, 0, true, false);
+        if let Ok(Some(ref mut s)) = long_view {
+            s.blocked_reason = Some(control::BlockReason::PreparationFailedOrCancelled);
+            s.blocked_detail = Some(format!("load & check: {}", "x".repeat(200)));
+        }
+        let long_tip = tooltip_for_status("Blocked", &long_view, true);
+        assert!(format!("{TIP_PREFIX}{long_tip}").encode_utf16().count() <= MAX_TIP_UTF16);
+        assert!(long_tip.ends_with("..."));
+        let Ok(Some(ref long_status)) = long_view else {
+            panic!();
+        };
+        let escaped = menu_status_lines(long_status);
+        assert!(escaped.iter().any(|l| l.contains("load && check:")));
     }
 
     #[test]

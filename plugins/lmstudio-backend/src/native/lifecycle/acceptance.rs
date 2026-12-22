@@ -109,27 +109,105 @@ fn exact_profiles_switch_and_reuse_then_clean_reconnect() {
 fn pre_unload_and_reuse_require_same_idle_identity_and_all_fields() {
     let a = profile(ARCHITECT, 524288);
     let d = profile(DEVELOPER, 65536);
-    for fault in [
-        "foreign",
-        "reference",
-        "device",
-        "multiple",
-        "busy",
-        "queued",
-        "drift",
-        "prediction",
+    for (fault, expected_fragment, forbidden) in [
+        ("foreign", "resident identifier changed", "other-"),
+        ("reference", "resident instance changed", "replacement"),
+        ("device", "resident device changed", "other-device"),
+        ("multiple", "multiple residents loaded (2)", "ref-"),
+        (
+            "busy",
+            "backend not idle (status=generating, queued=0)",
+            "ref-",
+        ),
+        ("queued", "backend not idle (status=idle, queued=1)", "ref-"),
+        (
+            "drift",
+            "load config drift (40 vs 40 fields): changed llm.load.contextLength",
+            "524289",
+        ),
+        (
+            "prediction",
+            "prediction config drift (9 vs 9 fields): changed prediction.0",
+            "99",
+        ),
     ] {
         for next in [&a, &d] {
             let lab = Lab::new();
             let mut s = lab.session();
             s.select(&a).unwrap();
             lab.peer.fault(fault);
-            assert!(s.select(next).is_err(), "{fault}");
+            let err = s.select(next).expect_err(fault);
+            let detail = err.expect("expected content-free detail");
+            assert!(
+                detail.contains(expected_fragment),
+                "{fault}: expected {expected_fragment:?} in {detail:?}"
+            );
+            assert!(
+                !detail.contains(forbidden),
+                "{fault}: leaked {forbidden:?} in {detail:?}"
+            );
             assert_blocked(&mut s);
             assert!(lab.peer.resident());
             assert_eq!(lab.mutations(), ["loadModel"]);
         }
     }
+}
+
+#[test]
+fn config_drift_diff_reports_sanitized_keys_without_values() {
+    let mut expected = BTreeMap::new();
+    for i in 0..9 {
+        expected.insert(format!("prediction.{i}"), json!(i));
+    }
+    let mut actual = expected.clone();
+    actual.insert(
+        "llm.prediction.repeatPenalty".into(),
+        json!({"checked": true, "value": 1.1, "secret": "NEVER_LEAK"}),
+    );
+    let msg = describe_config_drift("prediction", &actual, &expected);
+    assert_eq!(
+        msg,
+        "prediction config drift (10 vs 9 fields): extra llm.prediction.repeatPenalty"
+    );
+    assert!(!msg.contains("NEVER_LEAK"));
+    assert!(!msg.contains("1.1"));
+
+    let empty = BTreeMap::new();
+    let missing = describe_config_drift("prediction", &empty, &expected);
+    assert_eq!(
+        missing,
+        "prediction config drift (0 vs 9 fields): missing prediction.0, prediction.1, prediction.2 (+6 more)"
+    );
+
+    let mut dirty = expected.clone();
+    dirty.insert("bad key\nwith\x1bcontrol".into(), json!("SECRET_VAL"));
+    dirty.insert("prediction.0".into(), json!("ANOTHER_SECRET"));
+    dirty.remove("prediction.8");
+    let combined = describe_config_drift("prediction", &dirty, &expected);
+    assert!(combined.contains("extra <invalid-key>"));
+    assert!(combined.contains("missing prediction.8"));
+    assert!(combined.contains("changed prediction.0"));
+    assert!(!combined.contains("SECRET_VAL"));
+    assert!(!combined.contains("ANOTHER_SECRET"));
+    assert!(combined.len() <= MAX_DETAIL_LEN);
+}
+
+#[test]
+fn framing_reply_rejected_omits_detail_when_none() {
+    let mut buf = Vec::new();
+    crate::framing::reply_rejected(&mut buf, 3, None).unwrap();
+    let n = u32::from_be_bytes(buf[..4].try_into().unwrap()) as usize;
+    let body: Value = serde_json::from_slice(&buf[4..4 + n]).unwrap();
+    assert_eq!(body, json!({"id": 3, "error": "rejected"}));
+
+    buf.clear();
+    crate::framing::reply_rejected(&mut buf, 4, Some("prediction config drift")).unwrap();
+    let n = u32::from_be_bytes(buf[..4].try_into().unwrap()) as usize;
+    let body: Value = serde_json::from_slice(&buf[4..4 + n]).unwrap();
+    assert_eq!(
+        body,
+        json!({"id": 4, "error": "rejected", "detail": "prediction config drift"})
+    );
 }
 
 #[test]

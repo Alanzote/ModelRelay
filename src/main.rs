@@ -15,6 +15,89 @@ fn runtime() -> Result<tokio::runtime::Runtime, Error> {
         .build()
         .map_err(|_| Error::Launch)
 }
+fn format_watch_line(s: &control::Status) -> String {
+    let phase = control::format_phase(
+        s.phase,
+        s.active_profile.as_deref(),
+        s.load_progress,
+        s.phase_chunks,
+        s.phase_elapsed_ms,
+        s.active,
+    )
+    .map(|p| format!(" | {p}"))
+    .unwrap_or_default();
+    let short = if s.short_residency_switches > 0 {
+        format!(" | short switches {}", s.short_residency_switches)
+    } else {
+        String::new()
+    };
+    let blocked_suffix = if s.blocked {
+        control::format_blocked_inline(s.blocked_reason, s.blocked_detail.as_deref())
+    } else {
+        s.blocked_reason
+            .map(|r| format!(" ({r:?})"))
+            .unwrap_or_default()
+    };
+    format!(
+        "{} | {} | last profile {}{} | active {} | queued {} | blocked {}{} | draining {}{}",
+        s.run_id,
+        s.listener,
+        s.last_verified_profile.as_deref().unwrap_or("none"),
+        phase,
+        s.active,
+        s.queued,
+        s.blocked,
+        blocked_suffix,
+        s.draining,
+        short
+    )
+}
+
+fn format_status_text(s: &control::Status) -> String {
+    let phase = control::format_phase(
+        s.phase,
+        s.active_profile.as_deref(),
+        s.load_progress,
+        s.phase_chunks,
+        s.phase_elapsed_ms,
+        s.active,
+    )
+    .map(|p| format!("\nActivity: {p}"))
+    .unwrap_or_default();
+    let short = if s.short_residency_switches > 0 {
+        format!(" | short switches {}", s.short_residency_switches)
+    } else {
+        String::new()
+    };
+    let mut text = format!(
+        "Run {} (PID {}) | {}\nListener http://{} | backend http://{} | stop owned desktop or listener on Stop: {}\nLast verified profile: {} (current residency unknown){}\nActive {} | queued {} | blocked {}{} | draining {}{}",
+        s.run_id,
+        s.pid,
+        s.mode,
+        s.listener,
+        s.backend,
+        s.desktop_close,
+        s.last_verified_profile.as_deref().unwrap_or("none"),
+        phase,
+        s.active,
+        s.queued,
+        s.blocked,
+        s.blocked_reason
+            .map(|r| format!(" ({r:?})"))
+            .unwrap_or_default(),
+        s.draining,
+        short
+    );
+    if s.blocked {
+        text.push('\n');
+        text.push_str(&control::format_blocked_details(
+            s.blocked_reason,
+            s.blocked_detail.as_deref(),
+        ));
+    }
+    text
+}
+
 fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Error> {
     let ids = control::runs()?;
     let stop = action == "stop";
@@ -69,36 +152,7 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
                     }
                     Err(err) => return Err(err),
                 };
-                let phase = control::format_phase(
-                    s.phase,
-                    s.active_profile.as_deref(),
-                    s.load_progress,
-                    s.phase_chunks,
-                    s.phase_elapsed_ms,
-                    s.active,
-                )
-                .map(|p| format!(" | {p}"))
-                .unwrap_or_default();
-                let short = if s.short_residency_switches > 0 {
-                    format!(" | short switches {}", s.short_residency_switches)
-                } else {
-                    String::new()
-                };
-                let line = format!(
-                    "{} | {} | last profile {}{} | active {} | queued {} | blocked {}{} | draining {}{}",
-                    s.run_id,
-                    s.listener,
-                    s.last_verified_profile.as_deref().unwrap_or("none"),
-                    phase,
-                    s.active,
-                    s.queued,
-                    s.blocked,
-                    s.blocked_reason
-                        .map(|r| format!(" ({r:?})"))
-                        .unwrap_or_default(),
-                    s.draining,
-                    short
-                );
+                let line = format_watch_line(&s);
                 if last.get(id) != Some(&line) {
                     println!("{line}");
                     last.insert(id, line);
@@ -145,40 +199,7 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
         println!("{}", result.map_err(|_| Error::Protocol)?)
     } else {
         for s in rows {
-            let phase = control::format_phase(
-                s.phase,
-                s.active_profile.as_deref(),
-                s.load_progress,
-                s.phase_chunks,
-                s.phase_elapsed_ms,
-                s.active,
-            )
-            .map(|p| format!("\nActivity: {p}"))
-            .unwrap_or_default();
-            let short = if s.short_residency_switches > 0 {
-                format!(" | short switches {}", s.short_residency_switches)
-            } else {
-                String::new()
-            };
-            println!(
-                "Run {} (PID {}) | {}\nListener http://{} | backend http://{} | stop owned desktop or listener on Stop: {}\nLast verified profile: {} (current residency unknown){}\nActive {} | queued {} | blocked {}{} | draining {}{}",
-                s.run_id,
-                s.pid,
-                s.mode,
-                s.listener,
-                s.backend,
-                s.desktop_close,
-                s.last_verified_profile.as_deref().unwrap_or("none"),
-                phase,
-                s.active,
-                s.queued,
-                s.blocked,
-                s.blocked_reason
-                    .map(|r| format!(" ({r:?})"))
-                    .unwrap_or_default(),
-                s.draining,
-                short
-            )
+            println!("{}", format_status_text(&s))
         }
     }
     Ok(())
@@ -368,5 +389,61 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_status(blocked: bool) -> control::Status {
+        control::Status {
+            diagnostics: "off".into(),
+            run_id: "28532-01dd92430a46816b".into(),
+            pid: 28532,
+            mode: "operator".into(),
+            listener: "127.0.0.1:1236".parse().unwrap(),
+            backend: "127.0.0.1:1234".parse().unwrap(),
+            desktop_close: false,
+            last_verified_profile: Some("architect".into()),
+            active_profile: None,
+            phase: control::Phase::Idle,
+            load_progress: None,
+            phase_chunks: 0,
+            phase_elapsed_ms: 0,
+            short_residency_switches: 0,
+            capacity: serde_json::Value::Null,
+            active: 0,
+            queued: 0,
+            blocked,
+            blocked_reason: blocked.then_some(control::BlockReason::QuiescenceUnverified),
+            blocked_detail: blocked.then_some(
+                "prediction config drift (10 vs 9 fields): extra llm.prediction.repeatPenalty"
+                    .into(),
+            ),
+            draining: false,
+        }
+    }
+
+    #[test]
+    fn status_and_watch_format_blocked_details_verbosely() {
+        let ok = format_status_text(&sample_status(false));
+        assert!(ok.contains("blocked false"));
+        assert!(!ok.contains("Blocked details:"));
+
+        let blocked = format_status_text(&sample_status(true));
+        assert!(blocked.contains("blocked true (QuiescenceUnverified)"));
+        assert!(blocked.contains("Blocked details:"));
+        assert!(blocked.contains("Reason: Idle check failed (QuiescenceUnverified)"));
+        assert!(blocked.contains(
+            "Cause: prediction config drift (10 vs 9 fields): extra llm.prediction.repeatPenalty"
+        ));
+        assert!(blocked.contains("What happened:"));
+        assert!(blocked.contains("Next step:"));
+
+        let watch = format_watch_line(&sample_status(true));
+        assert!(watch.contains(
+            "blocked true (QuiescenceUnverified: prediction config drift (10 vs 9 fields): extra llm.prediction.repeatPenalty)"
+        ));
     }
 }

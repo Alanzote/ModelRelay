@@ -230,7 +230,7 @@ type Tracking = Arc<Mutex<Option<(Lease, Driver, Option<Arc<Mutex<Completion>>>,
 // Pass frames through untouched. A disconnected client still requires the
 // original upstream terminal evidence. Never log or persist body contents.
 enum Completion {
-    Invalid,
+    Invalid(String),
     Json(Vec<u8>),
     Events {
         line: Vec<u8>,
@@ -254,26 +254,36 @@ fn event(
     progress: &mut bool,
     chunks: &mut u64,
     trace: Option<&mut Trace>,
-) -> bool {
+) -> std::result::Result<(), &'static str> {
     let Some(data) = line.strip_prefix(b"data:") else {
-        return false;
+        return Err("unexpected non-data SSE line in stream");
     };
     if data.trim_ascii() == b"[DONE]" {
         *done = *finished;
         *progress |= *done;
-        return *done;
+        return if *done {
+            Ok(())
+        } else {
+            Err("stream sent [DONE] before terminal finish_reason")
+        };
     }
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(data) else {
-        return false;
+        return Err("malformed JSON in SSE event");
     };
     if value.get("error").is_some() {
-        return false;
+        return Err("backend returned an error object in SSE stream");
     }
     if let Some(t) = trace {
         t.observe(&value)
     }
     match value["choices"].as_array().map(Vec::as_slice) {
-        Some([]) => value["usage"].is_object(),
+        Some([]) => {
+            if value["usage"].is_object() {
+                Ok(())
+            } else {
+                Err("empty choices SSE event missing usage object")
+            }
+        }
         Some([choice]) if !*finished && choice.is_object() => {
             *finished = terminal_choice(choice);
             let delta = &choice["delta"];
@@ -288,9 +298,13 @@ fn event(
                 *chunks = chunks.saturating_add(1);
             }
             *progress |= *finished || has_delta;
-            *finished || (choice["finish_reason"].is_null() && choice["delta"].is_object())
+            if *finished || (choice["finish_reason"].is_null() && choice["delta"].is_object()) {
+                Ok(())
+            } else {
+                Err("unexpected choice payload in SSE stream")
+            }
         }
-        _ => false,
+        _ => Err("unexpected choices payload in SSE stream"),
     }
 }
 impl Completion {
@@ -298,17 +312,25 @@ impl Completion {
     fn observe(&mut self, bytes: &[u8]) -> (bool, u64) {
         self.observe_with(bytes, None)
     }
+    fn invalid_reason(&self) -> Option<&str> {
+        match self {
+            Self::Invalid(reason) => Some(reason.as_str()),
+            _ => None,
+        }
+    }
     fn observe_with(&mut self, bytes: &[u8], mut trace: Option<&mut Trace>) -> (bool, u64) {
         let mut progress = false;
         let mut chunks = 0u64;
         match self {
-            Self::Invalid => (),
+            Self::Invalid(_) => (),
             Self::Json(body) if body.len() + bytes.len() <= 8 * 1024 * 1024 => {
                 progress = !bytes.trim_ascii().is_empty();
                 chunks = u64::from(progress);
                 body.extend_from_slice(bytes)
             }
-            Self::Json(_) => *self = Self::Invalid,
+            Self::Json(_) => {
+                *self = Self::Invalid("non-streaming response exceeded 8 MiB limit".into())
+            }
             Self::Events {
                 line,
                 finished,
@@ -320,25 +342,30 @@ impl Completion {
                         let data = line.trim_ascii();
                         if data.is_empty() {
                             *terminated = *done;
-                        } else if !data.starts_with(b":")
-                            && (*done
-                                || !event(
-                                    data,
-                                    finished,
-                                    done,
-                                    &mut progress,
-                                    &mut chunks,
-                                    trace.as_deref_mut(),
-                                ))
-                        {
-                            *self = Self::Invalid;
-                            return (false, 0);
+                        } else if !data.starts_with(b":") {
+                            if *done {
+                                *self = Self::Invalid(
+                                    "streaming response had trailing data after [DONE]".into(),
+                                );
+                                return (false, 0);
+                            }
+                            if let Err(why) = event(
+                                data,
+                                finished,
+                                done,
+                                &mut progress,
+                                &mut chunks,
+                                trace.as_deref_mut(),
+                            ) {
+                                *self = Self::Invalid(why.into());
+                                return (false, 0);
+                            }
                         }
                         line.clear();
                     } else if line.len() < 1024 * 1024 {
                         line.push(b)
                     } else {
-                        *self = Self::Invalid;
+                        *self = Self::Invalid("streaming SSE line exceeded 1 MiB limit".into());
                         return (false, 0);
                     }
                 }
@@ -348,24 +375,48 @@ impl Completion {
     }
     #[cfg(test)]
     fn complete(&self) -> bool {
-        self.complete_with(None)
+        self.complete_with(None).is_ok()
     }
-    fn complete_with(&self, trace: Option<&mut Trace>) -> bool {
+    fn complete_with(&self, trace: Option<&mut Trace>) -> std::result::Result<(), String> {
         match self {
-            Self::Invalid => false,
-            Self::Json(body) => serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| {
+            Self::Invalid(reason) => Err(reason.clone()),
+            Self::Json(body) => {
+                let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                    return Err("malformed JSON response body".into());
+                };
                 if let Some(t) = trace {
                     t.observe(&v)
                 }
-                v.is_object()
-                    && v.get("error").is_none()
-                    && v["choices"].as_array().is_some_and(|c| {
-                        c.len() == 1 && terminal_choice(&c[0]) && c[0]["message"].is_object()
-                    })
-            }),
+                if !v.is_object() {
+                    return Err("non-object JSON response body".into());
+                }
+                if v.get("error").is_some() {
+                    return Err("backend returned an error object in JSON response".into());
+                }
+                if v["choices"].as_array().is_some_and(|c| {
+                    c.len() == 1 && terminal_choice(&c[0]) && c[0]["message"].is_object()
+                }) {
+                    Ok(())
+                } else {
+                    Err("JSON response missing terminal finish_reason or message".into())
+                }
+            }
             Self::Events {
-                line, terminated, ..
-            } => *terminated && line.trim_ascii().is_empty(),
+                line,
+                finished,
+                done,
+                terminated,
+            } => {
+                if *terminated && line.trim_ascii().is_empty() {
+                    Ok(())
+                } else if !*finished {
+                    Err("stream ended before terminal finish_reason".into())
+                } else if !*done {
+                    Err("stream ended without [DONE] sentinel".into())
+                } else {
+                    Err("stream ended without terminating blank line".into())
+                }
+            }
         }
     }
 }
@@ -673,19 +724,13 @@ async fn serve_one(socket: TcpStream, scheduler: Arc<Scheduler>, clock: Option<C
         let tracking = connection.clone();
         let clock = clock.clone();
         async move {
-            let response = match handle(request, scheduler, tracking, clock.clone()).await {
+            let response = match handle(request, scheduler.clone(), tracking, clock.clone()).await {
                 Ok(response) => response,
                 Err(error) => {
                     if let Some(c) = clock {
                         *c.lock().unwrap() = Deadline::passive(120);
                     }
-                    let code = match error {
-                        Error::Config => 400,
-                        Error::Busy => 429,
-                        Error::Blocked => 503,
-                        _ => 502,
-                    };
-                    reply(code, json!({"error":format!("{error:?}")}))
+                    error_response(&scheduler, error)
                 }
             };
             Ok::<_, Infallible>(response)
@@ -699,24 +744,97 @@ async fn serve_one(socket: TcpStream, scheduler: Arc<Scheduler>, clock: Option<C
         .serve_connection(TokioIo::new(downstream), service)
         .await;
     let exchange = tracking.lock().unwrap().take();
-    if result.is_ok()
-        && let Some((lease, _driver, completion, trace)) = exchange
-        && completion.is_none_or(|c| {
-            c.lock()
-                .unwrap()
-                .complete_with(trace.as_ref().map(|t| t.lock().unwrap()).as_deref_mut())
-        })
-    {
-        let canceled = delivery.is_some_and(|d| d.lock().unwrap().disconnected);
-        if lease.finish(canceled).await.is_ok()
-            && let Some(t) = trace
-        {
-            t.lock().unwrap().finish(canceled)
+    if let Some((mut lease, _driver, completion, trace)) = exchange {
+        if result.is_ok() {
+            let outcome = match completion {
+                None => Ok(()),
+                Some(c) => c
+                    .lock()
+                    .unwrap()
+                    .complete_with(trace.as_ref().map(|t| t.lock().unwrap()).as_deref_mut()),
+            };
+            match outcome {
+                Ok(()) => {
+                    let canceled = delivery.is_some_and(|d| d.lock().unwrap().disconnected);
+                    if lease.finish(canceled).await.is_ok()
+                        && let Some(t) = trace
+                    {
+                        t.lock().unwrap().finish(canceled)
+                    }
+                }
+                Err(why) => {
+                    lease.set_detail(why);
+                }
+            }
+        } else {
+            let invalid = completion
+                .as_ref()
+                .and_then(|c| c.lock().unwrap().invalid_reason().map(str::to_owned));
+            if let Some(why) = invalid {
+                lease.set_detail(why);
+            } else if delivery.is_some_and(|d| d.lock().unwrap().disconnected) {
+                lease.set_detail("client disconnected before response completed");
+            } else {
+                lease.set_detail("connection closed or upstream stream failed before completion");
+            }
         }
     }
 }
 
 const BODY_LIMIT: usize = 8 * 1024 * 1024;
+
+fn error_response(s: &Scheduler, error: Error) -> Response<Body> {
+    let status = match error {
+        Error::Config => 400,
+        Error::Busy => 429,
+        Error::Blocked => 503,
+        _ => 502,
+    };
+    let (blocked, draining, reason, detail) = {
+        let m = s.stats.lock().unwrap();
+        (
+            m.blocked,
+            m.draining,
+            m.blocked_reason,
+            m.blocked_detail.clone(),
+        )
+    };
+    let (error_type, code, message) = if blocked && matches!(status, 502 | 503) {
+        (
+            "server_error",
+            "modelrelay_blocked",
+            crate::control::format_blocked_provider_message(reason, detail.as_deref()),
+        )
+    } else if error == Error::Blocked && draining {
+        (
+            "server_error",
+            "modelrelay_draining",
+            "ModelRelay is draining for shutdown and not accepting new requests.".into(),
+        )
+    } else if error == Error::Busy {
+        (
+            "rate_limit_error",
+            "queue_full",
+            "ModelRelay request queue is full (8 waiting requests). Retry after active requests finish.".into(),
+        )
+    } else if error == Error::Config {
+        (
+            "invalid_request_error",
+            "invalid_request",
+            "Invalid ModelRelay request.".into(),
+        )
+    } else {
+        (
+            "server_error",
+            "backend_error",
+            format!("ModelRelay request failed ({error:?})."),
+        )
+    };
+    reply(
+        status,
+        json!({"error":{"message":message,"type":error_type,"param":null,"code":code}}),
+    )
+}
 
 fn reject(s: &Scheduler, status: u16, code: &'static str, message: &str) -> Response<Body> {
     *s.stats
@@ -955,7 +1073,27 @@ async fn handle(
         lease.timeout = Some(Box::new(move || {
             let d = *timer.lock().unwrap();
             if Instant::now() >= d.at {
-                d.reason
+                d.reason.map(|reason| {
+                    let detail = match reason {
+                        BlockReason::PreparationTimeout => {
+                            "model preparation exceeded 300s deadline"
+                        }
+                        BlockReason::FirstBodyTimeout if d.disconnected && d.partial_event => {
+                            "disconnected stream did not finish first SSE event within 2s"
+                        }
+                        BlockReason::FirstBodyTimeout => {
+                            "no response progress received within 600s first-body deadline"
+                        }
+                        BlockReason::InactivityTimeout => {
+                            "response stream stalled with no progress for 120s"
+                        }
+                        BlockReason::AbsoluteInferenceTimeout => {
+                            "inference exceeded 3600s absolute time limit"
+                        }
+                        _ => "request deadline exceeded",
+                    };
+                    (reason, detail.to_owned())
+                })
             } else {
                 None
             }
@@ -976,14 +1114,21 @@ async fn handle(
     }
     lease.reason = BlockReason::InferenceFailedOrCancelled;
     fields.insert("model".to_owned(), raw(instance)?);
-    let body = serde_json::to_vec(&fields).map_err(|_| Error::Config)?;
+    let body = serde_json::to_vec(&fields).map_err(|_| {
+        lease.set_detail("failed to serialize upstream request");
+        Error::Config
+    })?;
     drop(fields);
-    let socket = TcpStream::connect(s.endpoint)
-        .await
-        .map_err(|_| Error::Disconnected)?;
+    let socket = TcpStream::connect(s.endpoint).await.map_err(|_| {
+        lease.set_detail("could not connect to backend HTTP endpoint");
+        Error::Disconnected
+    })?;
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(socket))
         .await
-        .map_err(|_| Error::Disconnected)?;
+        .map_err(|_| {
+            lease.set_detail("backend HTTP handshake failed");
+            Error::Disconnected
+        })?;
     let driver = Driver(tokio::spawn(async move {
         let _ = connection.await;
     }));
@@ -993,10 +1138,14 @@ async fn handle(
         .header("content-type", "application/json")
         .header("connection", "close")
         .body(Full::new(Bytes::from(body)))
-        .map_err(|_| Error::Protocol)?;
+        .map_err(|_| {
+            lease.set_detail("failed to construct upstream HTTP request");
+            Error::Protocol
+        })?;
     if s.limits()
         .is_some_and(|a| std::time::Instant::now() >= a.expires)
     {
+        lease.set_detail("qualification time window expired before upstream send");
         return Err(Error::Timeout);
     }
     if clock
@@ -1013,12 +1162,13 @@ async fn handle(
     if let Some(t) = &mut trace {
         t.sent()
     }
-    let response = sender
-        .send_request(upstream)
-        .await
-        .map_err(|_| Error::Disconnected)?;
+    let response = sender.send_request(upstream).await.map_err(|_| {
+        lease.set_detail("upstream inference request failed before response headers");
+        Error::Disconnected
+    })?;
     let (mut parts, body) = response.into_parts();
     if parts.status.is_informational() {
+        lease.set_detail("backend returned unexpected 1xx informational status");
         return Err(Error::Protocol);
     }
     strip(&mut parts.headers);
@@ -1034,28 +1184,36 @@ async fn handle(
             .and_then(|s| s.split(';').next())
             .unwrap_or("")
             .trim();
-        Arc::new(Mutex::new(
-            if parts.status.as_u16() != 200 || parts.headers.contains_key("content-encoding") {
-                Completion::Invalid
-            } else if streaming && media.eq_ignore_ascii_case("text/event-stream") {
-                Completion::Events {
-                    line: Vec::new(),
-                    finished: false,
-                    done: false,
-                    terminated: false,
+        let initial = if parts.status.as_u16() != 200 {
+            Completion::Invalid(format!("backend returned HTTP {}", parts.status.as_u16()))
+        } else if parts.headers.contains_key("content-encoding") {
+            Completion::Invalid("backend returned unsupported content-encoding header".into())
+        } else if streaming && media.eq_ignore_ascii_case("text/event-stream") {
+            Completion::Events {
+                line: Vec::new(),
+                finished: false,
+                done: false,
+                terminated: false,
+            }
+        } else if !streaming && media.eq_ignore_ascii_case("application/json") {
+            Completion::Json(Vec::new())
+        } else {
+            Completion::Invalid(format!(
+                "backend returned unexpected content-type for {} response",
+                if streaming {
+                    "streaming"
+                } else {
+                    "non-streaming"
                 }
-            } else if !streaming && media.eq_ignore_ascii_case("application/json") {
-                Completion::Json(Vec::new())
-            } else {
-                Completion::Invalid
-            },
-        ))
+            ))
+        };
+        Arc::new(Mutex::new(initial))
     });
-    if completion
+    if let Some(why) = completion
         .as_ref()
-        .is_some_and(|c| matches!(*c.lock().unwrap(), Completion::Invalid))
+        .and_then(|c| c.lock().unwrap().invalid_reason().map(str::to_owned))
     {
-        s.invalid_response();
+        s.invalid_response(why);
     }
     let slot_id = lease.id;
     *tracking.lock().unwrap() = Some((lease, driver, completion.clone(), trace.clone()));
@@ -1071,12 +1229,14 @@ async fn handle(
                 t.frame()
             }
             if let Some(c) = &completion {
-                let (progress, chunks) = c
-                    .lock()
-                    .unwrap()
-                    .observe_with(bytes, capture.as_deref_mut());
-                if matches!(*c.lock().unwrap(), Completion::Invalid) {
-                    scheduler_for_frame.invalid_response();
+                let (progress, chunks, invalid) = {
+                    let mut guard = c.lock().unwrap();
+                    let (progress, chunks) = guard.observe_with(bytes, capture.as_deref_mut());
+                    let invalid = guard.invalid_reason().map(str::to_owned);
+                    (progress, chunks, invalid)
+                };
+                if let Some(why) = invalid {
+                    scheduler_for_frame.invalid_response(why);
                 }
                 if progress {
                     if !generating {
@@ -1239,5 +1399,37 @@ mod deadline_tests {
             (true, 0)
         );
         assert!(c.complete());
+    }
+
+    #[test]
+    fn completion_errors_are_specific_and_content_free() {
+        let mut sse_err = Completion::Events {
+            line: vec![],
+            finished: false,
+            done: false,
+            terminated: false,
+        };
+        sse_err.observe(b"data: {\"error\":{\"message\":\"SECRET_PROMPT_TEXT\"}}\n\n");
+        let why = sse_err.complete_with(None).unwrap_err();
+        assert_eq!(why, "backend returned an error object in SSE stream");
+        assert!(!why.contains("SECRET_PROMPT_TEXT"));
+
+        let mut sse_no_done = Completion::Events {
+            line: vec![],
+            finished: false,
+            done: false,
+            terminated: false,
+        };
+        sse_no_done.observe(b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n");
+        assert_eq!(
+            sse_no_done.complete_with(None).unwrap_err(),
+            "stream ended without [DONE] sentinel"
+        );
+
+        let mut json_err = Completion::Json(Vec::new());
+        json_err.observe(b"{\"error\":\"PRIVATE_BACKEND_DETAIL\"}");
+        let why = json_err.complete_with(None).unwrap_err();
+        assert_eq!(why, "backend returned an error object in JSON response");
+        assert!(!why.contains("PRIVATE_BACKEND_DETAIL"));
     }
 }

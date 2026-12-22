@@ -20,6 +20,14 @@ pub(super) struct Identity {
     pub(super) device: Option<Value>,
 }
 
+#[allow(dead_code)]
+#[derive(PartialEq)]
+pub(super) enum ResidentCheck {
+    Empty,
+    Single(Identity),
+    Multiple(usize),
+}
+
 pub(super) fn connect(endpoint: SocketAddr) -> Result<Client, ()> {
     connect_namespace(endpoint, "llm")
 }
@@ -123,12 +131,21 @@ impl Client {
         Ok(reply.get_mut("result").ok_or(())?.take())
     }
 
-    pub(super) fn resident(&mut self) -> Result<Option<Identity>, ()> {
+    pub(super) fn resident_check(&mut self) -> Result<ResidentCheck, ()> {
         let result = self.rpc("listLoaded", None)?;
-        match result.as_array().ok_or(())?.as_slice() {
-            [] => Ok(None),
-            [info] => Identity::parse(info).map(Some),
-            _ => Err(()),
+        let items = result.as_array().ok_or(())?;
+        match items.as_slice() {
+            [] => Ok(ResidentCheck::Empty),
+            [info] => Identity::parse(info).map(ResidentCheck::Single),
+            many => Ok(ResidentCheck::Multiple(many.len())),
+        }
+    }
+
+    pub(super) fn resident(&mut self) -> Result<Option<Identity>, ()> {
+        match self.resident_check()? {
+            ResidentCheck::Empty => Ok(None),
+            ResidentCheck::Single(info) => Ok(Some(info)),
+            ResidentCheck::Multiple(_) => Err(()),
         }
     }
 

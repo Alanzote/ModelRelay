@@ -189,6 +189,14 @@ class Supervised(unittest.TestCase):
             c.until(active=0, queued=0, completed=3, transitions=1, reused=1)
 
     def test_lost_or_ambiguous_work_stays_blocked(self):
+        expected_detail = {
+            "lost-load": "load: load stream interrupted",
+            "lost-unload": "unload: unload request failed",
+            "drift": "prediction config drift (0 vs 9 fields): missing prediction.0, prediction.1, prediction.2 (+6 more)",
+            "queued": "backend not idle (status=idle, queued=1)",
+            "incomplete": "stream ended without [DONE] sentinel",
+            "error": "backend returned HTTP 429",
+        }
         for fault in ["lost-load", "lost-unload", "drift", "queued", "incomplete", "error"]:
             with self.subTest(fault=fault), setup() as (s, argv), running(argv) as c:
                 if fault == "lost-unload":
@@ -200,11 +208,23 @@ class Supervised(unittest.TestCase):
                 elif fault == "incomplete":
                     self.assertEqual(c.read(c.send("fast", stream=True)), EVENTS.split(b"data: [DONE]")[0])
                 else:
-                    c.read(c.send("fast"), 502)
-                c.until(active=0, blocked=True)
+                    trigger_body = json.loads(c.read(c.send("fast"), 502))
+                    self.assertEqual(trigger_body["error"]["code"], "modelrelay_blocked")
+                    self.assertIn(expected_detail[fault], trigger_body["error"]["message"])
+                    self.assertIn("Next step:", trigger_body["error"]["message"])
+                m = c.until(active=0, blocked=True)
+                self.assertIn(expected_detail[fault], m.get("blocked_detail", ""))
+                for secret in ("synthetic/model", "resident-", "call_7", "guest:", '"busy"'):
+                    self.assertNotIn(secret, m.get("blocked_detail", ""))
                 calls = s.calls.copy()
                 s.fault = ""
-                c.read(c.send("deep"), 503)
+                blocked_body = json.loads(c.read(c.send("deep"), 503))
+                self.assertEqual(blocked_body["error"]["code"], "modelrelay_blocked")
+                self.assertEqual(blocked_body["error"]["type"], "server_error")
+                self.assertIn(expected_detail[fault], blocked_body["error"]["message"])
+                self.assertIn("Next step:", blocked_body["error"]["message"])
+                for secret in ("synthetic/model", "resident-", "call_7", "guest:", '"busy"'):
+                    self.assertNotIn(secret, blocked_body["error"]["message"])
                 self.assertEqual(calls, s.calls)
                 self.assertEqual(s.sessions, 1)
                 self.assertEqual(len(s.ids), 1)

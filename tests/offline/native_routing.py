@@ -146,8 +146,20 @@ class NativeRouting(unittest.TestCase):
             c.until(queued=1)
             c.fault("drift")
             self.assertEqual(FIRST + stream.read(), SSE)
-            c.read(waiting, 503)
-            c.until(blocked=True, active=0, queued=0, completed=0, attempts=1)
+            body = json.loads(c.read(waiting, 503))
+            self.assertEqual(body["error"]["code"], "modelrelay_blocked")
+            self.assertIn("QuiescenceUnverified", body["error"]["message"])
+            self.assertIn(
+                "load config drift (40 vs 40 fields): changed llm.load.contextLength",
+                body["error"]["message"],
+            )
+            self.assertIn("Next step:", body["error"]["message"])
+            m = c.until(blocked=True, active=0, queued=0, completed=0, attempts=1)
+            self.assertEqual(m["blocked_reason"], "quiescence_unverified")
+            self.assertEqual(
+                m.get("blocked_detail"),
+                "load config drift (40 vs 40 fields): changed llm.load.contextLength",
+            )
             self.assertEqual(actions(c), ["loadModel", "inference"])
 
 

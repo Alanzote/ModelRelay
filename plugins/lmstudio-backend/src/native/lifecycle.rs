@@ -1,10 +1,11 @@
 //! One continuous connection, scoped to the adapter selected at build time.
 #[cfg(test)]
 use super::peer::Peer;
-use super::wire::{Client, Identity, connect};
+use super::wire::{Client, Identity, ResidentCheck, connect};
 use crate::Profile;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs::{File, OpenOptions},
     io::{Read, Write},
     path::Path,
@@ -15,6 +16,150 @@ use std::{
 mod acceptance;
 #[cfg(not(test))]
 pub(crate) mod bridge;
+
+const MAX_DETAIL_LEN: usize = 200;
+const MAX_KEY_LEN: usize = 64;
+const MAX_KEYS_PER_GROUP: usize = 3;
+
+fn detail(msg: impl Into<String>) -> Option<String> {
+    Some(truncate_ascii(&msg.into(), MAX_DETAIL_LEN))
+}
+
+fn truncate_ascii(raw: &str, max_len: usize) -> String {
+    let mut out = String::new();
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        if matches!(ch, ' ' | '\t' | '\r' | '\n') {
+            if !out.is_empty() && !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else if ch.is_ascii_graphic() {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = out.trim_end();
+    if trimmed.len() <= max_len {
+        return trimmed.to_owned();
+    }
+    let keep = max_len.saturating_sub(3);
+    format!("{}...", trimmed[..keep].trim_end())
+}
+
+fn sanitize_key(key: &str) -> String {
+    let mut clean = String::new();
+    for ch in key.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | ':' | '/') {
+            if clean.len() < MAX_KEY_LEN {
+                clean.push(ch);
+            }
+        } else {
+            return "<invalid-key>".to_owned();
+        }
+    }
+    if clean.is_empty() {
+        "<empty-key>".to_owned()
+    } else if key.len() > MAX_KEY_LEN {
+        format!("{}...", &clean[..MAX_KEY_LEN.saturating_sub(3)])
+    } else {
+        clean
+    }
+}
+
+fn format_key_group(label: &str, keys: &[String]) -> Option<String> {
+    if keys.is_empty() {
+        return None;
+    }
+    let shown: Vec<&str> = keys
+        .iter()
+        .take(MAX_KEYS_PER_GROUP)
+        .map(String::as_str)
+        .collect();
+    let extra = keys.len().saturating_sub(MAX_KEYS_PER_GROUP);
+    if extra > 0 {
+        Some(format!("{label} {} (+{extra} more)", shown.join(", ")))
+    } else {
+        Some(format!("{label} {}", shown.join(", ")))
+    }
+}
+
+fn describe_config_drift(
+    kind: &str,
+    actual: &BTreeMap<String, Value>,
+    expected: &BTreeMap<String, Value>,
+) -> String {
+    let extra: Vec<String> = actual
+        .keys()
+        .filter(|k| !expected.contains_key(*k))
+        .map(|k| sanitize_key(k))
+        .collect();
+    let missing: Vec<String> = expected
+        .keys()
+        .filter(|k| !actual.contains_key(*k))
+        .map(|k| sanitize_key(k))
+        .collect();
+    let changed: Vec<String> = actual
+        .iter()
+        .filter(|(k, v)| expected.get(*k).is_some_and(|exp| exp != *v))
+        .map(|(k, _)| sanitize_key(k))
+        .collect();
+    let parts: Vec<String> = [
+        format_key_group("extra", &extra),
+        format_key_group("missing", &missing),
+        format_key_group("changed", &changed),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let header = format!(
+        "{kind} config drift ({} vs {} fields)",
+        actual.len(),
+        expected.len()
+    );
+    if parts.is_empty() {
+        truncate_ascii(&header, MAX_DETAIL_LEN)
+    } else {
+        truncate_ascii(&format!("{header}: {}", parts.join("; ")), MAX_DETAIL_LEN)
+    }
+}
+
+fn describe_identity_change(actual: &Identity, expected: &Identity, suffix: &str) -> String {
+    let what = if actual.model_key != expected.model_key {
+        "resident model changed"
+    } else if actual.identifier != expected.identifier {
+        "resident identifier changed"
+    } else if actual.reference != expected.reference {
+        "resident instance changed"
+    } else if actual.device != expected.device {
+        "resident device changed"
+    } else {
+        "resident identity changed"
+    };
+    truncate_ascii(&format!("{what}{suffix}"), MAX_DETAIL_LEN)
+}
+
+fn describe_processing_state(status: &Value, expected_call_id: u32) -> String {
+    if status["type"] == "rpcResult"
+        && status["callId"].as_u64() == Some(u64::from(expected_call_id))
+    {
+        let result = &status["result"];
+        let state = result["status"].as_str().filter(|s| {
+            !s.is_empty()
+                && s.len() <= 32
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        });
+        let queued = result["queued"].as_u64();
+        return match (state, queued) {
+            (Some(s), Some(q)) => format!("backend not idle (status={s}, queued={q})"),
+            (Some(s), None) => format!("backend not idle (status={s})"),
+            (None, Some(q)) => format!("backend not idle (queued={q})"),
+            (None, None) => "unexpected processing state reply".to_owned(),
+        };
+    }
+    "unexpected processing state reply".to_owned()
+}
 
 #[derive(Debug, PartialEq)]
 enum Change {
@@ -102,7 +247,7 @@ impl<'p> Controller<'p> {
     }
 
     #[cfg(test)]
-    fn select(&mut self, target: &'p Profile) -> Result<Change, ()> {
+    fn select(&mut self, target: &'p Profile) -> Result<Change, Option<String>> {
         self.select_as(
             target,
             format!("fixture-{}", super::wire::random_hex()),
@@ -115,11 +260,11 @@ impl<'p> Controller<'p> {
         target: &'p Profile,
         identifier: String,
         on_progress: &mut dyn FnMut(u8),
-    ) -> Result<Change, ()> {
+    ) -> Result<Change, Option<String>> {
         // Any early return consumes the old authority, including uncertain I/O.
         let previous = std::mem::replace(&mut self.state, State::Blocked);
         let change = match previous {
-            State::Blocked => return Err(()),
+            State::Blocked => return Err(detail("lifecycle controller already blocked")),
             State::Empty => Change::Loaded,
             State::Owned(receipt) => {
                 if receipt.profile.model == target.model
@@ -134,74 +279,145 @@ impl<'p> Controller<'p> {
                 Change::Switched
             }
         };
-        if self.client.resident()?.is_some() {
-            return Err(());
+        match self.client.resident_check() {
+            Ok(ResidentCheck::Empty) => (),
+            Ok(ResidentCheck::Single(_)) => {
+                return Err(detail("unexpected resident present before load"));
+            }
+            Ok(ResidentCheck::Multiple(n)) => {
+                return Err(detail(format!(
+                    "multiple residents present before load ({n})"
+                )));
+            }
+            Err(()) => return Err(detail("resident check before load failed")),
         }
-        self.journal.record("load")?;
+        self.journal
+            .record("load")
+            .map_err(|()| detail("lifecycle journal write failed"))?;
         let identity = self.client.load(target, identifier, on_progress)?;
         let receipt = Receipt {
             identity,
             profile: target,
         };
         self.client.verify_idle(&receipt)?;
-        self.journal.record("verified")?;
+        self.journal
+            .record("verified")
+            .map_err(|()| detail("lifecycle journal write failed"))?;
         self.state = State::Owned(receipt);
         Ok(change)
     }
 
-    fn unload(&mut self) -> Result<(), ()> {
+    fn unload(&mut self) -> Result<(), Option<String>> {
         let State::Owned(receipt) = std::mem::replace(&mut self.state, State::Blocked) else {
-            return Err(());
+            return Err(detail("no owned resident to unload"));
         };
         self.release(receipt)?;
         self.state = State::Empty;
         Ok(())
     }
 
-    fn release(&mut self, receipt: Receipt<'_>) -> Result<(), ()> {
+    fn release(&mut self, receipt: Receipt<'_>) -> Result<(), Option<String>> {
         let start = Instant::now();
         self.client.verify_idle(&receipt)?;
-        self.journal.record("unload")?;
+        self.journal
+            .record("unload")
+            .map_err(|()| detail("lifecycle journal write failed"))?;
         // Exclusive use is an external assumption. A snapshot cannot close the
         // identifier-only race against a real backend.
         if start.elapsed() > Duration::from_secs(1) {
-            return Err(());
+            return Err(detail("pre-unload idle check exceeded 1s window"));
         }
-        let id = self.client.sequence()?;
-        let reply = self.client.exchange(json!({
-            "type":"rpcCall", "callId":id, "endpoint":"unloadModel",
-            "parameter":{"identifier":receipt.identity.identifier}
-        }))?;
-        if reply != json!({"type":"rpcResult","callId":id}) || self.client.resident()?.is_some() {
-            return Err(());
+        let id = self
+            .client
+            .sequence()
+            .map_err(|()| detail("RPC sequence exhausted"))?;
+        let reply = self
+            .client
+            .exchange(json!({
+                "type":"rpcCall", "callId":id, "endpoint":"unloadModel",
+                "parameter":{"identifier":receipt.identity.identifier}
+            }))
+            .map_err(|()| detail("unload request failed"))?;
+        if reply != json!({"type":"rpcResult","callId":id}) {
+            return Err(detail("unexpected unload reply"));
         }
-        self.journal.record("empty")
+        match self.client.resident_check() {
+            Ok(ResidentCheck::Empty) => (),
+            Ok(ResidentCheck::Single(_)) => {
+                return Err(detail("resident still loaded after unload"));
+            }
+            Ok(ResidentCheck::Multiple(n)) => {
+                return Err(detail(format!(
+                    "multiple residents loaded after unload ({n})"
+                )));
+            }
+            Err(()) => return Err(detail("post-unload resident check failed")),
+        }
+        self.journal
+            .record("empty")
+            .map_err(|()| detail("lifecycle journal write failed"))
     }
 }
 
 impl Client {
-    fn verify_idle(&mut self, receipt: &Receipt<'_>) -> Result<(), ()> {
-        let expected = &receipt.identity;
-        if self.resident()?.as_ref() != Some(expected) {
-            return Err(());
-        }
-        let reference = &expected.reference;
-        let id = self.sequence()?;
-        let status = self.exchange(json!({
-            "type":"rpcCall", "callId":id, "endpoint":"getInstanceProcessingState",
-            "parameter":{
-                "specifier":{"type":"instanceReference","instanceReference":reference},
-                "throwIfNotFound":true
+    fn verify_resident_match(
+        &mut self,
+        expected: &Identity,
+        suffix: &str,
+    ) -> Result<(), Option<String>> {
+        match self.resident_check() {
+            Ok(ResidentCheck::Single(ref actual)) if actual == expected => Ok(()),
+            Ok(ResidentCheck::Empty) => Err(detail(format!("resident disappeared{suffix}"))),
+            Ok(ResidentCheck::Multiple(n)) => {
+                Err(detail(format!("multiple residents loaded ({n}){suffix}")))
             }
-        }))?;
-        if status != json!({"type":"rpcResult","callId":id,"result":{"status":"idle","queued":0}})
-            || self.config("getLoadConfig", reference)? != receipt.profile.load
-            || self.config("getBasePredictionConfig", reference)? != receipt.profile.prediction
-            || self.resident()?.as_ref() != Some(expected)
-        {
-            return Err(());
+            Ok(ResidentCheck::Single(ref actual)) => {
+                Err(detail(describe_identity_change(actual, expected, suffix)))
+            }
+            Err(()) => Err(detail(format!("resident inventory check failed{suffix}"))),
         }
-        Ok(())
+    }
+
+    fn verify_idle(&mut self, receipt: &Receipt<'_>) -> Result<(), Option<String>> {
+        let expected = &receipt.identity;
+        self.verify_resident_match(expected, "")?;
+        let reference = &expected.reference;
+        let id = self
+            .sequence()
+            .map_err(|()| detail("RPC sequence exhausted"))?;
+        let status = self
+            .exchange(json!({
+                "type":"rpcCall", "callId":id, "endpoint":"getInstanceProcessingState",
+                "parameter":{
+                    "specifier":{"type":"instanceReference","instanceReference":reference},
+                    "throwIfNotFound":true
+                }
+            }))
+            .map_err(|()| detail("processing state query failed"))?;
+        if status != json!({"type":"rpcResult","callId":id,"result":{"status":"idle","queued":0}}) {
+            return Err(detail(describe_processing_state(&status, id)));
+        }
+        let actual_load = self
+            .config("getLoadConfig", reference)
+            .map_err(|()| detail("load config query failed"))?;
+        if actual_load != receipt.profile.load {
+            return Err(detail(describe_config_drift(
+                "load",
+                &actual_load,
+                &receipt.profile.load,
+            )));
+        }
+        let actual_prediction = self
+            .config("getBasePredictionConfig", reference)
+            .map_err(|()| detail("prediction config query failed"))?;
+        if actual_prediction != receipt.profile.prediction {
+            return Err(detail(describe_config_drift(
+                "prediction",
+                &actual_prediction,
+                &receipt.profile.prediction,
+            )));
+        }
+        self.verify_resident_match(expected, " during idle check")
     }
 
     fn load(
@@ -209,8 +425,10 @@ impl Client {
         profile: &Profile,
         identifier: String,
         on_progress: &mut dyn FnMut(u8),
-    ) -> Result<Identity, ()> {
-        let channel = self.sequence()?;
+    ) -> Result<Identity, Option<String>> {
+        let channel = self
+            .sequence()
+            .map_err(|()| detail("RPC sequence exhausted"))?;
 
         let fields: Vec<_> = profile
             .load
@@ -223,25 +441,28 @@ impl Client {
                 "modelKey":profile.model,"identifier":identifier,
                 "loadConfigStack":{"layers":[{"layerName":"apiOverride","config":{"fields":fields}}]}
             }
-        }))?;
+        }))
+        .map_err(|()| detail("load request failed"))?;
         let mut resolved = false;
         let mut success = None;
         let mut last_pct = None;
         for _ in 0..1024 {
-            let reply = self.receive()?;
+            let reply = self
+                .receive()
+                .map_err(|()| detail("load stream interrupted"))?;
             if reply == json!({"type":"channelClose","channelId":channel}) {
-                return success.ok_or(());
+                return success.ok_or_else(|| detail("load closed before completion"));
             }
             if success.is_some()
                 || reply["channelId"].as_u64() != Some(channel.into())
                 || reply["type"] != "channelSend"
-                || reply.as_object().ok_or(())?.len() != 3
+                || reply.as_object().is_none_or(|o| o.len() != 3)
             {
-                return Err(());
+                return Err(detail("unexpected load channel frame"));
             }
             let message = &reply["message"];
-            if message.as_object().ok_or(())?.len() != 2 {
-                return Err(());
+            if message.as_object().is_none_or(|o| o.len() != 2) {
+                return Err(detail("unexpected load message shape"));
             }
             match message["type"].as_str() {
                 Some("resolved") if !resolved && message["info"]["modelKey"] == profile.model => {
@@ -261,18 +482,22 @@ impl Client {
                     }
                 }
                 Some("success") if resolved => {
-                    let info = Identity::parse(&message["info"])?;
+                    let info = Identity::parse(&message["info"])
+                        .map_err(|()| detail("load succeeded with invalid identity"))?;
                     if info.model_key != profile.model
                         || info.identifier != identifier
                         || info.device != Some(Value::Null)
                     {
-                        return Err(());
+                        return Err(detail("load succeeded with unexpected identity"));
                     }
                     success = Some(info);
                 }
-                _ => return Err(()),
+                Some("resolved") => return Err(detail("load resolved unexpected model")),
+                Some("progress") => return Err(detail("load reported invalid progress value")),
+                Some("success") => return Err(detail("load succeeded before resolve")),
+                _ => return Err(detail("unexpected load message type")),
             }
         }
-        Err(())
+        Err(detail("load exceeded frame limit"))
     }
 }

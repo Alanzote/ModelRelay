@@ -16,6 +16,33 @@ use std::{
 };
 
 const LIMIT: usize = 65536;
+const MAX_DETAIL_LEN: usize = 240;
+
+pub(crate) fn sanitize_detail(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        if matches!(ch, ' ' | '\t' | '\r' | '\n') {
+            if !out.is_empty() && !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else if ch.is_ascii_graphic() {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = out.trim_end();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() <= MAX_DETAIL_LEN {
+        Some(trimmed.to_owned())
+    } else {
+        let keep = MAX_DETAIL_LEN.saturating_sub(3);
+        Some(format!("{}...", trimmed[..keep].trim_end()))
+    }
+}
 #[derive(Serialize)]
 struct Request<'a, T> {
     id: u64,
@@ -33,6 +60,8 @@ struct Success {
 struct Failure {
     id: u64,
     error: String,
+    #[serde(default)]
+    detail: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,6 +109,7 @@ pub(crate) struct Session {
     id: u64,
     timeout: Duration,
     expires: Option<std::time::Instant>,
+    last_detail: Option<String>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -129,6 +159,7 @@ impl Session {
             id: 0,
             timeout,
             expires,
+            last_detail: None,
         };
         // Only one outstanding transaction. Put writes as well as reads behind
         // the deadline so a plugin that stops consuming stdin cannot stall the host.
@@ -190,12 +221,17 @@ impl Session {
         self.call_with_progress(method, params, |_| {})
     }
 
+    pub fn take_detail(&mut self) -> Option<String> {
+        self.last_detail.take()
+    }
+
     pub fn call_with_progress<T: Serialize, R: DeserializeOwned>(
         &mut self,
         method: &str,
         params: T,
         mut on_progress: impl FnMut(u8),
     ) -> Result<R> {
+        self.last_detail = None;
         self.id = self.id.checked_add(1).ok_or(Error::Protocol)?;
         let body = serde_json::to_vec(&Request {
             id: self.id,
@@ -259,8 +295,48 @@ impl Session {
             && reply.id == self.id
             && reply.error == "rejected"
         {
+            self.last_detail = reply.detail.as_deref().and_then(sanitize_detail);
             return Err(Error::Rejected);
         }
         Err(Error::Protocol)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_detail_strips_control_and_non_ascii_and_bounds_length() {
+        assert_eq!(sanitize_detail("   \r\n\t  "), None);
+        assert_eq!(
+            sanitize_detail("  prediction\tconfig\ndrift\x00\x1b[31m  (10 vs 9)\u{2603} "),
+            Some("prediction config drift[31m (10 vs 9)".into())
+        );
+        let long = "a".repeat(MAX_DETAIL_LEN + 20);
+        let bounded = sanitize_detail(&long).unwrap();
+        assert_eq!(bounded.len(), MAX_DETAIL_LEN);
+        assert!(bounded.ends_with("..."));
+    }
+
+    #[test]
+    fn failure_frame_accepts_optional_detail_only() {
+        let plain: Failure = serde_json::from_str(r#"{"id":3,"error":"rejected"}"#).unwrap();
+        assert_eq!(plain.id, 3);
+        assert_eq!(plain.error, "rejected");
+        assert_eq!(plain.detail, None);
+
+        let detailed: Failure = serde_json::from_str(
+            r#"{"id":4,"error":"rejected","detail":"prediction config drift"}"#,
+        )
+        .unwrap();
+        assert_eq!(detailed.detail.as_deref(), Some("prediction config drift"));
+
+        assert!(
+            serde_json::from_str::<Failure>(
+                r#"{"id":5,"error":"rejected","detail":"ok","extra":1}"#
+            )
+            .is_err()
+        );
     }
 }

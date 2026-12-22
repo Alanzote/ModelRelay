@@ -101,9 +101,12 @@ fn record(code: &str) {
 pub(crate) fn event(code: &'static str) {
     record(code)
 }
-pub(crate) fn blocked(reason: crate::control::BlockReason) {
+pub(crate) fn blocked(reason: crate::control::BlockReason, detail: Option<&str>) {
     if LOG.get().is_some() {
-        record(&format!("blocked_{reason:?}"))
+        match detail.and_then(crate::ipc::sanitize_detail) {
+            Some(d) => record(&format!("blocked_{reason:?} {d}")),
+            None => record(&format!("blocked_{reason:?}")),
+        }
     }
 }
 pub(super) fn finish(result: &Result<()>) {

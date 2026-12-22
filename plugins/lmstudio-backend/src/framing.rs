@@ -35,11 +35,23 @@ pub fn progress(output: &mut impl Write, id: u64, pct: u8) -> io::Result<()> {
 }
 
 pub fn reply(output: &mut impl Write, id: u64, result: Option<Value>) -> io::Result<()> {
-    let reply = match result {
-        Some(value) => json!({"id":id,"result":value}),
+    match result {
+        Some(value) => write_reply(output, &json!({"id":id,"result":value})),
+        None => reply_rejected(output, id, None),
+    }
+}
+
+#[allow(dead_code)]
+pub fn reply_rejected(output: &mut impl Write, id: u64, detail: Option<&str>) -> io::Result<()> {
+    let reply = match detail.filter(|s| !s.is_empty()) {
+        Some(detail) => json!({"id":id,"error":"rejected","detail":detail}),
         None => json!({"id":id,"error":"rejected"}),
     };
-    let body = serde_json::to_vec(&reply)?;
+    write_reply(output, &reply)
+}
+
+fn write_reply(output: &mut impl Write, reply: &Value) -> io::Result<()> {
+    let body = serde_json::to_vec(reply)?;
     if body.len() > 65536 {
         return Err(io::ErrorKind::InvalidData.into());
     }

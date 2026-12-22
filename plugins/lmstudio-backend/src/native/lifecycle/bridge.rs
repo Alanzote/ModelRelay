@@ -1,6 +1,7 @@
 //! Map the same simulation calls used by the HTTP scheduler to the isolated controller.
 use super::super::adapter::Adapter;
-use super::{Change, Controller, Profile, State};
+use super::super::wire::ResidentCheck;
+use super::{Change, Controller, Profile, State, detail};
 use crate::framing;
 use serde_json::{Value, json};
 use std::{
@@ -33,15 +34,26 @@ fn dispatch<'p>(
     output: &mut impl Write,
     method: &str,
     params: Value,
-) -> Result<Value, ()> {
+) -> Result<Value, Option<String>> {
     match method {
         "snapshot" if params == json!({}) => {
             match &controller.state {
-                State::Empty if current.is_null() && controller.client.resident()?.is_none() => (),
+                State::Empty if current.is_null() => match controller.client.resident_check() {
+                    Ok(ResidentCheck::Empty) => (),
+                    Ok(ResidentCheck::Single(_)) => {
+                        return Err(detail("unexpected resident loaded when empty expected"));
+                    }
+                    Ok(ResidentCheck::Multiple(n)) => {
+                        return Err(detail(format!(
+                            "multiple residents loaded ({n}) when empty expected"
+                        )));
+                    }
+                    Err(()) => return Err(detail("resident inventory check failed")),
+                },
                 State::Owned(receipt) if current["instance"] == receipt.identity.identifier => {
                     controller.client.verify_idle(receipt)?;
                 }
-                _ => return Err(()),
+                _ => return Err(detail("snapshot state mismatch")),
             }
             Ok(json!({"epoch":1,"resident":current,"idle":true}))
         }
@@ -50,14 +62,14 @@ fn dispatch<'p>(
             let id = resident["instance"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .ok_or(())?;
+                .ok_or(None)?;
             if params != json!({"epoch":1,"resident":resident})
-                || resident.as_object().ok_or(())?.len() != 5
+                || resident.as_object().is_none_or(|o| o.len() != 5)
                 || !resident["profile"].is_string()
             {
-                return Err(());
+                return Err(None);
             }
-            let target = Profile::validated_resident(profiles, resident).ok_or(())?;
+            let target = Profile::validated_resident(profiles, resident).ok_or(None)?;
             let mut progress_ok = true;
             let changed = controller.select_as(target, id.to_owned(), &mut |pct| {
                 if progress_ok && framing::progress(output, req_id, pct).is_err() {
@@ -65,7 +77,7 @@ fn dispatch<'p>(
                 }
             })?;
             if !progress_ok || changed != Change::Loaded {
-                return Err(());
+                return Err(detail("load progress stream failed"));
             }
             *current = resident.clone();
             Ok(json!({"applied":true}))
@@ -78,7 +90,7 @@ fn dispatch<'p>(
             *current = Value::Null;
             Ok(json!({"applied":true}))
         }
-        _ => Err(()),
+        _ => Err(None),
     }
 }
 
@@ -135,6 +147,7 @@ pub(crate) fn serve() -> io::Result<()> {
         let params = serde_json::from_str(req.params.get())?;
         let result = adapter
             .operation(&req.method, &params)
+            .map_err(|()| None)
             .and_then(|(method, deadline)| {
                 *controller.client.deadline() = deadline;
                 dispatch(
@@ -147,10 +160,12 @@ pub(crate) fn serve() -> io::Result<()> {
                     params,
                 )
             });
-        let terminal = result.is_err();
-        framing::reply(&mut output, req.id, result.ok())?;
-        if terminal {
-            return Ok(());
+        match result {
+            Ok(value) => framing::reply(&mut output, req.id, Some(value))?,
+            Err(detail) => {
+                framing::reply_rejected(&mut output, req.id, detail.as_deref())?;
+                return Ok(());
+            }
         }
     }
 }

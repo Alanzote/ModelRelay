@@ -1,5 +1,13 @@
 # Architecture decisions
 
+## Content-free blocked-state diagnostics and visualization | 2026-12-22
+
+Following a live pilot project incident where live prediction config drift (`llm.prediction.repeatPenalty` added during streaming) tripped `QuiescenceUnverified` without surfacing which verification step failed, extend the generic IPC and status contracts to carry bounded, content-free failure causes end to end:
+
+- **Generic optional IPC `Failure.detail`:** Allow backend plugins to attach an optional `detail` string on `{"id": N, "error": "rejected", "detail": "..."}` while omitting `"detail"` whenever absent so existing wire checks (`{"id": N, "error": "rejected"}`) remain exact. The host (`src/ipc.rs`) sanitizes `detail` defensively to single-line printable ASCII capped at 240 bytes without changing `Error`'s `Copy`/`Eq` contract or hardcoding vendor schemas in `src/`.
+- **Key-only config drift & content-free causes:** In `plugins/lmstudio-backend`, report structural failure causes (resident disappearance/change category, resident count, sanitized `[A-Za-z0-9_-]` processing status token + numeric queue count, and load/prediction config drift with field counts and sanitized `extra`/`missing`/`changed` key names) while excluding config values, prompt/response text, tool arguments, credentials, raw backend error messages, instance references, model keys, and guest identifiers.
+- **Backward-compatible status & actionable UX:** Add `blocked_detail: Option<String>` (`#[serde(default, skip_serializing_if = "Option::is_none")]`) to `control::Status` and `Metrics`, append sanitized detail to `operator-*.log` `blocked_<Reason>` entries, return standard OpenAI-compatible `{"error":{"message":...,"type":...,"param":null,"code":...}}` JSON on HTTP `502`/`503` blocked/draining/queue-full rejections (matching `reject()` so OpenCode and T3 Code surface the reason, cause, and recovery steps directly), and render shared vendor-neutral `BlockReason` labels, explanations, causes, and recovery steps in `modelrelay status`, `modelrelay watch`, and `modelrelay-tray` (UTF-16-bounded tooltip, grayed menu rows keeping `&Details — Blocked` intact, and Details dialog).
+
 ## v3.2 repository cleanup, embedded skills bundle & CLI consolidation | 2026-12-22
 
 Following deployment of `v3.2` to pilot project (the sole active project), consolidate disconnected tools, tests, and documentation while preserving all historical evidence:

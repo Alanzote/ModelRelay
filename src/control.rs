@@ -147,6 +147,159 @@ pub enum BlockReason {
     AbsoluteInferenceTimeout,
 }
 
+impl BlockReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::StartupResidencyOrJournal => "Startup state unverified",
+            Self::QualificationLimit => "Qualification limit reached",
+            Self::PreparationFailedOrCancelled => "Model preparation failed",
+            Self::InferenceFailedOrCancelled => "Inference failed",
+            Self::QuiescenceUnverified => "Idle check failed",
+            Self::PreparationTimeout => "Preparation timed out",
+            Self::FirstBodyTimeout => "First response timed out",
+            Self::InactivityTimeout => "Response stream stalled",
+            Self::AbsoluteInferenceTimeout => "Inference time limit exceeded",
+        }
+    }
+
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Self::StartupResidencyOrJournal => {
+                "The previous run journal did not close cleanly or a model was already loaded on the backend at startup. ModelRelay will not adopt or evict unknown residents."
+            }
+            Self::QualificationLimit => {
+                "This bounded qualification session reached its configured request or time limit and stopped admitting new requests."
+            }
+            Self::PreparationFailedOrCancelled => {
+                "Preparing the backend for the request (verifying residency, unloading, loading, or recording journal state) failed or was cancelled before inference started."
+            }
+            Self::InferenceFailedOrCancelled => {
+                "The upstream inference request failed, returned an invalid or non-200 response, ended without a terminal completion marker, or was interrupted before completion."
+            }
+            Self::QuiescenceUnverified => {
+                "After inference finished, the backend failed post-request verification: the loaded model changed, was not idle, or its live load/prediction configuration drifted from the approved profile."
+            }
+            Self::PreparationTimeout => {
+                "Loading or preparing the target profile exceeded the 300-second preparation deadline, leaving backend state uncertain."
+            }
+            Self::FirstBodyTimeout => {
+                "The backend did not produce valid response progress before the first-body deadline expired (or a disconnected stream failed to finish its initial event)."
+            }
+            Self::InactivityTimeout => {
+                "An active response stream stopped producing progress for 120 seconds, leaving backend completion uncertain."
+            }
+            Self::AbsoluteInferenceTimeout => {
+                "The request exceeded the 3600-second absolute inference limit, leaving backend completion uncertain."
+            }
+        }
+    }
+
+    pub fn next_steps(self) -> &'static str {
+        match self {
+            Self::StartupResidencyOrJournal => {
+                "Stop the relay, inspect runs/ and operator-*.log, ensure the backend is idle and empty (no loaded models), then Start a fresh run."
+            }
+            Self::QualificationLimit => {
+                "Stop this qualification run when ready; start a fresh run if further work is needed."
+            }
+            Self::PreparationFailedOrCancelled => {
+                "Stop the relay, check operator-*.log and verify the backend is idle and empty (no unexpected resident or conflicting client), then Start again."
+            }
+            Self::InferenceFailedOrCancelled => {
+                "Stop the relay, check backend logs and context/output limits (avoid oversized prompts or malformed responses), verify the backend is idle and empty, then Start again."
+            }
+            Self::QuiescenceUnverified => {
+                "Stop the relay, avoid changing model load/prediction settings in the backend UI while ModelRelay is running, verify the backend is idle and empty, then Start again."
+            }
+            Self::PreparationTimeout => {
+                "Stop the relay, verify the backend finished or cancelled the load and is idle and empty, then Start again."
+            }
+            Self::FirstBodyTimeout => {
+                "Stop the relay, check backend health/load and prompt size, verify the backend is idle and empty, then Start again."
+            }
+            Self::InactivityTimeout => {
+                "Stop the relay, verify no stuck prediction remains on the backend and that it is idle and empty, then Start again."
+            }
+            Self::AbsoluteInferenceTimeout => {
+                "Stop the relay, verify the backend is idle and empty, then Start again."
+            }
+        }
+    }
+}
+
+pub fn truncate_utf16(text: &str, max_units: usize) -> String {
+    if text.encode_utf16().count() <= max_units {
+        return text.to_owned();
+    }
+    let keep = max_units.saturating_sub(3);
+    let mut out = String::new();
+    let mut units = 0usize;
+    for ch in text.chars() {
+        let len = ch.len_utf16();
+        if units + len > keep {
+            break;
+        }
+        out.push(ch);
+        units += len;
+    }
+    let trimmed = out.trim_end();
+    if max_units >= 3 {
+        format!("{trimmed}...")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub fn format_blocked_inline(reason: Option<BlockReason>, detail: Option<&str>) -> String {
+    let detail = detail.map(str::trim).filter(|d| !d.is_empty());
+    match (reason, detail) {
+        (Some(r), Some(d)) => format!(" ({r:?}: {d})"),
+        (Some(r), None) => format!(" ({r:?})"),
+        (None, Some(d)) => format!(" ({d})"),
+        (None, None) => String::new(),
+    }
+}
+
+pub fn format_blocked_details(reason: Option<BlockReason>, detail: Option<&str>) -> String {
+    let reason_line = match reason {
+        Some(r) => format!("{} ({r:?})", r.label()),
+        None => "Blocked (unspecified)".to_owned(),
+    };
+    let explanation = reason.map_or(
+        "ModelRelay latched its fail-closed safety block because backend ownership, completion, or idle state could not be verified.",
+        BlockReason::explanation,
+    );
+    let next = reason.map_or(
+        "Stop the relay, inspect runs/ and operator-*.log, verify the backend is idle and empty, then Start again.",
+        BlockReason::next_steps,
+    );
+    let mut out = format!("Blocked details:\n  Reason: {reason_line}");
+    if let Some(d) = detail.map(str::trim).filter(|d| !d.is_empty()) {
+        out.push_str(&format!("\n  Cause: {d}"));
+    }
+    out.push_str(&format!("\n  What happened: {explanation}"));
+    out.push_str(&format!("\n  Next step: {next}"));
+    out
+}
+
+pub fn format_blocked_provider_message(
+    reason: Option<BlockReason>,
+    detail: Option<&str>,
+) -> String {
+    let reason_part = match reason {
+        Some(r) => format!("{} ({r:?})", r.label()),
+        None => "fail-closed safety block".to_owned(),
+    };
+    let next = reason.map_or(
+        "Stop the relay, inspect runs/ and operator-*.log, verify the backend is idle and empty, then Start again.",
+        BlockReason::next_steps,
+    );
+    match detail.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => format!("ModelRelay is blocked: {reason_part} — {d}. Next step: {next}"),
+        None => format!("ModelRelay is blocked: {reason_part}. Next step: {next}"),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -233,6 +386,8 @@ pub struct Status {
     pub queued: usize,
     pub blocked: bool,
     pub blocked_reason: Option<BlockReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_detail: Option<String>,
     pub draining: bool,
 }
 fn pipe_name(id: &str) -> String {
@@ -363,6 +518,7 @@ async fn exchange(
             queued: m.queued,
             blocked: m.blocked,
             blocked_reason: m.blocked_reason,
+            blocked_detail: m.blocked_detail.clone(),
             draining: m.draining,
         }
     };
@@ -499,6 +655,118 @@ async fn send(id: &str, op: u8) -> Result<Status> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_reason_formatting_and_status_json_compatibility() {
+        let all = [
+            BlockReason::StartupResidencyOrJournal,
+            BlockReason::QualificationLimit,
+            BlockReason::PreparationFailedOrCancelled,
+            BlockReason::InferenceFailedOrCancelled,
+            BlockReason::QuiescenceUnverified,
+            BlockReason::PreparationTimeout,
+            BlockReason::FirstBodyTimeout,
+            BlockReason::InactivityTimeout,
+            BlockReason::AbsoluteInferenceTimeout,
+        ];
+        for reason in all {
+            assert!(!reason.label().is_empty());
+            assert!(!reason.explanation().is_empty());
+            assert!(!reason.next_steps().is_empty());
+            let lower = format!(
+                "{} {} {}",
+                reason.label(),
+                reason.explanation(),
+                reason.next_steps()
+            )
+            .to_lowercase();
+            for vendor in ["lm studio", "qwen", "opencode", "t3"] {
+                assert!(!lower.contains(vendor), "vendor leakage: {vendor}");
+            }
+        }
+
+        let details = format_blocked_details(
+            Some(BlockReason::QuiescenceUnverified),
+            Some("prediction config drift (10 vs 9 fields): extra llm.prediction.repeatPenalty"),
+        );
+        assert!(details.contains("Reason: Idle check failed (QuiescenceUnverified)"));
+        assert!(details.contains(
+            "Cause: prediction config drift (10 vs 9 fields): extra llm.prediction.repeatPenalty"
+        ));
+        assert!(details.contains("What happened:"));
+        assert!(details.contains("Next step:"));
+
+        let no_detail = format_blocked_details(Some(BlockReason::InactivityTimeout), None);
+        assert!(!no_detail.contains("Cause:"));
+        assert!(no_detail.contains("Response stream stalled (InactivityTimeout)"));
+
+        let provider = format_blocked_provider_message(
+            Some(BlockReason::QuiescenceUnverified),
+            Some("prediction config drift (10 vs 9 fields): extra llm.prediction.repeatPenalty"),
+        );
+        assert!(
+            provider.contains("ModelRelay is blocked: Idle check failed (QuiescenceUnverified)")
+        );
+        assert!(provider.contains(
+            "prediction config drift (10 vs 9 fields): extra llm.prediction.repeatPenalty"
+        ));
+        assert!(provider.contains("Next step:"));
+
+        assert_eq!(
+            format_blocked_inline(
+                Some(BlockReason::QuiescenceUnverified),
+                Some("prediction config drift")
+            ),
+            " (QuiescenceUnverified: prediction config drift)"
+        );
+        assert_eq!(
+            format_blocked_inline(Some(BlockReason::InactivityTimeout), None),
+            " (InactivityTimeout)"
+        );
+        assert_eq!(truncate_utf16("short", 10), "short");
+        let cut = truncate_utf16("abcdefghij", 7);
+        assert_eq!(cut, "abcd...");
+        assert!(cut.encode_utf16().count() <= 7);
+
+        let mut status = Status {
+            diagnostics: "off".into(),
+            run_id: "1-0000000000000000".into(),
+            pid: 1,
+            mode: "operator".into(),
+            listener: "127.0.0.1:1236".parse().unwrap(),
+            backend: "127.0.0.1:1234".parse().unwrap(),
+            desktop_close: false,
+            last_verified_profile: Some("architect".into()),
+            active_profile: None,
+            phase: Phase::Idle,
+            load_progress: None,
+            phase_chunks: 0,
+            phase_elapsed_ms: 0,
+            short_residency_switches: 0,
+            capacity: serde_json::Value::Null,
+            active: 0,
+            queued: 0,
+            blocked: false,
+            blocked_reason: None,
+            blocked_detail: None,
+            draining: false,
+        };
+        let raw_none = serde_json::to_string(&status).unwrap();
+        assert!(!raw_none.contains("blocked_detail"));
+        let decoded: Status = serde_json::from_str(&raw_none).unwrap();
+        assert_eq!(decoded.blocked_detail, None);
+
+        status.blocked = true;
+        status.blocked_reason = Some(BlockReason::QuiescenceUnverified);
+        status.blocked_detail = Some("prediction config drift".into());
+        let raw_some = serde_json::to_string(&status).unwrap();
+        assert!(raw_some.contains(r#""blocked_detail":"prediction config drift""#));
+        let decoded_some: Status = serde_json::from_str(&raw_some).unwrap();
+        assert_eq!(
+            decoded_some.blocked_detail.as_deref(),
+            Some("prediction config drift")
+        );
+    }
 
     #[test]
     fn busy_pipe_client_retries_and_succeeds() {
