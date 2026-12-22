@@ -86,6 +86,7 @@ try {
         'tests/offline/cold_catalog.py',
         'tests/offline/diagnostics.py',
         'tests/offline/skills_cli.py',
+        'tests/offline/agent_install.py',
         'tests/offline/agent3.py',
         'tests/offline/agent31.py',
         'tests/offline/agent32.py'

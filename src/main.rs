@@ -1,4 +1,6 @@
+mod agent_install;
 mod cli;
+mod diagnostics_report;
 mod skills;
 mod tray;
 
@@ -187,6 +189,12 @@ fn diagnostics(
     json: bool,
 ) -> Result<(), Error> {
     use cli::{DiagnosticAction::*, Level};
+    if let Report { file } = action {
+        return diagnostics_report::run(&file, json).map_err(|error| {
+            eprintln!("Diagnostics report failed: {error}");
+            Error::Cancelled
+        });
+    }
     use control::Diagnostics as Op;
     let op = match action {
         Start {
@@ -198,6 +206,7 @@ fn diagnostics(
         Status => Op::Status,
         Stop => Op::Stop,
         Export => Op::Export,
+        Report { .. } => unreachable!(),
     };
     let id = match selected {
         Some(id) => id,
@@ -238,6 +247,12 @@ fn simulate(root: &Path, port: u16) -> Result<(), Error> {
 fn run(command: Command) -> Result<(), Error> {
     let summary = match command {
         Command::Diagnostics { action, run, json } => return diagnostics(action, run, json),
+        Command::Agent { action } => {
+            return agent_install::run(action).map_err(|error| {
+                eprintln!("Agent install blocked: {error}");
+                Error::Cancelled
+            });
+        }
         Command::Tray { port } => return tray::launch(port),
         Command::TrayHost { port } => return tray::host(port),
         Command::Skills { action } => {

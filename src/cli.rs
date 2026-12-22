@@ -52,11 +52,16 @@ pub enum DiagnosticAction {
     Stop,
     /// Request local export and check status for completion
     Export,
+    /// Summarize an exported or sealed diagnostics JSONL file offline
+    Report {
+        /// Path to a diagnostics JSONL file (e.g. session-0.export.jsonl)
+        file: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Manage opt-in local performance diagnostics on a running relay
+    /// Manage opt-in local performance diagnostics on a running relay or report a saved capture
     Diagnostics {
         #[command(subcommand)]
         action: DiagnosticAction,
@@ -64,6 +69,11 @@ pub enum Command {
         run: Option<String>,
         #[arg(long, global = true)]
         json: bool,
+    },
+    /// Install, verify, or remove modelrelay-agent.exe on user PATH
+    Agent {
+        #[command(subcommand)]
+        action: crate::agent_install::Action,
     },
     /// Open the Windows notification icon without starting a relay
     #[command(
@@ -220,5 +230,15 @@ mod tests {
             ));
             assert!(parse(&[action, "detailed"]).is_err());
         }
+        assert!(matches!(
+            parse(&["report", "session.jsonl", "--json"])
+                .unwrap()
+                .command,
+            Some(Command::Diagnostics {
+                action: DiagnosticAction::Report { .. },
+                json: true,
+                ..
+            })
+        ));
     }
 }
