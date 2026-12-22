@@ -46,6 +46,9 @@ pub(crate) struct Metrics {
     pub admitted: u64,
     pub startup: u64,
     pub transitions: u64,
+    pub short_residency_switches: u64,
+    #[serde(skip)]
+    pub resident_requests: u64,
     pub reloads: u64,
     pub reused: u64,
     pub attempts: u64,
@@ -77,6 +80,7 @@ impl Metrics {
             Some(_) => self.transitions += 1,
         }
         self.last_loaded_profile = Some(profile.to_owned());
+        self.resident_requests = 1;
     }
     pub(crate) fn set_phase(&mut self, phase: Phase, profile: Option<&str>) {
         self.phase = phase;
@@ -213,10 +217,19 @@ impl Backend {
             .set_phase(Phase::Verifying, Some(&target.profile));
         self.inspect()?;
         if self.owned["profile"] == target.profile {
-            stats.lock().unwrap().reused += 1;
+            let mut m = stats.lock().unwrap();
+            m.reused += 1;
+            m.resident_requests += 1;
         } else {
             if !self.owned.is_null() {
+                let short = {
+                    let m = stats.lock().unwrap();
+                    m.resident_requests <= 2
+                };
                 info.unload_us = self.unload(stats)?;
+                if short {
+                    stats.lock().unwrap().short_residency_switches += 1;
+                }
             }
             self.next = self.next.checked_add(1).ok_or(Error::Blocked)?;
             let intended = json!({
@@ -596,6 +609,7 @@ impl Scheduler {
                     };
                     if instance.is_some() {
                         m.reused += 1;
+                        m.resident_requests += 1;
                     } else {
                         m.coord.state = State::Transitioning;
                         m.coord.grace_ms = target.grace;

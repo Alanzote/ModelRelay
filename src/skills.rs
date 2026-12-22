@@ -13,6 +13,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
+const V32: &str = "aeb4d1e11ec8706e8c7ed2a96c147cb3c16e80aa1b8b6a6f2b6ffc31913ea7ff";
+const V32_OUTPUTS: [&str; 3] = [
+    "125e022fd07eb83eace26d3d9045e17dbe6b98e90b881564794792cc4e1f2b33",
+    "938ad7a8459516ed7d2e10a837a31ea4ab3be8f88b6debaa94e17b479bd9f788",
+    "b0e33694a2d723a6a554fd1ec66f0dff8a55aa9e8ca58bc7000441fbd9f6519e",
+];
 const V31: &str = "fa6b262849de7b8e42c20e8eccaa244b56788ecb4601e860757def2abb58f598";
 const V31_OUTPUTS: [&str; 3] = [
     "d973b4c3bd9ca4fa323ef9b2303ef36250c5938d3529557e861200a1f7b4b3f8",
@@ -61,7 +67,9 @@ const V27_OUTPUTS: [&str; 3] = [
     "504629cbd03c3731c1af1a1f04c2d78f4de33a139636ded9eda277fa31b5dd74",
 ];
 fn release_pin(path: &Path) -> &'static str {
-    if path.ends_with("skills-v3.1") {
+    if path.ends_with("skills-v3.2") {
+        V32
+    } else if path.ends_with("skills-v3.1") {
         V31
     } else if path.ends_with("skills-v3-alpha6") {
         ALPHA
@@ -134,6 +142,9 @@ pub struct Project {
     /// Select the capacity-aware v3.1 preview between closed batches
     #[arg(long = "v3-1", alias = "v3.1", conflicts_with = "alpha")]
     v31: bool,
+    /// Select the hardened v3.2 preview between closed batches
+    #[arg(long = "v3-2", alias = "v3.2", conflicts_with_all = ["alpha", "v31"])]
+    v32: bool,
     /// Existing project root. Installation creates .opencode/skills as needed
     #[arg(default_value = ".")]
     project: PathBuf,
@@ -234,6 +245,7 @@ impl Bundle {
             return Ok(());
         }
         let expected = match self.manifest.as_str() {
+            V32 => V32_OUTPUTS,
             V31 => V31_OUTPUTS,
             ALPHA => ALPHA_OUTPUTS,
             ALPHA5 => ALPHA5_OUTPUTS,
@@ -360,7 +372,9 @@ impl Paths {
         directory(&home)?;
         let home = home.canonicalize()?;
         let state = home.join("skill-state");
-        let package = home.join(if arg.v31 {
+        let package = home.join(if arg.v32 {
+            "skills-v3.2"
+        } else if arg.v31 {
             "skills-v3.1"
         } else if arg.alpha {
             "skills-v3-alpha6"
@@ -370,6 +384,7 @@ impl Paths {
         if home.starts_with(&project)
             || project.starts_with(&state)
             || project.starts_with(home.join("skills-v2.7"))
+            || project.starts_with(home.join("skills-v3.2"))
             || project.starts_with(home.join("skills-v3.1"))
             || project.starts_with(home.join("skills-v3-alpha6"))
             || project.starts_with(home.join("skills-v3-alpha5"))
@@ -622,6 +637,7 @@ fn installed_version(bundle: &Option<Bundle>) {
         Some(b) if b.manifest == V2_4_PIN => println!("Installed v2.4  {V2_4_PIN}"),
         Some(b) if b.manifest == V2_5_PIN => println!("Installed v2.5  {V2_5_PIN}"),
         Some(b) if b.manifest == V2_6_PIN => println!("Installed v2.6  {V2_6_PIN}"),
+        Some(b) if b.manifest == V32 => println!("Installed v3.2  {V32}"),
         Some(b) if b.manifest == V31 => println!("Installed v3.1  {V31}"),
         Some(b) if b.manifest == ALPHA => println!("Installed v3-alpha6  {ALPHA}"),
         Some(b) if b.manifest == ALPHA5 => println!("Installed v3-alpha5  {ALPHA5}"),
@@ -642,7 +658,9 @@ pub fn run(action: Action) -> Result<()> {
     let paths = Paths::new(arg)?;
     println!("Skills directory  {}", paths.skills.display());
     let source = package(&paths.package)?;
-    if arg.v31 {
+    if arg.v32 {
+        println!("Available release v3.2  {V32}");
+    } else if arg.v31 {
         println!("Available release v3.1  {V31}");
     } else if arg.alpha {
         println!("Available release v3-alpha6  {ALPHA}");
@@ -663,17 +681,20 @@ pub fn run(action: Action) -> Result<()> {
                 b.manifest.as_str(),
                 ALPHA | ALPHA5 | ALPHA4 | ALPHA3 | ALPHA2 | ALPHA1
             );
-            if arg.v31 {
+            if arg.v32 {
+                !alpha && b.manifest != PIN && b.manifest != V31 && b.manifest != V32
+            } else if arg.v31 {
                 !alpha && b.manifest != PIN && b.manifest != V31
             } else if arg.alpha {
                 !alpha && b.manifest != PIN
             } else {
-                alpha || b.manifest == V31
+                alpha || b.manifest == V31 || b.manifest == V32
             }
         })
     {
         return Err(
-            "Upgrade from v2.7 or Alpha with the explicit package flag, or use rollback".into(),
+            "Upgrade from v2.7, Alpha or v3.1 with the explicit package flag, or use rollback"
+                .into(),
         );
     }
     let desired = match action {

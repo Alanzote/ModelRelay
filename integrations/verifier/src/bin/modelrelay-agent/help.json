@@ -1,18 +1,18 @@
 {
   "commands": [
-    "plan FILE",
+    "plan [--validate] FILE",
     "capacity [--url http://127.0.0.1:1236]",
-    "activate-next BATCH [--max-slots 1|2]",
+    "activate-next BATCH [--max-slots 1|2] [--permit-file PATH]",
     "task|resume ASSIGNMENT",
     "progress ASSIGNMENT MILESTONE",
     "submit ASSIGNMENT (FILE | --outcome TEXT --check NAME=EXIT --deliver KEY=PATH [--predicate KEY=FACT] [--unchanged PATH=REASON])",
-    "settle ASSIGNMENT (FILE [--next] | --permit P --native N --child C --hash H [--next])",
-    "status BATCH",
+    "settle ASSIGNMENT (FILE [--next] | (--permit P | --permit-file PATH) --native N --child C --hash H [--next])",
+    "status [BATCH]",
     "review BATCH|ASSIGNMENT",
     "diff ASSIGNMENT [--unexpected|--research] [--raw]",
     "block ASSIGNMENT|BATCH",
     "approve ASSIGNMENT (FILE | --native-settled --scope-reviewed --checks-passed --reason TEXT [--pending 0])",
-    "accept|abandon BATCH (FILE | --native-settled [--scope-reviewed --checks-passed] --reason TEXT [--pending 0])"
+    "accept|accept-settled|abandon BATCH (FILE | --native-settled [--scope-reviewed --checks-passed] --reason TEXT [--pending 0])"
   ],
   "plan": {
     "schema": "v3-alpha",
@@ -112,5 +112,6 @@
   "predicateEvidence": {
     "registration_only": "observed fact supporting this grant"
   },
-  "observations": "No timestamps. Dispatcher verifies actual identities, READY order, skill hash and terminal native settlement before settle. Forward only dispatch.brief. FILE may be - for JSON stdin."
+  "observations": "No timestamps. Dispatcher verifies actual identities, READY order, skill hash and terminal native settlement before settle. Forward only dispatch.brief. FILE may be - for JSON stdin.",
+  "lifecycle": "Use 'plan --validate FILE' for read-only dry-run validation without mutating the store, and 'status' (no args) to inspect store readiness. Pass '--permit-file PATH' (absolute path outside repo and AG store) on activate-next and settle to keep one-use permits off stdout and auto-delete them on successful settle. 'block BATCH' takes no flags and is required before 'abandon BATCH --native-settled --reason ...'. 'accept-settled BATCH' closes a blocked batch's cleanly settled prefix only when trailing tasks are unsubmitted and zero post-settlement checkout drift exists."
 }

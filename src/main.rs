@@ -77,8 +77,13 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
                 )
                 .map(|p| format!(" | {p}"))
                 .unwrap_or_default();
+                let short = if s.short_residency_switches > 0 {
+                    format!(" | short switches {}", s.short_residency_switches)
+                } else {
+                    String::new()
+                };
                 let line = format!(
-                    "{} | {} | last profile {}{} | active {} | queued {} | blocked {}{} | draining {}",
+                    "{} | {} | last profile {}{} | active {} | queued {} | blocked {}{} | draining {}{}",
                     s.run_id,
                     s.listener,
                     s.last_verified_profile.as_deref().unwrap_or("none"),
@@ -89,7 +94,8 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
                     s.blocked_reason
                         .map(|r| format!(" ({r:?})"))
                         .unwrap_or_default(),
-                    s.draining
+                    s.draining,
+                    short
                 );
                 if last.get(id) != Some(&line) {
                     println!("{line}");
@@ -147,8 +153,13 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
             )
             .map(|p| format!("\nActivity: {p}"))
             .unwrap_or_default();
+            let short = if s.short_residency_switches > 0 {
+                format!(" | short switches {}", s.short_residency_switches)
+            } else {
+                String::new()
+            };
             println!(
-                "Run {} (PID {}) | {}\nListener http://{} | backend http://{} | stop owned desktop or listener on Stop: {}\nLast verified profile: {} (current residency unknown){}\nActive {} | queued {} | blocked {}{} | draining {}",
+                "Run {} (PID {}) | {}\nListener http://{} | backend http://{} | stop owned desktop or listener on Stop: {}\nLast verified profile: {} (current residency unknown){}\nActive {} | queued {} | blocked {}{} | draining {}{}",
                 s.run_id,
                 s.pid,
                 s.mode,
@@ -163,7 +174,8 @@ fn operator(action: &str, selected: Option<String>, json: bool) -> Result<(), Er
                 s.blocked_reason
                     .map(|r| format!(" ({r:?})"))
                     .unwrap_or_default(),
-                s.draining
+                s.draining,
+                short
             )
         }
     }

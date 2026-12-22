@@ -79,6 +79,8 @@ pub struct Approval {
 pub struct Record {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub v31: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_hash: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_pair: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +110,8 @@ pub struct State {
     pub base: Snapshot,
     pub blocked: bool,
     pub closed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_acceptance: bool,
     pub acceptance: Option<Approval>,
     pub head: String,
 }
@@ -118,8 +122,14 @@ impl State {
     pub fn active(&self) -> impl Iterator<Item = usize> + '_ {
         (self.cursor..self.records.len()).filter(|&i| self.records[i].settled_at.is_none())
     }
-    pub fn skill(&self, i: usize) -> &'static str {
-        if self.records[i].v31 { HASH_V31 } else { HASH }
+    pub fn skill(&self, i: usize) -> &str {
+        if let Some(h) = self.records[i].skill_hash.as_deref() {
+            h
+        } else if self.records[i].v31 {
+            HASH_V31
+        } else {
+            HASH
+        }
     }
     pub fn assignment_phase(&self, i: usize) -> &'static str {
         let r = &self.records[i];
@@ -155,7 +165,9 @@ impl State {
     }
     pub fn phase(&self) -> &'static str {
         if self.closed {
-            return if self.blocked {
+            return if self.partial_acceptance {
+                "partially_accepted"
+            } else if self.blocked {
                 "abandoned"
             } else {
                 "accepted"

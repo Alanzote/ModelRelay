@@ -17,7 +17,7 @@ pub fn outside(p: &Path) -> Result<()> {
         "inside_project",
     )
 }
-pub fn open() -> Result<Store> {
+fn store_dir() -> Result<PathBuf> {
     require(
         git(&["rev-parse", "--show-prefix"])?.trim().is_empty()
             && git(&["rev-parse", "--is-inside-work-tree"])?.trim() == "true",
@@ -37,6 +37,31 @@ pub fn open() -> Result<Store> {
     let ancestor = home.ancestors().find(|p| p.exists()).ok_or("state_path")?;
     outside(ancestor)?;
     let dir = home.join(pin(root.to_str().ok_or("encoding")?.as_bytes())?);
+    if dir.exists() {
+        outside(&dir)?;
+    }
+    Ok(dir)
+}
+fn load_from(dir: &Path) -> Result<Option<State>> {
+    let p = dir.join("current.json");
+    if !io(p.try_exists())? {
+        return Ok(None);
+    }
+    let (checksum, s): (String, State) =
+        serde_json::from_slice(&io(fs::read(p))?).map_err(|_| "corrupt_state")?;
+    require(
+        checksum == digest(&s)? && s.plan.schema == SCHEMA && s.binding == digest(&s.plan)?,
+        "binding",
+    )?;
+    Ok(Some(s))
+}
+pub fn peek() -> Result<(PathBuf, Option<State>)> {
+    let dir = store_dir()?;
+    let state = if dir.exists() { load_from(&dir)? } else { None };
+    Ok((dir, state))
+}
+pub fn open() -> Result<Store> {
+    let dir = store_dir()?;
     io(fs::create_dir_all(&dir))?;
     outside(&dir)?;
     let lock = io(OpenOptions::new()
@@ -61,17 +86,7 @@ pub fn open() -> Result<Store> {
 }
 impl Store {
     pub fn load(&self) -> Result<Option<State>> {
-        let p = self.dir.join("current.json");
-        if !io(p.try_exists())? {
-            return Ok(None);
-        }
-        let (checksum, s): (String, State) =
-            serde_json::from_slice(&io(fs::read(p))?).map_err(|_| "corrupt_state")?;
-        require(
-            checksum == digest(&s)? && s.plan.schema == SCHEMA && s.binding == digest(&s.plan)?,
-            "binding",
-        )?;
-        Ok(Some(s))
+        load_from(&self.dir)
     }
     pub fn save(&self, s: &State) -> Result<()> {
         let tmp = self.dir.join("pending.json");

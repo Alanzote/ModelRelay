@@ -226,6 +226,8 @@ pub struct Status {
     #[serde(default)]
     pub phase_elapsed_ms: u64,
     #[serde(default)]
+    pub short_residency_switches: u64,
+    #[serde(default)]
     pub capacity: serde_json::Value,
     pub active: usize,
     pub queued: usize,
@@ -355,6 +357,7 @@ async fn exchange(
             load_progress: m.load_progress,
             phase_chunks: m.phase_chunks,
             phase_elapsed_ms: m.phase_elapsed_ms(),
+            short_residency_switches: m.short_residency_switches,
             capacity: s.capacity(&m),
             active: m.active,
             queued: m.queued,

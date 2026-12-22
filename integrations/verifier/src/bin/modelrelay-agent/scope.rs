@@ -33,12 +33,14 @@ fn under(path: &str, dir: &str) -> bool {
 fn op(s: &str) -> bool {
     matches!(s, "modify" | "create" | "delete")
 }
-pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
+pub fn validate(plan: &Plan, files: &Snapshot) -> AgentResult<()> {
     for p in &plan.protected {
-        require(
-            safe(p) && files.keys().any(|k| under(k, p)),
-            "protected_input",
-        )?;
+        require_err(safe(p) && files.keys().any(|k| under(k, p)), || {
+            AgentError::detail(
+                "protected_input",
+                format!("protected path '{p}' is invalid or missing from baseline"),
+            )
+        })?;
     }
     let mut seen = BTreeSet::new();
     let mut ids = BTreeSet::new();
@@ -54,12 +56,29 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
             "task",
         )?;
         if t.read_only {
-            require(
+            require_err(
                 t.operations.is_empty() && t.needs.is_empty() && t.workspaces.is_empty(),
-                "read_only",
+                || {
+                    AgentError::with_hint(
+                        "read_only",
+                        format!(
+                            "task {}: readOnly tasks must have empty operations, needs and workspaces",
+                            t.id
+                        ),
+                        "remove operations/needs/workspaces or set readOnly: false",
+                    )
+                },
             )?;
         } else {
-            require(!t.operations.is_empty(), "requirements")?;
+            require_err(!t.operations.is_empty(), || {
+                AgentError::detail(
+                    "requirements",
+                    format!(
+                        "task {}: non-readOnly task requires at least one operation",
+                        t.id
+                    ),
+                )
+            })?;
         }
         require(
             t.needs.iter().all(|v| !v.trim().is_empty())
@@ -77,14 +96,23 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
         // The submitted order is a topological order, never infer missing edges.
         let mut edges = BTreeSet::new();
         for (id, kind) in &t.dependencies {
-            require(
+            require_err(
                 edges.insert(id)
                     && seen.contains(id)
                     && matches!(
                         kind.as_str(),
                         "completed" | "verified" | "accepted" | "committed" | "decision"
                     ),
-                "dependency",
+                || {
+                    AgentError::with_hint(
+                        "dependency",
+                        format!(
+                            "task {}: invalid, duplicate or out-of-order dependency ({id}, {kind})",
+                            t.id
+                        ),
+                        "dependencies must be unique [earlierTaskId, kind] pairs in topological order",
+                    )
+                },
             )?;
         }
         seen.insert(t.id.clone());
@@ -100,15 +128,26 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
             )?;
             regular(&g.path)?;
             if let Some(prior) = owners.insert(g.path.to_ascii_lowercase(), &t.id) {
-                require(
-                    t.dependencies.iter().any(|(name, _)| name == prior),
-                    "undeclared_overlap",
-                )?;
+                require_err(t.dependencies.iter().any(|(name, _)| name == prior), || {
+                    AgentError::with_hint(
+                        "undeclared_overlap",
+                        format!(
+                            "task {} overlaps {} on {} without declaring a dependency on {}",
+                            t.id, prior, g.path, prior
+                        ),
+                        "add [priorTaskId, \"completed\"] (or \"verified\") to dependencies",
+                    )
+                })?;
             }
-            require(
-                (g.op == "create") != available.contains(&g.path),
-                "operation",
-            )?;
+            require_err((g.op == "create") != available.contains(&g.path), || {
+                AgentError::detail(
+                    "operation",
+                    format!(
+                        "task {}: operation '{}' conflicts with baseline existence of {}",
+                        t.id, g.op, g.path
+                    ),
+                )
+            })?;
             if t.needs.contains(&g.path) {
                 if g.op == "delete" {
                     available.remove(&g.path);
@@ -116,10 +155,12 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
                     available.insert(g.path.clone());
                 }
             }
-            require(
-                !plan.protected.iter().any(|p| under(&g.path, p)),
-                "protected",
-            )?;
+            require_err(!plan.protected.iter().any(|p| under(&g.path, p)), || {
+                AgentError::detail(
+                    "protected",
+                    format!("task {}: operation on protected path {}", t.id, g.path),
+                )
+            })?;
         }
         require(
             t.preview_paths.len() <= 8
@@ -129,7 +170,7 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
             "preview_paths",
         )?;
         for w in &t.workspaces {
-            require(
+            require_err(
                 safe(&w.path)
                     && matches!(w.kind.as_str(), "generated" | "research")
                     && !w.ops.is_empty()
@@ -138,18 +179,59 @@ pub fn validate(plan: &Plan, files: &Snapshot) -> Result<()> {
                         .protected
                         .iter()
                         .any(|p| under(p, &w.path) || under(&w.path, p)),
-                "workspace",
+                || {
+                    AgentError::detail(
+                        "workspace",
+                        format!(
+                            "task {}: invalid workspace declaration for {}",
+                            t.id, w.path
+                        ),
+                    )
+                },
             )?;
             regular(&format!("{}/.probe", w.path))?;
         }
-        require(
+        require_err(
             t.needs
                 .iter()
                 .all(|p| t.operations.iter().any(|g| g.path == *p)),
-            "missing_grant",
+            || {
+                AgentError::detail(
+                    "missing_grant",
+                    format!(
+                        "task {}: every path in needs must appear in operations",
+                        t.id
+                    ),
+                )
+            },
         )?;
     }
     Ok(())
+}
+
+pub fn undeclared_ignored_dirs(plan: &Plan, files: &Snapshot) -> Vec<String> {
+    let mut dirs = BTreeSet::new();
+    for (path, entry) in files {
+        if !entry.ignored {
+            continue;
+        }
+        if let Some((top, _)) = path.split_once('/') {
+            dirs.insert(top.to_owned());
+        }
+    }
+    dirs.into_iter()
+        .filter(|dir| {
+            !plan
+                .protected
+                .iter()
+                .any(|p| under(dir, p) || under(p, dir))
+                && !plan.tasks.iter().any(|t| {
+                    t.workspaces
+                        .iter()
+                        .any(|w| under(dir, &w.path) || under(&w.path, dir))
+                })
+        })
+        .collect()
 }
 
 // In addition to byte hashes, seal write times and parent directories for

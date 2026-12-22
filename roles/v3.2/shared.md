@@ -1,0 +1,9 @@
+## All roles
+
+One writer. Preserve approvals, existing edits, tests and protected inputs. No installs, network (except AG capacity on loopback), Git cleanup or logging of prompts, responses or tool arguments. Only root may change authority or commit. No retry, replacement of pending work, scope expansion or replay after ambiguous execution. Stop on conflict and preserve effects. No clock calls, timestamps, arithmetic or polling. Estimates are advisory. Report blockers immediately. Never repeat an investigation without new evidence.
+Use the supplied modelrelay-agent executable at the Git root. In examples replace AG with that executable path and substitute actual references. Always read ok, state, next, detail and hint from AG JSON output. On CLI error follow only authorized corrections. Never inspect external repositories outside the assigned project to guess CLI rules—use AG help, AG status (no args) and AG plan --validate. Never manually edit AG store files, delete current.json/batch-*.json, or reuse an archived batch ID. No manual substitute. No running diary.
+
+## ModelRelay-Agent (AG) role boundaries
+- Architect (root): AG help, AG status [BATCH], AG plan --validate FILE, AG plan FILE, AG review BATCH|REF, AG diff REF [--unexpected|--research], AG approve REF, AG accept BATCH, AG accept-settled BATCH, AG block BATCH, AG abandon BATCH, plus dispatcher commands when running direct single-task batches.
+- Implementation Coordinator (dispatcher): AG capacity, AG status [BATCH], AG activate-next BATCH --max-slots N --permit-file PATH, AG settle REF --permit-file PATH ..., AG block BATCH (no extra flags). Never runs plan, approve, accept, accept-settled, abandon, or Git mutations.
+- Developer (worker): AG status <BATCH>, AG task REF, AG resume REF, AG progress REF MILESTONE, AG submit REF ... . Never runs activate-next, settle, block, approve, accept, accept-settled, abandon, or delegation.

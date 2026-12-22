@@ -664,6 +664,7 @@ mod tests {
             load_progress: None,
             phase_chunks: 0,
             phase_elapsed_ms: 0,
+            short_residency_switches: 0,
             capacity: Default::default(),
             active,
             queued,

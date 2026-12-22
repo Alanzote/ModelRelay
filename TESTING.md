@@ -1,5 +1,16 @@
 # Testing ModelRelay
 
+## v3.2 offline hardening acceptance
+
+Build the workspace offline (`cargo build --workspace --locked --offline`) and run `cargo fmt --check`, `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`, and `cargo test --workspace --offline --locked`. Then run the independent black-box suites:
+
+```powershell
+python -B -m unittest discover -s tests -p "agent32.py" -v
+python -B -m unittest discover -s tests -p "skills32.py" -v
+```
+
+`tests/agent32.py` builds the pre-change `v3.1` `modelrelay-agent` from `b5566b5` to verify snapshot backward compatibility, checks content-free structured CLI errors (including usage hints and archive-aware `reference` errors), read-only `plan --validate` and 0-arg `status`, `undeclared_ignored_dirs` warnings, concrete batch IDs in `inline_brief` and `verified` action hints, `v3.2` Developer skill auto-pinning, fail-closed `--permit-file` safety and auto-deletion on `settle`, closed-batch `summary()` (`activeAssignments: []`, `current: null`), fail-closed `accept-settled` gates (including drift refusal), and `short_residency_switches` telemetry on the simulation listener. `tests/skills32.py` verifies `tools/render_roles_v3_2.py`, manifest/output SHA-256 pins, AG role boundaries/workflows/recovery-path clauses across all three roles, `--v3-2` upgrade from `v3.1`, downgrade refusal, and exact rollback. Keep `operator_cli` inside `tests/isolated_controls.py` when a production operator is active, and run job-free desktop suites (`operator_deadlines`, `concurrency31`, `live_cli`, `desktop_windows`, `tray_windows`) only from an interactive desktop session with no live tray conflict.
+
 ## Developer parallel benchmark
 
 Run `python -B tests/parallel_compare_offline.py`, `python -B tests/prefill_offline.py` and `python -B tests/chat_compare_offline.py`. Preview with `python -B tools/parallel_compare.py`. Reserve an approved exclusive GPU window for [live runs](docs/parallel-comparison.md).
