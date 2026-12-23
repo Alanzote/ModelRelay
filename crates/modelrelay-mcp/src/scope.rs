@@ -194,12 +194,13 @@ pub fn validate_in(project: &Path, plan: &Plan, files: &Snapshot) -> AgentResult
                         .iter()
                         .any(|p| under(p, &w.path) || under(&w.path, p)),
                 || {
-                    AgentError::detail(
+                    AgentError::with_hint(
                         "workspace",
                         format!(
                             "task {}: invalid workspace declaration for {}",
                             t.id, w.path
                         ),
+                        "workspace path must be relative and non-protected, kind must be 'generated' or 'research', and ops must be a non-empty subset of create|modify|delete",
                     )
                 },
             )?;

@@ -751,7 +751,7 @@ fn plan_schema() -> PropertySchema {
             ("path", PropertySchema::of("string")),
             (
                 "kind",
-                PropertySchema::of("string").str_enum(&["build", "cache", "research"]),
+                PropertySchema::of("string").str_enum(&["generated", "research"]),
             ),
             (
                 "ops",
@@ -1137,6 +1137,15 @@ mod tests {
             names(Some(RoleScope::Developer)),
             vec!["mr_status", "mr_submit"]
         );
+        let tools = tool_definitions(None);
+        let plan_tool = tools
+            .iter()
+            .find(|t| t.name == "mr_plan")
+            .expect("mr_plan definition");
+        let plan_json = serde_json::to_value(&plan_tool.input_schema).unwrap();
+        let ws_kinds = &plan_json["properties"]["plan"]["properties"]["tasks"]["items"]["properties"]
+            ["workspaces"]["items"]["properties"]["kind"]["enum"];
+        assert_eq!(ws_kinds, &serde_json::json!(["generated", "research"]));
     }
 
     #[test]
