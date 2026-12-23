@@ -1315,6 +1315,7 @@ fn reserve_one(
     }
     let permit = issue_permit()?;
     s.records.push(Record {
+        v31: false,
         skill_hash: skill_hash.to_owned(),
         allow_pair: slots == 2,
         reader_seal: t

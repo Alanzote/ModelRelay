@@ -110,9 +110,15 @@ pub(crate) fn child(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub(crate) fn registry_all(root: &Path, backend_only: bool) -> Result<Registry> {
-    let base = root.canonicalize().map_err(|_| Error::File)?;
-    let plugins = child(&base, "plugins")?;
+pub(crate) fn registry_from_dir(plugins: &Path, backend_only: bool) -> Result<Registry> {
+    if fs::symlink_metadata(plugins)
+        .map_err(|_| Error::File)?
+        .file_type()
+        .is_symlink()
+    {
+        return Err(Error::Path);
+    }
+    let plugins = plugins.canonicalize().map_err(|_| Error::File)?;
     let mut found = Registry::new();
     for entry in fs::read_dir(&plugins).map_err(|_| Error::File)? {
         let entry = entry.map_err(|_| Error::File)?;
@@ -124,11 +130,13 @@ pub(crate) fn registry_all(root: &Path, backend_only: bool) -> Result<Registry> 
         }
         let m: Manifest = serde_json::from_slice(&read(&child(&dir, "plugin.json")?, 16384)?)
             .map_err(|_| Error::Manifest)?;
-        let valid_kind = if backend_only {
-            m.kind == "backend"
-        } else {
-            matches!(m.kind.as_str(), "backend" | "provider" | "skill_binding")
-        };
+        let known_kind = matches!(m.kind.as_str(), "backend" | "provider" | "skill_binding");
+        if !known_kind {
+            return Err(Error::Manifest);
+        }
+        if backend_only && m.kind != "backend" {
+            continue;
+        }
         let valid_caps = if m.kind == "backend" {
             capabilities(&m.capabilities)
         } else {
@@ -138,14 +146,7 @@ pub(crate) fn registry_all(root: &Path, backend_only: bool) -> Result<Registry> 
                     .iter()
                     .all(|s| valid(s) && seen.insert(s.as_str()))
         };
-        if !valid(&m.id)
-            || m.schema != 1
-            || !valid_kind
-            || m.host != 1
-            || m.min != 1
-            || m.max < 1
-            || !valid_caps
-        {
+        if !valid(&m.id) || m.schema != 1 || m.host != 1 || m.min != 1 || m.max < 1 || !valid_caps {
             return Err(Error::Manifest);
         }
         if !m.executable.strip_suffix(".exe").is_some_and(valid) {
@@ -165,8 +166,10 @@ pub(crate) fn registry_all(root: &Path, backend_only: bool) -> Result<Registry> 
     Ok(found)
 }
 
-pub(crate) fn registry(root: &Path) -> Result<Registry> {
-    registry_all(root, true)
+pub(crate) fn registry_all(root: &Path, backend_only: bool) -> Result<Registry> {
+    let base = root.canonicalize().map_err(|_| Error::File)?;
+    let plugins = child(&base, "plugins")?;
+    registry_from_dir(&plugins, backend_only)
 }
 
 pub(crate) fn capabilities(values: &[String]) -> bool {

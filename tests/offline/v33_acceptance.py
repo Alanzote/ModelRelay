@@ -1024,6 +1024,126 @@ fn main() {
         finally:
             mcp.close()
 
+    def test_unified_plugins_layout_coexists_with_backend_provider_and_binding(self):
+        """All plugin kinds (backend + provider + skill_binding) live under one plugins/ with one pins.json."""
+        tmp = tempfile.TemporaryDirectory(dir="local")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        portable = root / "operator"
+        portable.mkdir()
+        cli = portable / "modelrelay.exe"
+        shutil.copy2(CLI, cli)
+
+        plugins_dir = portable / "plugins"
+        # Stage opencode provider + t3-opencode binding + lmstudio backend together under plugins/
+        pins = {"schema": 1, "plugins": {}}
+        for kind, pid, manifest_src, exe_src in (
+            (
+                "backend",
+                "lmstudio",
+                Path("plugins/lmstudio-backend/plugin.json").resolve(),
+                LM_BACKEND,
+            ),
+            (
+                "provider",
+                "opencode",
+                Path("plugins/opencode-provider/plugin.json").resolve(),
+                Path("local/opencode-provider-build/debug/opencode-provider.exe").resolve(),
+            ),
+            (
+                "skill_binding",
+                "t3-opencode",
+                Path("plugins/t3-opencode-binding/plugin.json").resolve(),
+                Path("local/t3-binding-build/debug/t3-opencode-binding.exe").resolve(),
+            ),
+        ):
+            dst = plugins_dir / pid
+            dst.mkdir(parents=True, exist_ok=True)
+            m_dst = dst / "plugin.json"
+            e_dst = dst / exe_src.name
+            shutil.copy2(manifest_src, m_dst)
+            shutil.copy2(exe_src, e_dst)
+            pins["plugins"][pid] = {
+                "kind": kind,
+                "manifest_sha256": hashlib.sha256(m_dst.read_bytes()).hexdigest(),
+                "executable_sha256": hashlib.sha256(e_dst.read_bytes()).hexdigest(),
+            }
+        pins_path = plugins_dir / "pins.json"
+        pins_path.write_text(json.dumps(pins, indent=2), encoding="utf-8")
+
+        live = portable / "live"
+        live.mkdir()
+        relay = {
+            "schema": 1,
+            "backends": [
+                {
+                    "id": "local",
+                    "plugin": "lmstudio",
+                    "sha256": pins["plugins"]["lmstudio"]["executable_sha256"],
+                    "endpoint": "127.0.0.1:1234",
+                }
+            ],
+            "models": [{"id": "m1", "key": "test-model"}],
+            "profiles": [
+                {
+                    "id": "architect",
+                    "model": "m1",
+                    "backend": "local",
+                    "context": 8192,
+                    "settings": {"load": {"fields": []}, "prediction": {"fields": []}},
+                },
+                {
+                    "id": "developer",
+                    "model": "m1",
+                    "backend": "local",
+                    "context": 8192,
+                    "settings": {"load": {"fields": []}, "prediction": {"fields": []}},
+                },
+            ],
+            "routes": [
+                {"id": "architect", "profile": "architect", "output_cap": 1024},
+                {"id": "developer", "profile": "developer", "output_cap": 1024},
+            ],
+            "roles": [
+                {"id": "architect", "route": "architect"},
+                {"id": "developer", "route": "developer"},
+            ],
+        }
+        relay_path = live / "relay.json"
+        relay_path.write_text(json.dumps(relay, indent=2), encoding="utf-8")
+        live_pins = {"relay_sha256": hashlib.sha256(relay_path.read_bytes()).hexdigest()}
+        (live / "pins.json").write_text(json.dumps(live_pins, indent=2), encoding="utf-8")
+
+        # 1. `modelrelay discover` lists all 3 plugins inertly from the single plugins/ directory.
+        disc = subprocess.run([cli, "discover", portable], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(disc.stdout), ["lmstudio", "opencode", "t3-opencode"])
+
+        # 2. `modelrelay doctor --port 0` verifies the unified layout offline without live/plugins/.
+        self.assertFalse((live / "plugins").exists())
+        doc = subprocess.run([cli, "doctor", "--port", "0"], capture_output=True, text=True)
+        self.assertEqual(doc.returncode, 0, doc.stdout + doc.stderr)
+        self.assertIn("Plugin lmstudio SHA-256", doc.stdout)
+        self.assertIn(pins["plugins"]["lmstudio"]["manifest_sha256"], doc.stdout)
+
+        # 3. Tampering with plugins/pins.json or removing lmstudio fails closed.
+        orig_pins = pins_path.read_bytes()
+        tampered = json.loads(orig_pins)
+        del tampered["plugins"]["lmstudio"]
+        pins_path.write_text(json.dumps(tampered, indent=2), encoding="utf-8")
+        bad = subprocess.run([cli, "doctor", "--port", "0"], capture_output=True, text=True)
+        self.assertNotEqual(bad.returncode, 0)
+
+        tampered2 = json.loads(orig_pins)
+        tampered2["plugins"]["lmstudio"]["executable_sha256"] = "0" * 64
+        pins_path.write_text(json.dumps(tampered2, indent=2), encoding="utf-8")
+        bad2 = subprocess.run([cli, "doctor", "--port", "0"], capture_output=True, text=True)
+        self.assertNotEqual(bad2.returncode, 0)
+
+        # Restoring original pins.json makes doctor pass again.
+        pins_path.write_bytes(orig_pins)
+        ok_again = subprocess.run([cli, "doctor", "--port", "0"], capture_output=True, text=True)
+        self.assertEqual(ok_again.returncode, 0, ok_again.stdout + ok_again.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

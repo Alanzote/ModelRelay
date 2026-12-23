@@ -30,11 +30,21 @@ def package():
         shutil.copyfile(argv[0], cli)
         live = root / "live"
         live.mkdir()
-        for name in ("relay.json", "plugins"):
-            (root / name).rename(live / name)
-        manifest = (live / "plugins/lmstudio/plugin.json").read_bytes()
-        (live / "pins.json").write_text(json.dumps(dict(
-            relay_sha256=argv[3], manifest_sha256=hashlib.sha256(manifest).hexdigest())))
+        (root / "relay.json").rename(live / "relay.json")
+        plugins = root / "plugins"
+        manifest = (plugins / "lmstudio/plugin.json").read_bytes()
+        exe = (plugins / "lmstudio/lmstudio-backend.exe").read_bytes()
+        (plugins / "pins.json").write_text(json.dumps(dict(
+            schema=1,
+            plugins=dict(
+                lmstudio=dict(
+                    kind="backend",
+                    manifest_sha256=hashlib.sha256(manifest).hexdigest(),
+                    executable_sha256=hashlib.sha256(exe).hexdigest(),
+                )
+            ),
+        )))
+        (live / "pins.json").write_text(json.dumps(dict(relay_sha256=argv[3])))
         yield peer, cli, live
 
 
@@ -127,9 +137,13 @@ class Direct(unittest.TestCase):
 
     def test_missing_and_modified_preset(self):
         with package() as (peer, cli, live):
-            for name in ("pins.json", "relay.json", "plugins/lmstudio/plugin.json",
-                         "plugins/lmstudio/lmstudio-backend.exe"):
-                path = live / name
+            for path in (
+                live / "pins.json",
+                live / "relay.json",
+                cli.parent / "plugins/pins.json",
+                cli.parent / "plugins/lmstudio/plugin.json",
+                cli.parent / "plugins/lmstudio/lmstudio-backend.exe",
+            ):
                 data = path.read_bytes()
                 path.write_bytes(data + b"x")
                 invoke(cli, "doctor", "--port", "0")

@@ -1,5 +1,10 @@
 # Architecture decisions
 
+## Unified top-level `plugins/` directory & `v3.2` store checksum compatibility | 2026-12-23
+
+- **Single `plugins/` directory + `plugins/pins.json` for all plugin kinds (`backend`, `provider`, `skill_binding`):** Eliminated the split between `live/plugins/<backend>/` and top-level `plugins/<provider|skill_binding>/` in installed operator packages. `crates/modelrelay-core/src/live.rs` now loads the live backend plugin directly from `<install>/plugins/<id>/`, verified against `<install>/plugins/pins.json` (`kind == "backend"`, matching `manifest_sha256` and `executable_sha256` against `live/relay.json`, capability `"lifecycle"`), while `live/pins.json` holds only `relay_sha256` and the optional `desktop` policy (removing duplicate `manifest_sha256`). Both `live/pins.json` and `plugins/pins.json` are file-pinned and included in the launch digest passed to `__operator`. Disposable simulations (`modelrelay start <sim-dir>`) continue to use `<sim-dir>/plugins/` via `Supervisor::open`.
+- **Canonical `v3.2` store compatibility in `modelrelay-mcp`:** Preserved `#[serde(default, skip_serializing_if = "std::ops::Not::not")] pub v31: bool` on `Record` (always `false` / omitted on new `v3.3` records) and ordered `Finding` fields alphabetically (`code`, `name`, `op`, `path`, `reason`, `seconds`, `severity`) to match `v3.2`'s `serde_json::Value` key order so in-progress `v3.2` batches (e.g., pilot project `S24`) load under `v3.3` `modelrelay mcp` with exact checksum parity and zero manual store edits.
+
 ## Typed `serde` contracts & shared `modelrelay-plugin-sdk` | 2026-12-23
 
 Eliminated hand-constructed `serde_json::json!()` across all production code in `crates/` and `plugins/`, replacing it with explicit `#[derive(Serialize, Deserialize)]` structs and a shared, zero-OS-dependency plugin SDK crate (`crates/modelrelay-plugin-sdk`):

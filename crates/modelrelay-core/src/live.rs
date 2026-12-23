@@ -2,7 +2,9 @@
 use crate::{
     Error, Result, Supervisor,
     config::{child, pin_image, read},
-    executable_hash, proxy,
+    executable_hash,
+    plugin_host::{PinEntry, PinsFile, load_pins},
+    proxy, sha256,
 };
 mod desktop;
 mod interruption;
@@ -245,21 +247,26 @@ async fn launch(address: std::net::SocketAddr, digest: &str) -> Result<()> {
     Ok(())
 }
 
-fn preset(base: &Path) -> Result<(File, String, Pins, Preset)> {
-    let root = checked(base, "live")?;
-    let path = checked(&root, "pins.json")?;
-    let digest = executable_hash(&path)?;
-    let guard = pin_image(&path, &digest)?;
-    let pins: Pins = serde_json::from_slice(&read(&path, 4096)?).map_err(|_| Error::Config)?;
-    let preset = Preset::verify(&root, &pins)?;
-    Ok((guard, digest, pins, preset))
+fn preset(base: &Path) -> Result<([File; 2], String, Pins, Preset)> {
+    let live_root = checked(base, "live")?;
+    let plugins_root = checked(base, "plugins")?;
+    let live_pins_path = checked(&live_root, "pins.json")?;
+    let plugin_pins_path = checked(&plugins_root, "pins.json")?;
+    let live_digest = executable_hash(&live_pins_path)?;
+    let plugin_digest = executable_hash(&plugin_pins_path)?;
+    let live_guard = pin_image(&live_pins_path, &live_digest)?;
+    let plugin_guard = pin_image(&plugin_pins_path, &plugin_digest)?;
+    let digest = sha256(format!("{live_digest}:{plugin_digest}").as_bytes())?;
+    let pins: Pins =
+        serde_json::from_slice(&read(&live_pins_path, 4096)?).map_err(|_| Error::Config)?;
+    let preset = Preset::verify(&live_root, &plugins_root, &pins)?;
+    Ok(([live_guard, plugin_guard], digest, pins, preset))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pins {
     relay_sha256: String,
-    manifest_sha256: String,
     #[serde(default, deserialize_with = "desktop::present")]
     desktop: Option<desktop::Desktop>,
 }
@@ -281,34 +288,36 @@ fn checked(parent: &Path, name: &str) -> Result<PathBuf> {
 
 struct Preset {
     host: Supervisor,
+    manifest_sha256: String,
     files: [File; 3],
 }
 
 impl Preset {
-    fn verify(root: &Path, pins: &Pins) -> Result<Self> {
-        let plugins = checked(root, "plugins")?;
-        let mut entries = fs::read_dir(&plugins).map_err(|_| Error::File)?;
-        let entry = entries
-            .next()
-            .ok_or(Error::Manifest)?
-            .map_err(|_| Error::File)?;
-        let name = entry.file_name();
-        let native = checked(&plugins, name.to_str().ok_or(Error::Path)?)?;
-        if entries.next().is_some() {
-            return Err(Error::Duplicate);
+    fn verify(live_root: &Path, plugins_root: &Path, pins: &Pins) -> Result<Self> {
+        let plugin_pins = load_pins(plugins_root)?;
+        let relay = pin_image(&checked(live_root, "relay.json")?, &pins.relay_sha256)?;
+        let host = Supervisor::open_with_plugins(live_root, plugins_root, Duration::from_secs(15))?;
+        let backend = &host.config.backends[0];
+        let pin = plugin_pins
+            .plugins
+            .get(&backend.plugin)
+            .ok_or(Error::Disabled)?;
+        if pin.kind != "backend" {
+            return Err(Error::Unsupported);
         }
-        let relay = pin_image(&checked(root, "relay.json")?, &pins.relay_sha256)?;
-        let manifest = pin_image(&checked(&native, "plugin.json")?, &pins.manifest_sha256)?;
-        let host = Supervisor::open(root, Duration::from_secs(15))?;
+        if pin.executable_sha256 != backend.sha256 {
+            return Err(Error::Integrity);
+        }
+        let plugin_dir = checked(plugins_root, &backend.plugin)?;
+        let manifest = pin_image(&checked(&plugin_dir, "plugin.json")?, &pin.manifest_sha256)?;
         let image = checked(
-            &native,
+            &plugin_dir,
             host.plugin
                 .path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .ok_or(Error::Path)?,
         )?;
-        let backend = &host.config.backends[0];
         if host.plugin.path != image
             || backend.endpoint.ip() != std::net::Ipv4Addr::LOCALHOST
             || !host
@@ -320,9 +329,10 @@ impl Preset {
         {
             return Err(Error::Unsupported);
         }
-        let exe = pin_image(&image, &backend.sha256)?;
+        let exe = pin_image(&image, &pin.executable_sha256)?;
         Ok(Self {
             host,
+            manifest_sha256: pin.manifest_sha256.clone(),
             files: [relay, manifest, exe],
         })
     }
@@ -331,9 +341,10 @@ impl Preset {
         fs::create_dir(root).map_err(|_| Error::File)?;
         fs::create_dir(root.join("plugins")).map_err(|_| Error::File)?;
         let plugins = checked(root, "plugins")?;
-        let plugin_id = &self.host.plugin.manifest.id;
-        fs::create_dir(plugins.join(plugin_id)).map_err(|_| Error::File)?;
-        let folder = checked(&plugins, plugin_id)?;
+        let plugin_id = self.host.plugin.manifest.id.clone();
+        let executable_sha256 = self.host.config.backends[0].sha256.clone();
+        fs::create_dir(plugins.join(&plugin_id)).map_err(|_| Error::File)?;
+        let folder = checked(&plugins, &plugin_id)?;
         let image = self.host.plugin.path.file_name().ok_or(Error::Path)?;
         let paths = [
             root.join("relay.json"),
@@ -345,7 +356,24 @@ impl Preset {
             std::io::copy(&mut source, &mut target).map_err(|_| Error::File)?;
             target.sync_all().map_err(|_| Error::File)?;
         }
-        Self::verify(root, pins)
+        let mut staged_plugins = std::collections::BTreeMap::new();
+        staged_plugins.insert(
+            plugin_id,
+            PinEntry {
+                kind: "backend".to_owned(),
+                manifest_sha256: self.manifest_sha256,
+                executable_sha256,
+            },
+        );
+        let staged_pins = PinsFile {
+            schema: 1,
+            plugins: staged_plugins,
+        };
+        let bytes = serde_json::to_vec(&staged_pins).map_err(|_| Error::Config)?;
+        let mut pin_file = File::create_new(plugins.join("pins.json")).map_err(|_| Error::File)?;
+        pin_file.write_all(&bytes).map_err(|_| Error::File)?;
+        pin_file.sync_all().map_err(|_| Error::File)?;
+        Self::verify(root, &plugins, pins)
     }
 }
 
@@ -459,7 +487,7 @@ pub async fn run_guarded(
         .map_err(|_| Error::Path)?;
     let base = exe.parent().ok_or(Error::Path)?;
     let _image = pin_image(&exe, &executable_hash(&exe)?)?;
-    let (_guard,digest,pins,preset) = preset(base).inspect_err(|_| eprintln!("Missing or invalid live preset, unsafe path or hash mismatch. Restore the reviewed live/ folder beside modelrelay.exe with pins.json, relay.json and exactly one pinned lifecycle plugin. Omit desktop.launch_args or supply an array of long flags."))?;
+    let (_guard,digest,pins,preset) = preset(base).inspect_err(|_| eprintln!("Missing or invalid live preset, unsafe path or hash mismatch. Restore the reviewed live/ (pins.json, relay.json) and plugins/ (pins.json and pinned lifecycle backend plugin) folders beside modelrelay.exe. Omit desktop.launch_args or supply an array of long flags."))?;
     let backend = &preset.host.config.backends[0];
     if port == backend.endpoint.port() {
         eprintln!("Listener and backend must use different ports. Choose another --port.");
@@ -493,7 +521,7 @@ pub async fn run_guarded(
             backend.plugin,
             backend.sha256,
             pins.relay_sha256,
-            pins.manifest_sha256
+            preset.manifest_sha256
         );
         if let Some(d) = &pins.desktop {
             preview.push_str(&format!("\nDesktop {}\nSHA-256 {}\nAttach or launch on demand if absent. {} Enable the loopback listener in the desktop before retrying if unavailable.",d.image.display(),d.sha256,d.policy()));

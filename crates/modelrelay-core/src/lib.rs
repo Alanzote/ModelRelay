@@ -9,7 +9,7 @@ pub mod plugin_host;
 pub mod proxy;
 mod recovery;
 mod scheduler;
-use config::{Config, Plugin, registry, registry_all};
+use config::{Config, Plugin, registry_all, registry_from_dir};
 pub use config::{Role, Route, executable_hash, sha256};
 use ipc::Session;
 pub use modelrelay_plugin_sdk::backend::Residency;
@@ -88,8 +88,18 @@ pub struct Supervisor {
 }
 impl Supervisor {
     pub fn open(root: &Path, timeout: Duration) -> Result<Self> {
-        let mut plugins = registry(root)?;
-        let config = Config::load(root, &plugins)?;
+        let base = root.canonicalize().map_err(|_| Error::File)?;
+        let plugins_dir = config::child(&base, "plugins")?;
+        Self::open_with_plugins(&base, &plugins_dir, timeout)
+    }
+
+    pub fn open_with_plugins(
+        config_root: &Path,
+        plugins_dir: &Path,
+        timeout: Duration,
+    ) -> Result<Self> {
+        let mut plugins = registry_from_dir(plugins_dir, true)?;
+        let config = Config::load(config_root, &plugins)?;
         if timeout.is_zero() || timeout > Duration::from_secs(30) || config.backends.len() != 1 {
             return Err(Error::Config);
         }
@@ -97,7 +107,7 @@ impl Supervisor {
             .remove(&config.backends[0].plugin)
             .ok_or(Error::Disabled)?;
         Ok(Self {
-            root: root.canonicalize().map_err(|_| Error::File)?,
+            root: config_root.canonicalize().map_err(|_| Error::File)?,
             config,
             plugin,
             session: None,

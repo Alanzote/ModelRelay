@@ -90,17 +90,17 @@ pub struct Approval {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
     pub code: String,
-    pub severity: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
+    pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
+    pub severity: String,
 }
 
 impl Finding {
@@ -203,6 +203,8 @@ impl Finding {
 
 #[derive(Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub v31: bool,
     pub skill_hash: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_pair: bool,
@@ -489,6 +491,7 @@ mod tests {
             head: String::new(),
         };
         s.records.push(Record {
+            v31: false,
             skill_hash: hash.clone(),
             allow_pair: false,
             reader_seal: None,
@@ -526,5 +529,17 @@ mod tests {
         assert_eq!(f[0].severity, "info");
         r.hash = "wrong".into();
         assert_eq!(receipt_findings(&s, 0, &r, 9000).len(), 2);
+    }
+
+    #[test]
+    fn v32_finding_and_record_roundtrip_preserves_checksum_bytes() {
+        let raw_finding = r#"{"code":"estimate_exceeded","seconds":1799,"severity":"info"}"#;
+        let parsed: Finding = serde_json::from_str(raw_finding).unwrap();
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), raw_finding);
+
+        let raw_record = r#"{"v31":true,"skill_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","activated":1,"permit_digest":"d","submitted_at":null,"settled_at":null,"progress":[],"submitted":null,"seal":null,"before":{},"after":{},"receipt":null,"changes":[],"findings":[{"code":"estimate_exceeded","seconds":1799,"severity":"info"}],"approved":{},"scratch":""}"#;
+        let rec: Record = serde_json::from_str(raw_record).unwrap();
+        assert!(rec.v31);
+        assert_eq!(serde_json::to_string(&rec).unwrap(), raw_record);
     }
 }

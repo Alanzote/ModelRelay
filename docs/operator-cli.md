@@ -96,7 +96,14 @@ Keep the unauthenticated loopback listener exclusive to trusted clients. Idle ch
 
 ### Package layout for maintainers
 
-Use a trusted, writable directory with a standalone release executable. Beside it, place `live/relay.json`, one `live/plugins/<plugin-id>/plugin.json` (e.g., `live/plugins/lmstudio/plugin.json` with capability `"lifecycle"`) and the corresponding executable (`lmstudio-backend.exe`). Preserve the reviewed backend executable SHA-256 in the configuration. In `live/pins.json`, set `relay_sha256` and `manifest_sha256` to the independently reviewed lowercase SHA-256 values for the two JSON inputs. Place pinned provider and skill binding plugins under `plugins/<id>/` with `plugins/pins.json`. Use only these reviewed inputs from a previous run. Never copy runtime history. These local pins detect drift and depend on a trusted package directory. Protect the directory as you would any executable.
+Use a trusted, writable directory with a standalone release executable. Beside it, place:
+
+- `live/relay.json` — reviewed backend, profile, route, and role configuration referencing the backend plugin ID (e.g., `lmstudio`) and executable SHA-256.
+- `live/pins.json` — `relay_sha256` (lowercase SHA-256 of `live/relay.json`) and optional `desktop` launch/close policy.
+- `plugins/<plugin-id>/` — one directory per installed plugin (`backend`, `provider`, and `skill_binding`, e.g., `plugins/lmstudio/`, `plugins/opencode/`, `plugins/t3-opencode/`), each containing its `plugin.json` and executable.
+- `plugins/pins.json` — single `schema: 1` pin registry mapping each enabled plugin ID to `{ kind, manifest_sha256, executable_sha256 }`. The live backend plugin referenced by `live/relay.json` must be pinned here with `kind: "backend"`, capability `"lifecycle"`, and matching `executable_sha256`.
+
+Use only reviewed inputs from a previous run. Never copy runtime history. These local pins detect drift and depend on a trusted package directory. Protect the directory as you would any executable.
 
 ### Image input on the multimodal preset
 
