@@ -62,4 +62,4 @@ tools/                               # Unified test runner (`test.ps1`) and Wind
 - **Request limits & isolation:** Serialized chat requests are capped at 8 MiB; per-slot cancellation drains disconnected upstream streams without disturbing siblings while blocking new admissions on any ambiguous failure.
 - **Control plane:** CLI and Windows tray share one supervisor via per-run authenticated Windows named pipes (`PID` + creation time + user + executable image verification). No shutdown or diagnostics control is exposed on the HTTP listener.
 
-For the locked `v3.3` plugin & MCP wire contracts, see [`docs/v33-plan.md`](v33-plan.md). Historical design proposals are archived in [`docs/history/`](history/README.md) and [`DECISIONS.md`](../DECISIONS.md).
+For the active unified `v3.4` implementation plan, see [`docs/v34-plan.md`](v34-plan.md) (and [`docs/ui-tray-plan.md`](ui-tray-plan.md) for the locked `egui` UI spec). The archived `v3.3` plugin & MCP specification lives at [`docs/history/v33-plan.md`](history/v33-plan.md), alongside earlier proposals in [`docs/history/`](history/README.md) and [`DECISIONS.md`](../DECISIONS.md).

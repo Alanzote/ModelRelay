@@ -37,7 +37,7 @@ modelrelay diagnostics report path\to\session-0.export.jsonl
 | Topic | Guide |
 | --- | --- |
 | Architecture, workspace layout & plugin contracts | [Architecture](docs/architecture.md) |
-| v3.3 MCP & plugin decoupling specification | [v3.3 Plan](docs/v33-plan.md) |
+| Unified v3.4 implementation plan (worktrees, dispatch, cloud-assist, logging & UI) | [v3.4 Plan](docs/v34-plan.md) |
 | Cross-platform `egui` tray & desktop UI specification | [Tray & UI Plan](docs/ui-tray-plan.md) |
 | Running the Windows CLI, tray & desktop lifecycle | [Operator CLI & Tray](docs/operator-cli.md) |
 | Pluggable v3.3 skills & `modelrelay mcp` workflow | [Skills & MCP](docs/skills-and-agent.md) |
