@@ -1664,7 +1664,10 @@ pub fn settle(
         s.records[i].submitted.as_ref().ok_or("submission")?,
     ));
     if !receipt.settled || receipt.pending != 0 {
-        f.push(finding("unsettled"))
+        f.push(Finding::error_reason(
+            "unsettled",
+            "settled must be true and pending (in-flight child tasks/approvals, not remaining batch tasks) must be 0",
+        ))
     } else {
         s.records[i].settled_at = Some(now);
         s.records[i].receipt = Some(receipt);

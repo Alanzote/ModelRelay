@@ -168,6 +168,18 @@ impl Finding {
         }
     }
 
+    pub fn error_reason(code: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            severity: "error".into(),
+            path: None,
+            op: None,
+            name: None,
+            reason: Some(reason.into()),
+            seconds: None,
+        }
+    }
+
     pub fn info_unchanged(path: impl Into<String>, reason: impl Into<String>) -> Self {
         Self {
             code: "unchanged_claimed".into(),

@@ -923,11 +923,34 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                     ("native_id", PropertySchema::of("string")),
                     ("child_id", PropertySchema::of("string")),
                     ("skill_hash", PropertySchema::of("string")),
-                    ("route", PropertySchema::of("string")),
-                    ("events", PropertySchema::array_of("string")),
-                    ("settled", PropertySchema::of("boolean")),
-                    ("pending", PropertySchema::of("integer")),
-                    ("next", PropertySchema::of("boolean")),
+                    (
+                        "route",
+                        PropertySchema::of("string")
+                            .desc("Child model route (defaults to 'modelrelay/developer')"),
+                    ),
+                    (
+                        "events",
+                        PropertySchema::array_of("string")
+                            .desc("Lifecycle events (defaults to ['HASH','READY','WORK','DONE'])"),
+                    ),
+                    (
+                        "settled",
+                        PropertySchema::of("boolean").desc(
+                            "True once this child assignment has reached a terminal state (default: true; must be true to settle)",
+                        ),
+                    ),
+                    (
+                        "pending",
+                        PropertySchema::of("integer").desc(
+                            "In-flight child tasks/approvals still running for THIS assignment — MUST be 0 to settle (default: 0; omit unless >0; NOT remaining batch tasks)",
+                        ),
+                    ),
+                    (
+                        "next",
+                        PropertySchema::of("boolean").desc(
+                            "If true, reserve the next eligible task immediately and write its permit into the same permit_dir (default: false)",
+                        ),
+                    ),
                 ]),
             },
         },
@@ -972,11 +995,34 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                     ),
                     ("batch", PropertySchema::of("string")),
                     ("assignment", PropertySchema::of("string")),
-                    ("native_settled", PropertySchema::of("boolean")),
-                    ("scope_reviewed", PropertySchema::of("boolean")),
-                    ("checks_passed", PropertySchema::of("boolean")),
-                    ("pending", PropertySchema::of("integer")),
-                    ("reason", PropertySchema::of("string")),
+                    (
+                        "native_settled",
+                        PropertySchema::of("boolean").desc(
+                            "Required true attestation for approve/accept/accept_settled/abandon confirming all dispatched child threads are settled",
+                        ),
+                    ),
+                    (
+                        "scope_reviewed",
+                        PropertySchema::of("boolean").desc(
+                            "Required true attestation for approve/accept/accept_settled confirming independent scope/diff review",
+                        ),
+                    ),
+                    (
+                        "checks_passed",
+                        PropertySchema::of("boolean").desc(
+                            "Required true attestation for approve/accept/accept_settled confirming independent checks passed",
+                        ),
+                    ),
+                    (
+                        "pending",
+                        PropertySchema::of("integer").desc(
+                            "In-flight child threads still running — MUST be 0 (default: 0; omit unless >0; NOT remaining batch tasks)",
+                        ),
+                    ),
+                    (
+                        "reason",
+                        PropertySchema::of("string").desc("Concise audit rationale for the close action"),
+                    ),
                 ]),
             },
         },
@@ -1146,6 +1192,16 @@ mod tests {
         let ws_kinds = &plan_json["properties"]["plan"]["properties"]["tasks"]["items"]["properties"]
             ["workspaces"]["items"]["properties"]["kind"]["enum"];
         assert_eq!(ws_kinds, &serde_json::json!(["generated", "research"]));
+        let settle_tool = tools
+            .iter()
+            .find(|t| t.name == "mr_settle")
+            .expect("mr_settle definition");
+        let settle_json = serde_json::to_value(&settle_tool.input_schema).unwrap();
+        let pending_desc = settle_json["properties"]["pending"]["description"]
+            .as_str()
+            .expect("mr_settle pending description");
+        assert!(pending_desc.contains("MUST be 0"));
+        assert!(pending_desc.contains("NOT remaining batch tasks"));
     }
 
     #[test]
