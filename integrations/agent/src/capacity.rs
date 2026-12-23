@@ -15,7 +15,8 @@ pub fn query(args: &[String]) -> Result<Value> {
         json!({
             "verified":false,"maxResidentProfiles":1,"maxConcurrentInference":1,
             "maxConcurrentWriters":1,"recommendedParallelTasks":1,
-            "sharedContextTokens":null,"unifiedKvCache":false,"routes":{}
+            "sharedContextTokens":null,"unifiedKvCache":false,"routes":{},
+            "roleRoutes":modelrelay_skills::role_routes()
         })
     }))
 }
@@ -102,6 +103,7 @@ fn verified(status: Value) -> Option<Value> {
     Some(json!({
         "verified":true,"maxResidentProfiles":1,"maxConcurrentInference":route.max_parallel,
         "maxConcurrentWriters":1,"recommendedParallelTasks":route.max_parallel.min(2),
-        "sharedContextTokens":route.context,"unifiedKvCache":route.unified_kv_cache,"routes":routes
+        "sharedContextTokens":route.context,"unifiedKvCache":route.unified_kv_cache,"routes":routes,
+        "roleRoutes":modelrelay_skills::role_routes()
     }))
 }

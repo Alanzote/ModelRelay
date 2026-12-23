@@ -1,5 +1,14 @@
 # Architecture decisions
 
+## Calibrated KV prompt reservation, tool-call generation window, Coordinator route clarity & Architect switch grace | 2026-12-23
+
+Following analysis of live v3.1/v3.2 pilot project sessions (`session-2`–`session-4`, 960 requests) and the `16,384` Developer `output_cap` increase:
+
+- **Calibrated ingress KV reservation (`2.5 bytes/token`):** Replace the `1 token / ingress byte` prompt estimator in [src/proxy.rs](src/proxy.rs) with `(request_bytes * 2).div_ceil(5) + 32 * messages` (still ~25% more conservative than the `3.12 bytes/token` worst-case floor measured across 357 live Developer turns and ~14% above the `2.85 bytes/token` dense-code live test). This eliminates false `kv_budget` single-slot clamping while preserving fail-closed unified-KV admission across two concurrent Developer slots with `16,384` output caps.
+- **Tool-call generation window in diagnostics:** Advance `Trace.last` (and private `first_tool`, keeping the JSONL schema unchanged) on `tool_calls`, `function_call`, and `refusal` SSE deltas in [src/diagnostics.rs](src/diagnostics.rs) so `estimated_generation_tps` spans the full generation duration on tool-call turns instead of freezing at the end of reasoning.
+- **Explicit Coordinator route visibility:** Document directly in [roles/architect.md](roles/architect.md) and [integrations/agent/src/help.json](integrations/agent/src/help.json) that `modelrelay-coordinator` is a role skill dispatched onto `modelrelay/developer` (or `modelrelay/architect` for research), never a separate `modelrelay/coordinator` route, and expose `roleRoutes` from embedded `roles/routes.json` on `AG capacity` responses.
+- **Asymmetric `architect.switch_grace_ms = 2000`:** Enable a bounded 2-second switch grace on the live `architect` profile (`developer` remains `1500 ms`) to prevent sub-second post-dispatch reloads of the large `524K` Architect resident without introducing starvation.
+
 ## Per-route output caps aligned with OpenCode provider limits | 2026-12-22
 
 Align ModelRelay's per-route `output_cap` (hardware/route authority in `relay.json`) with OpenCode's declared `limit.output` so clients and proxy never disagree and silent clamping does not surprise high-reasoning turns:

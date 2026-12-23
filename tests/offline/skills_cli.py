@@ -13,7 +13,7 @@ import unittest
 ROLES = ("architect", "coordinator", "developer")
 FILES = tuple(Path("modelrelay-" + role) / "SKILL.md" for role in ROLES)
 V32_OUTPUTS = {
-    "modelrelay-architect/SKILL.md": "125e022fd07eb83eace26d3d9045e17dbe6b98e90b881564794792cc4e1f2b33",
+    "modelrelay-architect/SKILL.md": "43ae8a03a60db0126f7ab14c214faba1dac43e5107c3b1dede6e8be0bfcc225a",
     "modelrelay-coordinator/SKILL.md": "938ad7a8459516ed7d2e10a837a31ea4ab3be8f88b6debaa94e17b479bd9f788",
     "modelrelay-developer/SKILL.md": "b0e33694a2d723a6a554fd1ec66f0dff8a55aa9e8ca58bc7000441fbd9f6519e",
 }

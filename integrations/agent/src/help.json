@@ -101,6 +101,7 @@
     "earlierTaskId",
     "completed|verified|decision|accepted|committed"
   ],
+  "coordinator": "Coordinator is a role skill (modelrelay-coordinator), not a separate model route. Dispatch Implementation Coordinator on target model modelrelay/developer (or Research Coordinator on modelrelay/architect) using the pinned Coordinator SHA-256.",
   "readOnly": "Optional task boolean. Requires empty operations, workspaces and needs. Reserve both before dispatch. No checkout edits until read-only siblings settle. Only use --max-slots 2 after verified Developer capacity.",
   "paths": "Git root, exact create/modify/delete. Include all mandatory changed paths in needs. Workspace ops only cover ignored files. Generated and research directories require explicit bounds.",
   "input": "External UTF-8 JSON. Use observed values only. A settled native receipt is required after submit. Approval requires independent Architect evidence.",

@@ -198,6 +198,8 @@ class Assignments(unittest.TestCase):
                 self.assertEqual(info["recommendedParallelTasks"], 2)
                 self.assertEqual(info["sharedContextTokens"], route["context"])
                 self.assertTrue(info["unifiedKvCache"])
+                self.assertEqual(info["roleRoutes"]["coordinator"], "modelrelay/developer")
+                self.assertEqual(info["roleRoutes"]["research"]["coordinator"], "modelrelay/architect")
                 payload["blocked"] = True
                 self.assertEqual(self.call("capacity", "--url", url)["maxConcurrentInference"], 1)
                 payload["blocked"] = False
@@ -210,6 +212,9 @@ class Assignments(unittest.TestCase):
         fallback = self.call("capacity", "--url", url)
         self.assertFalse(fallback["verified"])
         self.assertEqual(fallback["maxConcurrentInference"], 1)
+        self.assertEqual(fallback["roleRoutes"]["coordinator"], "modelrelay/developer")
+        help_doc = self.call("help")
+        self.assertIn("modelrelay/developer", help_doc["coordinator"])
 
 
 if __name__ == "__main__":

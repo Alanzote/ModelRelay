@@ -1044,9 +1044,10 @@ async fn handle(
     let messages = fields
         .get("messages")
         .and_then(|v| crate::diagnostics::Trace::count_messages(v.get()));
-    // Charge one token per ingress byte plus per-message template overhead.
-    // Large estimates consume the entire context and run alone.
-    let prompt = request_bytes as u64 + 32 * messages.unwrap_or(0) as u64;
+    // Charge 1 token per 2.5 ingress bytes plus per-message template overhead.
+    // Live coding payloads measure 3.12-4.29 bytes/token, so this remains
+    // fail-closed while letting two moderate Developer prompts share 128K KV.
+    let prompt = estimate_prompt_tokens(request_bytes, messages);
     let mut trace = s.diagnostics.begin(
         s.mode(),
         target.profile_index,
@@ -1314,6 +1315,10 @@ fn strip(headers: &mut HeaderMap) {
     }
 }
 
+fn estimate_prompt_tokens(request_bytes: usize, messages: Option<usize>) -> u64 {
+    (request_bytes as u64).saturating_mul(2).div_ceil(5) + 32 * messages.unwrap_or(0) as u64
+}
+
 fn raw(value: impl serde::Serialize) -> Result<Box<RawValue>> {
     serde_json::value::to_raw_value(&value).map_err(|_| Error::Config)
 }
@@ -1382,6 +1387,22 @@ mod deadline_tests {
             assert_eq!(d.at - now, Duration::from_secs((seconds + 120).min(3600)));
         }
         assert_eq!(d.reason, Some(BlockReason::AbsoluteInferenceTimeout));
+    }
+    #[test]
+    fn prompt_token_estimate_scales_conservatively_for_dual_slots() {
+        assert_eq!(estimate_prompt_tokens(0, None), 0);
+        assert_eq!(estimate_prompt_tokens(1, None), 1);
+        // Two ~32K-token Developer payloads (~118 KB, 30 messages, 16K cap + 512 margin)
+        // must fit concurrently inside a 131,072-token unified KV pool.
+        let moderate = estimate_prompt_tokens(118_000, Some(30)) + 16_384 + 512;
+        assert_eq!(moderate, 47_200 + 960 + 16_384 + 512);
+        assert!(moderate * 2 <= 131_072);
+        // Two ~45K-token payloads (~165 KB, 40 messages, 16K cap + 512 margin)
+        // exceed 131,072 combined and serialize fail-closed.
+        let heavy = estimate_prompt_tokens(165_000, Some(40)) + 16_384 + 512;
+        assert!(heavy * 2 > 131_072);
+        // A ~350 KB single payload exceeds 128K and clamps to full context when solo.
+        assert!(estimate_prompt_tokens(350_000, Some(1)) >= 131_072);
     }
     #[test]
     fn fragmented_events_ignore_heartbeats() {

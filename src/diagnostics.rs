@@ -189,7 +189,7 @@ impl Recorder {
                 outcome: "incomplete",
                 ..Default::default()
             },
-
+            first_tool: None,
             last: None,
         })
     }
@@ -426,7 +426,7 @@ struct Row {
 pub(crate) struct Trace {
     session: Arc<Session>,
     row: Row,
-
+    first_tool: Option<u128>,
     last: Option<u128>,
 }
 impl Trace {
@@ -508,6 +508,15 @@ impl Trace {
             r.first_reasoning_us.get_or_insert(now);
             self.last = Some(now)
         }
+        if present("refusal")
+            || delta["tool_calls"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+            || delta["function_call"].is_object()
+        {
+            self.first_tool.get_or_insert(now);
+            self.last = Some(now)
+        }
         let usage = &v["usage"];
         r.prompt_tokens = usage["prompt_tokens"].as_u64().or(r.prompt_tokens);
         r.completion_tokens = usage["completion_tokens"].as_u64().or(r.completion_tokens);
@@ -539,6 +548,7 @@ impl Drop for Trace {
                 .first_text_us
                 .into_iter()
                 .chain(r.first_reasoning_us)
+                .chain(self.first_tool)
                 .min()
         {
             if let (Some(p), Some(c), Some(sent)) = (r.prompt_tokens, r.cached_tokens, r.sent_us)
@@ -648,5 +658,56 @@ mod tests {
         assert_eq!(r.estimated_uncached_tps, Some(10000.));
         assert_eq!(r.estimated_generation_tps, Some(1000.));
         assert!(!serde_json::to_string(&r).unwrap().contains("PRIVATE"));
+    }
+    #[test]
+    fn tool_call_deltas_advance_generation_window() {
+        let (rec, _s, rx) = fixture();
+        let mut t = rec.begin("operator", 1, 131072, 16384, 4096, true).unwrap();
+        t.admitted(&Admission::default());
+        t.prepared(&Admission::default(), true);
+        t.response(200);
+        t.row.sent_us = Some(1000);
+        t.row.last_frame_us = Some(2000);
+        t.observe(&json!({"choices":[{"delta":{"reasoning_content":"PRIVATE"}}]}));
+        t.row.last_frame_us = Some(4000);
+        t.observe(&json!({"choices":[{"delta":{"reasoning_content":"PRIVATE"}}]}));
+        t.row.last_frame_us = Some(7000);
+        t.observe(&json!({"choices":[{"delta":{"tool_calls":[{"id":"PRIVATE_ID","function":{"arguments":"PRIVATE_ARG"}}]}}]}));
+        t.row.last_frame_us = Some(12000);
+        t.observe(&json!({"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"PRIVATE_TAIL"}}]}}],
+            "usage":{"prompt_tokens":100,"completion_tokens":101}}));
+        t.finish(false);
+        drop(t);
+        let Event::Request(r) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(r.first_reasoning_us, Some(2000));
+        assert_eq!(r.first_text_us, None);
+        // 100 intervals over 10,000 us (2000 -> 12000), not 2000 -> 4000.
+        assert_eq!(r.estimated_generation_tps, Some(10000.));
+        assert!(!serde_json::to_string(&r).unwrap().contains("PRIVATE"));
+
+        // Pure tool-call stream without reasoning or content also computes a valid rate.
+        let mut t2 = rec.begin("operator", 1, 131072, 16384, 4096, true).unwrap();
+        t2.admitted(&Admission::default());
+        t2.prepared(&Admission::default(), true);
+        t2.response(200);
+        t2.row.sent_us = Some(500);
+        t2.row.last_frame_us = Some(1500);
+        t2.observe(&json!({"choices":[{"delta":{"tool_calls":[{"id":"PRIVATE"}]}}]}));
+        t2.row.last_frame_us = Some(6500);
+        t2.observe(
+            &json!({"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"PRIVATE"}}]}}],
+            "usage":{"prompt_tokens":50,"completion_tokens":51}}),
+        );
+        t2.finish(false);
+        drop(t2);
+        let Event::Request(r2) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(r2.first_reasoning_us, None);
+        assert_eq!(r2.first_text_us, None);
+        assert_eq!(r2.estimated_generation_tps, Some(10000.));
+        assert!(!serde_json::to_string(&r2).unwrap().contains("PRIVATE"));
     }
 }

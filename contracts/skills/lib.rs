@@ -230,6 +230,11 @@ pub fn developer_sha256() -> String {
     render().files[2].sha256.clone()
 }
 
+/// Canonical role-to-route mapping embedded from `roles/routes.json`.
+pub fn role_routes() -> Value {
+    serde_json::from_str(&lf(ROUTES_JSON)).expect("valid roles/routes.json")
+}
+
 /// Extract the version token from a rendered SKILL.md header line if present.
 pub fn parse_version(text: &str) -> Option<&str> {
     text.lines()
@@ -261,7 +266,7 @@ mod tests {
         assert_eq!(bundle.version, "v3.2");
         assert_eq!(
             bundle.files[0].sha256,
-            "125e022fd07eb83eace26d3d9045e17dbe6b98e90b881564794792cc4e1f2b33"
+            "43ae8a03a60db0126f7ab14c214faba1dac43e5107c3b1dede6e8be0bfcc225a"
         );
         assert_eq!(
             bundle.files[1].sha256,
@@ -283,6 +288,12 @@ mod tests {
         assert!(!developer.contains("delegate_task"));
         assert!(coordinator.contains("delegate_task"));
         assert!(architect.contains("AG accept-settled"));
+        assert!(architect.contains("NO separate modelrelay/coordinator route"));
+        assert_eq!(role_routes()["coordinator"], "modelrelay/developer");
+        assert_eq!(
+            role_routes()["research"]["coordinator"],
+            "modelrelay/architect"
+        );
         assert!(developer.contains("AG resume REF"));
         for generic in [ARCHITECT_MD, COORDINATOR_MD, DEVELOPER_MD, SHARED_MD] {
             for vendor in ["OpenCode", "T3 Code", "LM Studio", "qwen-"] {

@@ -143,7 +143,7 @@ class Streams(StreamChecks, unittest.TestCase):
             self.finish(c, 3, d)
             c.until(active=0, completed=4, reused=3, reserved_kv_tokens=0)
             self.assertGreater(len(c.peer.calls), len(before))
-            large = self.begin(c, 5, c.request(5, size=140000))
+            large = self.begin(c, 5, c.request(5, size=350000))
             small = c.request(6)
             c.until(active=1, queued=1, reserved_kv_tokens=131072)
             self.finish(c, 5, large)
