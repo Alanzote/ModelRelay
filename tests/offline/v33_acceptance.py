@@ -1071,8 +1071,8 @@ fn main() {
         pins_path = plugins_dir / "pins.json"
         pins_path.write_text(json.dumps(pins, indent=2), encoding="utf-8")
 
-        live = portable / "live"
-        live.mkdir()
+        config = portable / "config"
+        config.mkdir()
         relay = {
             "schema": 1,
             "backends": [
@@ -1109,17 +1109,18 @@ fn main() {
                 {"id": "developer", "route": "developer"},
             ],
         }
-        relay_path = live / "relay.json"
+        relay_path = config / "relay.json"
         relay_path.write_text(json.dumps(relay, indent=2), encoding="utf-8")
-        live_pins = {"relay_sha256": hashlib.sha256(relay_path.read_bytes()).hexdigest()}
-        (live / "pins.json").write_text(json.dumps(live_pins, indent=2), encoding="utf-8")
+        config_pins = {"relay_sha256": hashlib.sha256(relay_path.read_bytes()).hexdigest()}
+        (config / "pins.json").write_text(json.dumps(config_pins, indent=2), encoding="utf-8")
 
         # 1. `modelrelay discover` lists all 3 plugins inertly from the single plugins/ directory.
         disc = subprocess.run([cli, "discover", portable], capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(disc.stdout), ["lmstudio", "opencode", "t3-opencode"])
 
-        # 2. `modelrelay doctor --port 0` verifies the unified layout offline without live/plugins/.
-        self.assertFalse((live / "plugins").exists())
+        # 2. `modelrelay doctor --port 0` verifies the unified config/ + plugins/ layout offline.
+        self.assertFalse((config / "plugins").exists())
+        self.assertFalse((portable / "live").exists())
         doc = subprocess.run([cli, "doctor", "--port", "0"], capture_output=True, text=True)
         self.assertEqual(doc.returncode, 0, doc.stdout + doc.stderr)
         self.assertIn("Plugin lmstudio SHA-256", doc.stdout)

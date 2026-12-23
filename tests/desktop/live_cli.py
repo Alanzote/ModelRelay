@@ -28,9 +28,9 @@ def package():
         root = argv[2].resolve()
         cli = root / "modelrelay.exe"
         shutil.copyfile(argv[0], cli)
-        live = root / "live"
-        live.mkdir()
-        (root / "relay.json").rename(live / "relay.json")
+        config = root / "config"
+        config.mkdir()
+        (root / "relay.json").rename(config / "relay.json")
         plugins = root / "plugins"
         manifest = (plugins / "lmstudio/plugin.json").read_bytes()
         exe = (plugins / "lmstudio/lmstudio-backend.exe").read_bytes()
@@ -44,8 +44,8 @@ def package():
                 )
             ),
         )))
-        (live / "pins.json").write_text(json.dumps(dict(relay_sha256=argv[3])))
-        yield peer, cli, live
+        (config / "pins.json").write_text(json.dumps(dict(relay_sha256=argv[3])))
+        yield peer, cli, config
 
 
 def invoke(cli, *args, answer="", success=False):
@@ -150,7 +150,7 @@ class Direct(unittest.TestCase):
                 invoke(cli, "start", "--port", "0")
                 path.write_bytes(data)
             live.rename(cli.parent / "other")
-            self.assertIn("live", invoke(cli, "doctor", "--port", "0"))
+            self.assertIn("config", invoke(cli, "doctor", "--port", "0"))
             self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
 
     def test_occupied_port_before_plugin(self):

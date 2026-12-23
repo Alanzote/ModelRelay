@@ -248,19 +248,19 @@ async fn launch(address: std::net::SocketAddr, digest: &str) -> Result<()> {
 }
 
 fn preset(base: &Path) -> Result<([File; 2], String, Pins, Preset)> {
-    let live_root = checked(base, "live")?;
+    let config_root = checked(base, "config")?;
     let plugins_root = checked(base, "plugins")?;
-    let live_pins_path = checked(&live_root, "pins.json")?;
+    let config_pins_path = checked(&config_root, "pins.json")?;
     let plugin_pins_path = checked(&plugins_root, "pins.json")?;
-    let live_digest = executable_hash(&live_pins_path)?;
+    let config_digest = executable_hash(&config_pins_path)?;
     let plugin_digest = executable_hash(&plugin_pins_path)?;
-    let live_guard = pin_image(&live_pins_path, &live_digest)?;
+    let config_guard = pin_image(&config_pins_path, &config_digest)?;
     let plugin_guard = pin_image(&plugin_pins_path, &plugin_digest)?;
-    let digest = sha256(format!("{live_digest}:{plugin_digest}").as_bytes())?;
+    let digest = sha256(format!("{config_digest}:{plugin_digest}").as_bytes())?;
     let pins: Pins =
-        serde_json::from_slice(&read(&live_pins_path, 4096)?).map_err(|_| Error::Config)?;
-    let preset = Preset::verify(&live_root, &plugins_root, &pins)?;
-    Ok(([live_guard, plugin_guard], digest, pins, preset))
+        serde_json::from_slice(&read(&config_pins_path, 4096)?).map_err(|_| Error::Config)?;
+    let preset = Preset::verify(&config_root, &plugins_root, &pins)?;
+    Ok(([config_guard, plugin_guard], digest, pins, preset))
 }
 
 #[derive(Deserialize)]
@@ -487,7 +487,7 @@ pub async fn run_guarded(
         .map_err(|_| Error::Path)?;
     let base = exe.parent().ok_or(Error::Path)?;
     let _image = pin_image(&exe, &executable_hash(&exe)?)?;
-    let (_guard,digest,pins,preset) = preset(base).inspect_err(|_| eprintln!("Missing or invalid live preset, unsafe path or hash mismatch. Restore the reviewed live/ (pins.json, relay.json) and plugins/ (pins.json and pinned lifecycle backend plugin) folders beside modelrelay.exe. Omit desktop.launch_args or supply an array of long flags."))?;
+    let (_guard,digest,pins,preset) = preset(base).inspect_err(|_| eprintln!("Missing or invalid operator configuration, unsafe path or hash mismatch. Restore the reviewed config/ (pins.json, relay.json) and plugins/ (pins.json and pinned lifecycle backend plugin) folders beside modelrelay.exe. Omit desktop.launch_args or supply an array of long flags."))?;
     let backend = &preset.host.config.backends[0];
     if port == backend.endpoint.port() {
         eprintln!("Listener and backend must use different ports. Choose another --port.");
@@ -510,7 +510,7 @@ pub async fn run_guarded(
         .transpose()
         .inspect_err(|_| {
             eprintln!(
-                "Check the absolute desktop and optional probe executable path and reviewed SHA-256 in live/pins.json. desktop.launch_args accepts up to 8 simple ASCII --flags (64 bytes each), without values or secrets."
+                "Check the absolute desktop and optional probe executable path and reviewed SHA-256 in config/pins.json. desktop.launch_args accepts up to 8 simple ASCII --flags (64 bytes each), without values or secrets."
             )
         })?;
     if doctor {

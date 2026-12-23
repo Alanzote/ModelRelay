@@ -4,7 +4,7 @@
 
 Choose **Start** in the tray or run `modelrelay start`. Start runs immediately without reading stdin. Use `modelrelay doctor` before starting to review the application, hashes, routes and shutdown policy offline. ModelRelay attaches to an existing verified listener or launches the desktop once and waits up to 20 seconds for its configured IPv4 loopback server. Enable the local server in LM Studio if it does not resume on launch. An ambiguous running app or unexpected listener blocks startup. Check the desktop and run `modelrelay doctor` before retrying. Opening the tray and running doctor do not start the application.
 
-The optional `desktop` object in `live/pins.json` contains `image`, an absolute local Windows executable path, and `sha256`, its lowercase digest. Keep the existing relay and manifest pins. A desktop update needs a reviewed new digest. For background startup with the reviewed Windows LM Studio package, add `"launch_args": ["--run-as-service"]` inside `desktop`. Doctor lists the launch flags. Omitting the field preserves ordinary desktop startup. There is no Windows service registration or login task.
+The optional `desktop` object in `config/pins.json` contains `image`, an absolute local Windows executable path, and `sha256`, its lowercase digest. Keep the existing relay pin. A desktop update needs a reviewed new digest. For background startup with the reviewed Windows LM Studio package, add `"launch_args": ["--run-as-service"]` inside `desktop`. Doctor lists the launch flags. Omitting the field preserves ordinary desktop startup. There is no Windows service registration or login task.
 
 The installed LM Studio CLI uses this flag to start its desktop runtime in the background. ModelRelay starts the pinned executable directly so it retains the process handle for shutdown. LM Studio background processes and a notification icon can still appear. The service preset also handles an existing runtime with the listener turned off. It verifies the runtime identity before asking the pinned CLI to start the loopback server. A listener already running before Start stays open after Stop. A failed launch does not retry with a visible GUI. An already open session is left as it is.
 
@@ -20,7 +20,7 @@ Keep clients idle throughout shutdown. The CLI stop command cannot target a PID.
 
 For desktop packages without a service policy, graceful shutdown works as follows. If LM Studio was already open, Stop preserves it. If ModelRelay launched it, Stop drains the relay and verifies model cleanup before checking the desktop. Restart follows the same shutdown policy. Quit tray only closes the monitor.
 
-The optional `desktop.close` object in `live/pins.json` specifies `window_class`, `probe_image`, `probe_sha256` and `probe_args`. The reviewed Windows setup uses `Chrome_WidgetWin_1` and a pinned absolute path to `lms.exe` with arguments `["ps", "--json"]`. These are trusted executable inputs. Review the probe path and hash on updates. Packages without this object keep the desktop open.
+The optional `desktop.close` object in `config/pins.json` specifies `window_class`, `probe_image`, `probe_sha256` and `probe_args`. The reviewed Windows setup uses `Chrome_WidgetWin_1` and a pinned absolute path to `lms.exe` with arguments `["ps", "--json"]`. These are trusted executable inputs. Review the probe path and hash on updates. Packages without this object keep the desktop open.
 
 The operator checks the original process and listener, client connections, two empty model lists and a unique matching window before sending one normal window close request. It never force-quits or repeats the request. Keep other clients idle until Stop finishes. These checks cannot lock out another client between the last observation and close, or detect unrelated unsaved work in the desktop. If shutdown is uncertain, check relay status and LM Studio before restarting. Exit code 3 means the relay stopped but desktop closure was skipped or could not be verified. The tray warns and cancels Restart. An inventory probe that times out may continue running.
 
@@ -98,10 +98,10 @@ Keep the unauthenticated loopback listener exclusive to trusted clients. Idle ch
 
 Use a trusted, writable directory with a standalone release executable. Beside it, place:
 
-- `live/relay.json` — reviewed backend, profile, route, and role configuration referencing the backend plugin ID (e.g., `lmstudio`) and executable SHA-256.
-- `live/pins.json` — `relay_sha256` (lowercase SHA-256 of `live/relay.json`) and optional `desktop` launch/close policy.
+- `config/relay.json` — reviewed backend, profile, route, and role configuration referencing the backend plugin ID (e.g., `lmstudio`) and executable SHA-256.
+- `config/pins.json` — `relay_sha256` (lowercase SHA-256 of `config/relay.json`) and optional `desktop` launch/close policy.
 - `plugins/<plugin-id>/` — one directory per installed plugin (`backend`, `provider`, and `skill_binding`, e.g., `plugins/lmstudio/`, `plugins/opencode/`, `plugins/t3-opencode/`), each containing its `plugin.json` and executable.
-- `plugins/pins.json` — single `schema: 1` pin registry mapping each enabled plugin ID to `{ kind, manifest_sha256, executable_sha256 }`. The live backend plugin referenced by `live/relay.json` must be pinned here with `kind: "backend"`, capability `"lifecycle"`, and matching `executable_sha256`.
+- `plugins/pins.json` — single `schema: 1` pin registry mapping each enabled plugin ID to `{ kind, manifest_sha256, executable_sha256 }`. The live backend plugin referenced by `config/relay.json` must be pinned here with `kind: "backend"`, capability `"lifecycle"`, and matching `executable_sha256`.
 
 Use only reviewed inputs from a previous run. Never copy runtime history. These local pins detect drift and depend on a trusted package directory. Protect the directory as you would any executable.
 
