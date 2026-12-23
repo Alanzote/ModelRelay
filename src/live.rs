@@ -7,13 +7,14 @@ use crate::{
 mod desktop;
 mod interruption;
 use interruption::{Pending, event};
-pub(crate) use interruption::{blocked, event as diagnostic};
+pub(crate) use interruption::{blocked, event as diagnostic, preflight_failed};
 use serde::Deserialize;
 use std::{
     fs::{self, File},
     io::Write,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -36,6 +37,12 @@ fn launch_name(id: &str) -> String {
     format!(r"\\.\pipe\ModelRelay-launch-{id}")
 }
 
+static LAST_STARTUP_DETAIL: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn take_last_startup_detail() -> Option<String> {
+    LAST_STARTUP_DETAIL.lock().unwrap().take()
+}
+
 pub(crate) struct Launch(
     NamedPipeClient,
     pub(crate) Option<desktop::DesktopRun>,
@@ -56,6 +63,23 @@ impl Launch {
         })
         .await
         .map_err(|_| Error::Timeout)?
+    }
+
+    pub(crate) async fn fail(&mut self, detail: Option<&str>) {
+        let Some(detail) = detail.and_then(crate::ipc::sanitize_detail) else {
+            return;
+        };
+        let bytes = detail.as_bytes();
+        let Ok(len) = u16::try_from(bytes.len()) else {
+            return;
+        };
+        let _ = timeout(Duration::from_secs(2), async {
+            self.0.write_u8(0).await?;
+            self.0.write_u16(len).await?;
+            self.0.write_all(bytes).await?;
+            self.0.flush().await
+        })
+        .await;
     }
 }
 
@@ -158,7 +182,23 @@ async fn launch(address: std::net::SocketAddr, digest: &str) -> Result<()> {
         pipe.write_all(digest.as_bytes())
             .await
             .map_err(|_| Error::Disconnected)?;
-        if pipe.read_u8().await.map_err(|_| Error::Disconnected)? != 1 {
+        let status = pipe.read_u8().await.map_err(|_| Error::Disconnected)?;
+        if status == 0 {
+            if let Ok(len) = pipe.read_u16().await {
+                let len = usize::from(len);
+                if len > 0 && len <= crate::ipc::MAX_DETAIL_LEN {
+                    let mut buf = vec![0u8; len];
+                    if pipe.read_exact(&mut buf).await.is_ok()
+                        && let Ok(raw) = std::str::from_utf8(&buf)
+                        && let Some(clean) = crate::ipc::sanitize_detail(raw)
+                    {
+                        *LAST_STARTUP_DETAIL.lock().unwrap() = Some(clean);
+                    }
+                }
+            }
+            return Err(Error::Launch);
+        }
+        if status != 1 {
             return Err(Error::Launch);
         }
         let status = request(&id, false).await?;
@@ -193,9 +233,13 @@ async fn launch(address: std::net::SocketAddr, digest: &str) -> Result<()> {
         }
     }
     result.inspect_err(|_| {
-        eprintln!(
-            "Background startup failed. Check the idle, empty backend, port and runs/ history."
-        )
+        if let Some(detail) = LAST_STARTUP_DETAIL.lock().unwrap().as_deref() {
+            eprintln!("Background startup failed: {detail}");
+        } else {
+            eprintln!(
+                "Background startup failed. Check the idle, empty backend, port and runs/ history."
+            );
+        }
     })?;
     println!("operator http://{address}\nRun {id} | modelrelay stop --run {id}");
     Ok(())
@@ -409,6 +453,7 @@ pub async fn run_guarded(
     doctor: bool,
     before_launch: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    *LAST_STARTUP_DETAIL.lock().unwrap() = None;
     let exe = std::env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|_| Error::Path)?;

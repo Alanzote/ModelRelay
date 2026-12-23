@@ -32,17 +32,17 @@ impl Adapter {
         method: &str,
         profiles: &[Profile],
         params: &Value,
-    ) -> Result<(SocketAddr, Value), ()> {
+    ) -> Result<(SocketAddr, Value), Option<String>> {
         let endpoint: SocketAddr = params["endpoint"]
             .as_str()
-            .ok_or(())?
+            .ok_or(None)?
             .parse()
-            .map_err(|_| ())?;
+            .map_err(|_| None)?;
         if method != "sim_listen" || params != &json!({"endpoint":endpoint}) || profiles.is_empty()
         {
-            return Err(());
+            return Err(None);
         }
-        self.0.listen(endpoint)?;
+        self.0.listen(endpoint).map_err(|()| None)?;
         Ok((self.0.address(), params.clone()))
     }
     pub(super) fn operation(

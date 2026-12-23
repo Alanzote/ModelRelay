@@ -308,6 +308,14 @@ impl State {
         if self.fault == "lost-load" {
             return None;
         }
+        if self.fault == "load-error" {
+            self.model = None;
+            return Some(vec![json!({
+                "type":"channelError",
+                "channelId":id,
+                "error":{"title":"secret-backend-error"}
+            })]);
+        }
         let channel = id + u64::from(self.fault == "wrong-id");
         let mut replies: Vec<_> = [
             json!({"type":"resolved","info":{"modelKey":key}}),

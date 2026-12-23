@@ -42,17 +42,36 @@ class Readiness(unittest.TestCase):
             result = subprocess.run(argv, timeout=6, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(result.stdout)
+            self.assertIn(
+                b"configured model not found in LM Studio catalog (check LM Studio and relay.json)",
+                result.stderr,
+            )
+            for secret in (b"synthetic/model", b"other"):
+                self.assertNotIn(secret, result.stderr)
             self.assertGreater(peer.catalog_queries, 1)
             self.assertEqual(peer.calls, [])
 
     def test_uncertain_catalog_immediately_rejected(self):
+        expected = {
+            "None": b"invalid LM Studio catalog response (check LM Studio)",
+            "[{}]": b"invalid LM Studio catalog response (check LM Studio)",
+            "duplicate": b"multiple matching models in LM Studio catalog (check LM Studio and relay.json)",
+            "remote": b"configured model in LM Studio catalog is not local (check LM Studio and relay.json)",
+            "embedding": b"configured model in LM Studio catalog is not an LLM (check LM Studio and relay.json)",
+        }
         for bad in (None, [{}], "duplicate", "remote", "embedding"):
             with self.subTest(bad=bad), setup() as (peer, argv):
                 model, = peer.catalog()
                 data = {"duplicate": [model, model], "remote": [dict(model, deviceIdentifier="other")],
                         "embedding": [dict(model, type="embedding")]}.get(str(bad), bad)
                 peer.catalog = lambda: data
-                reject(argv)
+                proc = subprocess.run(argv, timeout=7, capture_output=True)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse(proc.stdout)
+                self.assertIn(b"blocked", proc.stderr)
+                self.assertIn(expected[str(bad)], proc.stderr)
+                for secret in (b"synthetic/model", b"other"):
+                    self.assertNotIn(secret, proc.stderr)
                 self.assertEqual(peer.catalog_queries, 1)
                 self.assertEqual(peer.calls, [])
 

@@ -1,4 +1,5 @@
 //! Only linked into the dedicated qualification executable.
+use super::lifecycle::detail;
 use crate::Profile;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -64,27 +65,54 @@ fn reviewed(profile: &Profile) -> bool {
 
 // Listener availability can precede indexing on cold startup. Poll only
 // the read-only catalog, never retry a load or an ambiguous exchange.
-fn wait_for_model(endpoint: SocketAddr, key: &str, until: Instant) -> Result<(), ()> {
-    let mut catalog = super::wire::connect_namespace(endpoint, "system")?;
+fn wait_for_model(endpoint: SocketAddr, key: &str, until: Instant) -> Result<(), Option<String>> {
+    let mut catalog = super::wire::connect_namespace(endpoint, "system")
+        .map_err(|()| detail("could not connect to LM Studio catalog (check LM Studio server)"))?;
+    let mut polled_missing = false;
     loop {
         let now = Instant::now();
         if now >= until {
-            return Err(());
+            return Err(detail(
+                "configured model not found in LM Studio catalog (check LM Studio and relay.json)",
+            ));
         }
         *catalog.deadline() = until.min(now + super::wire::TIMEOUT);
-        let models = catalog.rpc("listDownloadedModels", None)?;
+        let models = catalog.rpc("listDownloadedModels", None).map_err(|()| {
+            if polled_missing && Instant::now() >= until {
+                detail(
+                    "configured model not found in LM Studio catalog (check LM Studio and relay.json)",
+                )
+            } else {
+                detail("could not query LM Studio model catalog (check LM Studio server)")
+            }
+        })?;
         let mut found = false;
-        for item in models.as_array().ok_or(())? {
-            let candidate = item["modelKey"]
-                .as_str()
-                .filter(|k| !k.is_empty())
-                .ok_or(())?;
+        let Some(items) = models.as_array() else {
+            return Err(detail(
+                "invalid LM Studio catalog response (check LM Studio)",
+            ));
+        };
+        for item in items {
+            let Some(candidate) = item["modelKey"].as_str().filter(|k| !k.is_empty()) else {
+                return Err(detail(
+                    "invalid LM Studio catalog response (check LM Studio)",
+                ));
+            };
             if candidate == key {
-                if found
-                    || item["type"] != "llm"
-                    || item.get("deviceIdentifier") != Some(&Value::Null)
-                {
-                    return Err(());
+                if found {
+                    return Err(detail(
+                        "multiple matching models in LM Studio catalog (check LM Studio and relay.json)",
+                    ));
+                }
+                if item["type"] != "llm" {
+                    return Err(detail(
+                        "configured model in LM Studio catalog is not an LLM (check LM Studio and relay.json)",
+                    ));
+                }
+                if item.get("deviceIdentifier") != Some(&Value::Null) {
+                    return Err(detail(
+                        "configured model in LM Studio catalog is not local (check LM Studio and relay.json)",
+                    ));
                 }
                 found = true;
             }
@@ -92,6 +120,7 @@ fn wait_for_model(endpoint: SocketAddr, key: &str, until: Instant) -> Result<(),
         if found && Instant::now() < until {
             return Ok(());
         }
+        polled_missing = true;
         std::thread::sleep(
             Duration::from_millis(250).min(until.saturating_duration_since(Instant::now())),
         );
@@ -119,28 +148,28 @@ impl Adapter {
         method: &str,
         profiles: &[Profile],
         params: &Value,
-    ) -> Result<(SocketAddr, Value), ()> {
+    ) -> Result<(SocketAddr, Value), Option<String>> {
         let mut params = params.clone();
         let limits = match method {
             "operator_begin" => None,
             "qualify_begin" => {
-                let fields = params.as_object_mut().ok_or(())?;
+                let fields = params.as_object_mut().ok_or(None)?;
                 let count = fields
                     .remove("max_requests")
                     .and_then(|v| v.as_u64())
                     .filter(|n| (1..=32).contains(n))
-                    .ok_or(())?;
+                    .ok_or(None)?;
                 let ms = fields
                     .remove("remaining_ms")
                     .and_then(|v| v.as_u64())
                     .filter(|n| (1..=1_800_000).contains(n))
-                    .ok_or(())?;
+                    .ok_or(None)?;
                 Some((Instant::now() + Duration::from_millis(ms), count))
             }
-            _ => return Err(()),
+            _ => return Err(None),
         };
-        let b: Begin = serde_json::from_value(params).map_err(|_| ())?;
-        let [a, d] = profiles else { return Err(()) };
+        let b: Begin = serde_json::from_value(params).map_err(|_| None)?;
+        let [a, d] = profiles else { return Err(None) };
         if !b.exclusive_use
             || !b.identifier_unload_race
             || !b.experimental_idle
@@ -151,7 +180,7 @@ impl Adapter {
             || !reviewed(a)
             || !reviewed(d)
         {
-            return Err(());
+            return Err(None);
         }
         // Stay inside the host's 15-second begin deadline.
         let until = Instant::now() + Duration::from_secs(12);

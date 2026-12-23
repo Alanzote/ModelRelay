@@ -109,6 +109,13 @@ pub(crate) fn blocked(reason: crate::control::BlockReason, detail: Option<&str>)
         }
     }
 }
+pub(crate) fn preflight_failed(detail: Option<&str>) {
+    if LOG.get().is_some()
+        && let Some(d) = detail.and_then(crate::ipc::sanitize_detail)
+    {
+        record(&format!("preflight_failed {d}"));
+    }
+}
 pub(super) fn finish(result: &Result<()>) {
     match result {
         Ok(()) => event("exit_ok"),

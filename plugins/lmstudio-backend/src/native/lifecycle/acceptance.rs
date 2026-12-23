@@ -350,3 +350,33 @@ fn backend_reset_cannot_turn_a_stale_receipt_into_an_automatic_reload() {
     assert_blocked(&mut restarted);
     assert_eq!(lab.mutations(), ["loadModel"]);
 }
+
+#[test]
+fn missing_or_mismatched_model_load_reports_actionable_content_free_detail() {
+    let a = profile(ARCHITECT, 524288);
+    for (fault, expected, forbidden) in [
+        (
+            "wrong-model",
+            "configured model not found as expected in LM Studio (resolved model key mismatch; check LM Studio and relay.json)",
+            "other",
+        ),
+        (
+            "load-error",
+            "configured model not found or could not be loaded in LM Studio (check LM Studio and relay.json)",
+            "secret-backend-error",
+        ),
+    ] {
+        let lab = Lab::new();
+        let mut s = lab.session();
+        lab.peer.fault(fault);
+        let err = s.select(&a).unwrap_err();
+        let msg = err.as_deref().unwrap_or("");
+        assert_eq!(msg, expected, "fault={fault}");
+        assert!(!msg.contains(forbidden), "fault={fault} leaked {forbidden}");
+        assert!(
+            !msg.contains("synthetic/model"),
+            "fault={fault} leaked configured model key"
+        );
+        assert_blocked(&mut s);
+    }
+}

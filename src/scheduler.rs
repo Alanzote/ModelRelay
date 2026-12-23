@@ -429,7 +429,15 @@ pub(crate) struct Scheduler {
     pub closing: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Scheduler {
-    pub fn start(mut host: Supervisor, approval: Option<Approval>) -> Result<Arc<Self>> {
+    pub fn start(host: Supervisor, approval: Option<Approval>) -> Result<Arc<Self>> {
+        Self::start_detailed(host, approval).map_err(|(err, _)| err)
+    }
+
+    pub fn start_detailed(
+        mut host: Supervisor,
+        approval: Option<Approval>,
+    ) -> std::result::Result<Arc<Self>, (Error, Option<String>)> {
+        let plain = |err| (err, None);
         if !host.plugin.manifest.capabilities.iter().any(|s| {
             s == if approval.is_some() {
                 "qualification"
@@ -437,11 +445,11 @@ impl Scheduler {
                 "simulation"
             }
         }) {
-            return Err(Error::Unsupported);
+            return Err(plain(Error::Unsupported));
         }
         let endpoint = host.config.backends[0].endpoint;
         if endpoint.ip() != std::net::Ipv4Addr::LOCALHOST {
-            return Err(Error::Endpoint);
+            return Err(plain(Error::Endpoint));
         }
         let mut routes = BTreeMap::new();
         for route in &host.config.routes {
@@ -451,15 +459,15 @@ impl Scheduler {
                 .iter()
                 .enumerate()
                 .find(|(_, p)| p.id == route.profile)
-                .ok_or(Error::Config)?;
+                .ok_or_else(|| plain(Error::Config))?;
             let model = host
                 .config
                 .models
                 .iter()
                 .find(|m| m.id == p.model)
-                .ok_or(Error::Config)?;
+                .ok_or_else(|| plain(Error::Config))?;
             let settings: Value =
-                serde_json::from_str(p.settings.get()).map_err(|_| Error::Config)?;
+                serde_json::from_str(p.settings.get()).map_err(|_| plain(Error::Config))?;
             routes.insert(
                 route.id.clone(),
                 Target {
@@ -492,14 +500,19 @@ impl Scheduler {
             &host.config.backends[0],
             receipt.as_deref(),
             approval.as_ref().is_some_and(|a| a.limits.is_none()),
-        )?;
+        )
+        .map_err(plain)?;
         host.connect_until(
             approval
                 .as_ref()
                 .and_then(|a| a.limits.as_ref())
                 .map(|l| l.expires),
-        )?;
-        let mut session = host.session.take().ok_or(Error::Disconnected)?;
+        )
+        .map_err(plain)?;
+        let mut session = host
+            .session
+            .take()
+            .ok_or_else(|| plain(Error::Disconnected))?;
         let (bound, run) = if let Some(a) = &approval {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -520,9 +533,12 @@ impl Scheduler {
             } else {
                 "operator_begin"
             };
-            let started: Started = session.call(method, params)?;
+            let started: Started = session.call(method, params).map_err(|err| {
+                let detail = session.take_detail();
+                (err, detail)
+            })?;
             if started.run.len() != 48 || !started.run.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(Error::Protocol);
+                return Err(plain(Error::Protocol));
             }
             (
                 Endpoint {
@@ -531,17 +547,23 @@ impl Scheduler {
                 Some(format!("mr-{}", started.run)),
             )
         } else {
-            (
-                session.call("sim_listen", json!({"endpoint":endpoint}))?,
-                None,
-            )
+            let bound = session
+                .call("sim_listen", json!({"endpoint":endpoint}))
+                .map_err(|err| {
+                    let detail = session.take_detail();
+                    (err, detail)
+                })?;
+            (bound, None)
         };
         if bound.endpoint != endpoint {
-            return Err(Error::Endpoint);
+            return Err(plain(Error::Endpoint));
         }
-        let first: Snapshot = session.call("snapshot", json!({}))?;
+        let first: Snapshot = session.call("snapshot", json!({})).map_err(|err| {
+            let detail = session.take_detail();
+            (err, detail)
+        })?;
         if !first.idle || first.epoch == 0 || (approval.is_some() && !first.resident.is_null()) {
-            return Err(Error::Unverified);
+            return Err(plain(Error::Unverified));
         }
         let startup_blocked = journal.stage() != Stage::Empty || !first.resident.is_null();
         let stats = Metrics {

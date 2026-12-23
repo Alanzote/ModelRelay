@@ -16,7 +16,7 @@ use std::{
 };
 
 const LIMIT: usize = 65536;
-const MAX_DETAIL_LEN: usize = 240;
+pub(crate) const MAX_DETAIL_LEN: usize = 240;
 
 pub(crate) fn sanitize_detail(raw: &str) -> Option<String> {
     let mut out = String::new();

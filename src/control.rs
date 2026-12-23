@@ -203,7 +203,7 @@ impl BlockReason {
                 "Stop this qualification run when ready; start a fresh run if further work is needed."
             }
             Self::PreparationFailedOrCancelled => {
-                "Stop the relay, check operator-*.log and verify the backend is idle and empty (no unexpected resident or conflicting client), then Start again."
+                "Stop the relay, check operator-*.log, verify the configured model in relay.json is present on the backend and that the backend is idle and empty (no unexpected resident or conflicting client), then Start again."
             }
             Self::InferenceFailedOrCancelled => {
                 "Stop the relay, check backend logs and context/output limits (avoid oversized prompts or malformed responses), verify the backend is idle and empty, then Start again."

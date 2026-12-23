@@ -439,6 +439,7 @@ impl Tray {
             if let Err(e) = rt.block_on(change(action, id, port))
                 && e != Error::Cancelled
             {
+                let startup_detail = live::take_last_startup_detail();
                 if diagnostic_action(action).is_some() {
                     dialog(
                         &format!(
@@ -450,6 +451,13 @@ impl Tray {
                     dialog(
                         "Relay stopped. Owned desktop or listener shutdown skipped or unverified. Check the desktop and listener before restarting.",
                         MB_ICONWARNING,
+                    );
+                } else if let Some(detail) = startup_detail {
+                    dialog(
+                        &format!(
+                            "Operation failed ({e:?}): {detail}\n\nCheck modelrelay status and modelrelay doctor --port {port}. Preserve run history and verify backend state before retrying."
+                        ),
+                        MB_ICONERROR,
                     );
                 } else {
                     dialog(

@@ -103,32 +103,35 @@ pub(crate) fn serve() -> io::Result<()> {
     let address = loop {
         let req = framing::read(&mut input, previous)?;
         let params: Value = serde_json::from_str(req.params.get())?;
-        let result = match req.method.as_str() {
-            "hello" if previous == 0 && params == json!({"min":1,"max":1}) => {
-                Some(Adapter::hello())
-            }
+        let reply = match req.method.as_str() {
+            "hello" if previous == 0 && params == json!({"min":1,"max":1}) => Ok(Adapter::hello()),
             "validate" if previous > 0 && profiles.len() < 128 => Profile::parse(req.params.get())
                 .map(|p| {
                     profiles.push(p);
                     json!({"valid":true})
-                }),
-            "inspect" if !profiles.is_empty() => None,
-            method
-                if previous > 0
-                    && let Ok((address, response)) = adapter.setup(method, &profiles, &params) =>
-            {
-                framing::reply(&mut output, req.id, Some(response))?;
-                previous = req.id;
-                break address;
-            }
-            _ => None,
+                })
+                .ok_or(None),
+            "inspect" if !profiles.is_empty() => Err(None),
+            method if previous > 0 => match adapter.setup(method, &profiles, &params) {
+                Ok((address, response)) => {
+                    framing::reply(&mut output, req.id, Some(response))?;
+                    previous = req.id;
+                    break address;
+                }
+                Err(detail) => Err(detail),
+            },
+            _ => Err(None),
         };
-        let rejected = result.is_none();
-        framing::reply(&mut output, req.id, result)?;
-        if rejected {
-            return Ok(());
+        match reply {
+            Ok(value) => {
+                framing::reply(&mut output, req.id, Some(value))?;
+                previous = req.id;
+            }
+            Err(detail) => {
+                framing::reply_rejected(&mut output, req.id, detail.as_deref())?;
+                return Ok(());
+            }
         }
-        previous = req.id;
     };
     let path = Path::new("native.history");
     let mut file = File::create_new(path)?;

@@ -514,18 +514,31 @@ pub(crate) async fn serve_qualification(
             .is_some_and(|(_, launch)| launch.1.as_ref().is_some_and(|d| d.eligible())),
         _endpoint_guard: guard,
     };
-    let scheduler = tokio::task::spawn_blocking(move || Scheduler::start(host, Some(approval)))
-        .await
-        .map_err(|_| Error::Launch)?
-        .inspect_err(|_| {
+    let scheduler = match tokio::task::spawn_blocking(move || {
+        Scheduler::start_detailed(host, Some(approval))
+    })
+    .await
+    .map_err(|_| Error::Launch)?
+    {
+        Ok(scheduler) => scheduler,
+        Err((err, detail)) => {
             // No HTTP requests can be admitted until Scheduler::start succeeds.
-            if let Some((root,_)) = &operator {
-                eprintln!("Could not verify an idle, empty backend. Check the server address, loaded models and other clients. No requests were served.");
+            if let Some(d) = &detail {
+                eprintln!("Startup preflight failed: {d}");
+            }
+            if let Some((root, mut launch)) = operator {
+                crate::live::preflight_failed(detail.as_deref());
+                launch.fail(detail.as_deref()).await;
+                eprintln!(
+                    "Could not verify an idle, empty backend. Check the server address, configured model in relay.json, loaded models and other clients. No requests were served."
+                );
                 if crate::live::record_failed_preflight(root).is_err() {
                     eprintln!("Could not seal preflight history. Preserve this run for review.");
                 }
             }
-        })?;
+            return Err(err);
+        }
+    };
     let proxy = Simulation {
         listener,
         scheduler,

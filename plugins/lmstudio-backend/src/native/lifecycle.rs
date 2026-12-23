@@ -21,7 +21,7 @@ const MAX_DETAIL_LEN: usize = 200;
 const MAX_KEY_LEN: usize = 64;
 const MAX_KEYS_PER_GROUP: usize = 3;
 
-fn detail(msg: impl Into<String>) -> Option<String> {
+pub(super) fn detail(msg: impl Into<String>) -> Option<String> {
     Some(truncate_ascii(&msg.into(), MAX_DETAIL_LEN))
 }
 
@@ -451,7 +451,22 @@ impl Client {
                 .receive()
                 .map_err(|()| detail("load stream interrupted"))?;
             if reply == json!({"type":"channelClose","channelId":channel}) {
-                return success.ok_or_else(|| detail("load closed before completion"));
+                return success.ok_or_else(|| {
+                    detail(if !resolved {
+                        "model load closed before resolving model (check LM Studio and relay.json)"
+                    } else {
+                        "load closed before completion"
+                    })
+                });
+            }
+            if reply["channelId"].as_u64() == Some(channel.into())
+                && reply["type"] == "channelError"
+            {
+                return Err(detail(if !resolved {
+                    "configured model not found or could not be loaded in LM Studio (check LM Studio and relay.json)"
+                } else {
+                    "model load failed in LM Studio"
+                }));
             }
             if success.is_some()
                 || reply["channelId"].as_u64() != Some(channel.into())
@@ -492,7 +507,12 @@ impl Client {
                     }
                     success = Some(info);
                 }
-                Some("resolved") => return Err(detail("load resolved unexpected model")),
+                Some("resolved") if !resolved => {
+                    return Err(detail(
+                        "configured model not found as expected in LM Studio (resolved model key mismatch; check LM Studio and relay.json)",
+                    ));
+                }
+                Some("resolved") => return Err(detail("duplicate load resolve message")),
                 Some("progress") => return Err(detail("load reported invalid progress value")),
                 Some("success") => return Err(detail("load succeeded before resolve")),
                 _ => return Err(detail("unexpected load message type")),

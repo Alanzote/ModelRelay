@@ -1,5 +1,23 @@
 # ModelRelay status
 
+## Missing/mismatched model diagnostics & live model key rename (`qwen4-35b-a3b`) | 2026-12-22
+
+Diagnosed the `blocked_PreparationFailedOrCancelled` / `exit_Rejected` recovery loop (LM Studio removed the `@q6_k_xl` disambiguation suffix and re-indexed the remaining Q6_K_XL GGUF as `modelKey: "qwen4-35b-a3b"` after other variants were removed), renamed the live pinned model key, and added specific content-free diagnostics when a configured model is missing or mismatched in LM Studio:
+
+- **Plugin (`plugins/lmstudio-backend`):** `wait_for_model` in `live_adapter.rs` and `Adapter::setup` / `bridge.rs` now emit bounded, content-free `detail` strings on `operator_begin`/`qualify_begin` rejection (including `"configured model not found in LM Studio catalog (check LM Studio and relay.json)"`, plus duplicate, non-LLM, remote, catalog query, and invalid catalog cases). `Client::load` in `lifecycle.rs` now distinguishes model-key mismatch on `resolved`, `channelError` before resolve, and early `channelClose`, directing the operator to check LM Studio and `relay.json` without leaking raw backend errors or model keys.
+- **Core startup/preflight/tray propagation (`src/scheduler.rs`, `src/proxy.rs`, `src/live.rs`, `src/live/interruption.rs`, `src/control.rs`, `src/tray.rs`):** Added `Scheduler::start_detailed` to preserve plugin rejection details on preflight, logged `preflight_failed <detail>` to `operator-*.log`, forwarded bounded startup failure details over the launch pipe to `modelrelay start` stderr and `modelrelay-tray` error dialogs, and updated `PreparationFailedOrCancelled` next-step guidance to include checking the configured model in `relay.json`.
+
+**Directly measured offline on Windows:**
+- Full `./tools/test.ps1` pass: `cargo fmt --check`, strict `clippy -D warnings`, workspace tests (14 lib + 7 bin + 9 acceptance + 1 agent + 2 skills + 2 windows-monitor), `mock-backend` (1), `lmstudio-backend` (12, including new `missing_or_mismatched_model_load_reports_actionable_content_free_detail`), `windows_resources.ps1`, and all 11 `tests/offline/` suites (104 tests, including new `cold_catalog.py` stderr & secret-redaction checks).
+- Built locked offline release binaries (`modelrelay.exe` `5cc181fd...`, `modelrelay-tray.exe` `b6911bcf...`, `native-live.exe` `f013ffe4...`), verified `./tests/offline/windows_resources.ps1 -Directory target/release`, and passed `git diff --check`.
+
+**Directly measured live on Windows:**
+- Verified `lms ps --json` returned `[]` (no loaded models) and backed up pre-rename config to ignored `local/backup-before-model-rename-20261222/` (`manifest.json`) and pre-deployment binaries/config to ignored `local/backup-before-missing-model-diag-c755a00/` (`manifest.json`).
+- Stopped tray host (`PID 28912`), deployed release `modelrelay.exe` (`5cc181fd...`), `modelrelay-tray.exe` (`b6911bcf...`), and `native-live.exe` (`f013ffe4...`) into `local/operator/`.
+- Updated `models[0].key` (`qwen4-35b-a3b@q6_k_xl` → `qwen4-35b-a3b`) and `backends[0].sha256` (`7a85dbcf...` → `f013ffe4...`) in `local/operator/live/relay.json` (final SHA-256 `d2506f7c...`), updated `relay_sha256` in `local/operator/live/pins.json` (`e41c2bdb...`), wrote verified `recovered.sha256` (`6ac0b438...`) on `run-1797986992028715400-30212` (preserving `history`), and verified `.\local\operator\modelrelay.exe doctor` passed (`exit 0`).
+
+**NOT RUN:** Job-free desktop `-Desktop`/`-Tray`/`-Lifetime` suites, and starting the newly deployed tray/operator from an independent desktop terminal.
+
 ## Per-route output caps (`architect` 32K / `developer` 16K) deployed & verified | 2026-12-22
 
 Aligned ModelRelay route `output_cap` with OpenCode `limit.output` across both the repository ([integrations/opencode/provider-fragment.json](integrations/opencode/provider-fragment.json), [tests/opencode/opencode_compat.py](tests/opencode/opencode_compat.py), [tests/opencode/opencode_roles.py](tests/opencode/opencode_roles.py)) and the live operator / user OpenCode configuration (`architect: 32768`, `developer: 16384`).
