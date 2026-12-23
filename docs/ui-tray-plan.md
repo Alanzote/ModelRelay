@@ -34,8 +34,8 @@ This plan is decoupled from `v3.4` worktree-isolated parallel writers (`maxConcu
 | Crate | Platform | Responsibility |
 | --- | --- | --- |
 | `modelrelay-core` | Cross-platform (target-gated OS) | Proxy, scheduler, supervisor, IPC, diagnostics, recovery, plugin host, `config/relay.json` + `config/pins.json` verification (`allow_remote_backend`). Zero UI dependencies. |
-| `modelrelay-ops` *(new)* | Cross-platform (target-gated OS) | Shared transactional engine used identically by `modelrelay-cli` and `modelrelay-ui`: `provider` transactions, `skills` transactions + receipt scanning + strict fail-closed `agent-v3` active-batch guard, transactional operator `config` edit/backup/pin/1-step rollback, inert `plugins/` manifest inspection + `plugins/pins.json` pinning, and offline `diagnostics_report` analysis. |
-| `modelrelay-plugin-sdk` | Pure cross-platform | Shared typed framing, manifest/pin types, plugin runner traits, and new capability-gated settings schema / discovery / starter-preset / provider route-limit contracts. |
+| `modelrelay-ops` *(new)* | Cross-platform (target-gated OS) | Shared transactional engine used identically by `modelrelay-cli` and `modelrelay-ui`: capability-routed integration transactions (`provider` / `mcp_config`, supporting both `ManagedFile` and `GuidedManual` delivery + duplicate-MCP advisories), `skills` transactions + receipt scanning + strict fail-closed `agent-v3` active-batch guard, transactional operator `config` edit/backup/pin/1-step rollback, inert `plugins/` manifest inspection + `plugins/pins.json` pinning, and offline `diagnostics_report` analysis. |
+| `modelrelay-plugin-sdk` | Pure cross-platform | Shared typed framing, manifest/pin types (keeping `kind: "backend"` strictly segregated, supporting optional `kind: "platform"` for multi-capability integration hosts), composable `serve_integration` runner, and capability-gated settings schema / discovery / starter-preset / `McpDeliveryMode` / provider route-limit contracts. |
 | `modelrelay-tray-platform` *(new)* | Pure cross-platform | OS-agnostic traits: `PlatformTray` (icon state, tooltip, click/double-click events, anchor rect + monitor work area, `TaskbarCreated` restore), `SingleInstance` (acquire + focus-existing signal), `HostLifetime` (independent host check), `OsTheme` (dark/light query), and `FilePicker` (folder/file selection via `rfd` or trait mock). |
 | `modelrelay-tray-windows` *(new)* | Windows (`#[cfg(windows)]` + stub) | First platform implementation of `modelrelay-tray-platform`: `Shell_NotifyIconW` (`NOTIFYICON_VERSION_4`, 5 DPI-scaled state ICOs), `TaskbarCreated` re-registration, cursor/tray-rect anchor calculation across multi-monitor/DPI/taskbar edges, `Local\ModelRelay.Tray` mutex + wake message, and `verify_independent_host()`. Future macOS/Linux crates implement the exact same traits. |
 | `modelrelay-ui` *(new)* | Pure cross-platform | Pure `egui` presentation, custom theme, tray popover, tabbed main window (`Overview`, `Projects`, `Settings`, `Diagnostics`, `Initial Setup`), async worker message bus, and headless-testable state machine/view models (zero direct Win32 calls). |
@@ -157,13 +157,13 @@ Settings allows drafting and live plugin validation at any time, showing an unsa
     - Offers a one-time **"Resolve hostname → IP"** helper button so users can enter a LAN hostname while `relay.json` still pins an exact `SocketAddr` (zero DNS rebinding).
     - Automatically disables and clears local `desktop` launch/close policy (cannot launch or close a process on another host).
   - **Local Desktop Policy (loopback only):** Optional executable path picker (auto-computes pinned SHA-256), `launch_args` flags, and optional `close` policy (service controller / window class / probe binary + SHA-256) with human-readable policy summary matching `Desktop::policy()`.
-- **Section 3 — Providers & MCP:**
-  - Lists all enabled `provider` plugins (`plugins/pins.json`), showing live `provider status` (installed/outdated/drifted/unconfigured) and target file path (e.g., `opencode.json`).
-  - Provider-specific options rendered from the provider plugin's optional `settings_schema` (target scope `provider|mcp|all`, relay URL, optional `--mcp-role`, custom config path override), plus **"Sync route context/output caps from Relay config"** so provider definitions stay aligned with `relay.json`.
-  - Transactional **`Plan`**, **`Install` / `Update`**, **`Rollback`**, **`Uninstall`** using the exact same `modelrelay-ops` provider engine (with diff preview + explicit Confirm click).
+- **Section 3 — Integrations (Providers & MCP):**
+  - Splits cleanly by capability rather than assuming `mcp_config` lives exclusively on `kind: "provider"`:
+    - **LLM Providers (`provider` capability):** Lists all enabled `provider`-capable plugins (`plugins/pins.json`), showing live config status (installed/outdated/drifted/unconfigured), target file path, provider-specific options from `settings_schema` (`target: provider | mcp | all`, relay URL, optional `--mcp-role`, custom config path), **"Sync route context/output caps from Relay config"**, and transactional **`Plan`**, **`Install` / `Update`**, **`Rollback`**, **`Uninstall`** via `modelrelay-ops` (diff preview + explicit Confirm click).
+    - **MCP Registration (`mcp_config` capability):** Lists enabled `mcp_config`-capable plugins (including multi-capability platform hosts such as `t3-code` that share MCP across multiple agent providers). Renders either transactional `ManagedFile` status/diff/apply/rollback or a read-only `GuidedManual` copyable setup card (exact pinned `["<abs-path-to-modelrelay.exe>", "mcp", ...]` command/snippet, never mutating private app databases). Surfaces a non-blocking **duplicate-MCP advisory** whenever two plugins both manage `modelrelay` MCP (offering a 1-click transactional switch of the standalone provider to `target: provider` so `mcp.servers.modelrelay` is cleanly removed from its config).
 - **Section 4 — Plugins & Pins:**
-  - Runs inert directory inspection (`plugins/*/plugin.json`, zero plugin execution) and lists all discovered `backend`, `provider`, and `skill_binding` plugins alongside current `plugins/pins.json` entries.
-  - Displays `id`, `kind`, `executable`, `capabilities`, manifest SHA-256, executable SHA-256, and pin status (`Pinned & Verified`, `Unpinned`, `Hash Mismatch`, `Missing`).
+  - Runs inert directory inspection (`plugins/*/plugin.json`, zero plugin execution) and lists all discovered `backend`, `provider`, `skill_binding`, and `platform` plugins alongside current `plugins/pins.json` entries.
+  - Displays `id`, `kind`, `executable`, **capability chips** (`backend`, `lifecycle`, `provider`, `mcp_config`, `skills_layout`, `skill_binding`, `settings_schema`, `discover_models`, `starter_presets`), manifest SHA-256, executable SHA-256, and pin status (`Pinned & Verified`, `Unpinned`, `Hash Mismatch`, `Missing`).
   - Lets users explicitly review hashes and **Enable / Pin**, **Re-pin after upgrade**, or **Disable / Unpin** entries in `plugins/pins.json` with backup + confirmation.
 - **Safe Apply & 1-Step Operator Config Rollback:**
   - Clicking **Review & Apply** validates all profiles through the backend plugin's `validate` RPC, generates an exact diff of `config/relay.json` and `config/pins.json`, and checks relay state:
@@ -188,8 +188,10 @@ Triggered automatically on first launch when `config/relay.json` or `config/pins
 2. **Step 2 — Starter Profiles & Routes:**
    - Queries the backend plugin's `starter_presets` RPC to offer curated, hardware-appropriate starting templates (e.g., *Dual-Profile Architect + Developer* or *Single-Profile Default*) populated with the selected model key and editable high-level knobs (`context`, `max_parallel`, `output_cap`, backend-declared key tuning knobs).
    - Validates the resulting profile set live against the backend plugin's `validate` RPC before advancing.
-3. **Step 3 — Provider & MCP Setup *(Optional)*:**
-   - Selects an enabled `provider` plugin (if any), previews the exact `provider` + `mcp` config diff (using the configured relay port and route limits), and lets the user opt in to apply it together or skip for later.
+3. **Step 3 — Integrations: Providers & Shared MCP *(Optional)*:**
+   - Presents two clean sub-cards inside Step 3:
+     - **LLM Provider (`provider` capability):** Select an enabled provider plugin (if any) to configure local relay routes synced from Step 2.
+     - **MCP Owner (`mcp_config` capability):** Single-select radio choice among enabled `mcp_config`-capable plugins (e.g., a shared platform host such as `t3-code`, a standalone provider such as `opencode`, or *Skip for now*). Selecting a shared platform host automatically scopes the LLM provider to `target: provider` (preventing duplicate `modelrelay` MCP server registration) and displays the host's transactional diff (`ManagedFile`) or copyable setup card (`GuidedManual`); selecting the standalone provider uses `target: all`.
 4. **Step 4 — Review & Apply:**
    - Displays exact summary/diff of `plugins/pins.json`, `config/relay.json`, `config/pins.json`, and (if opted in) provider config.
    - Explicit **`Apply Setup`** confirmation backs up any existing files, writes atomically, runs offline `doctor` verification, and transitions to `Overview` (never auto-loading a model on idle).
@@ -235,9 +237,14 @@ Applies identically to both `modelrelay skills` CLI and the `egui` Projects wind
 
 ---
 
-## 8. Plugin SDK Extensions (`crates/modelrelay-plugin-sdk`)
+## 8. Plugin SDK Extensions & Capability Routing (`crates/modelrelay-plugin-sdk`)
 
 All new RPC methods are **strictly additive and capability-gated** (`hello.capabilities`), using typed `#[derive(Serialize, Deserialize)]` structs (zero `json!()`). Existing plugins without the new capabilities continue to work unchanged (the UI falls back to generic fields + validated raw JSON).
+
+### 8.0 Capability-Based Integration Routing & Composable Runner
+- **Strict `backend` segregation:** `live.rs`, `scheduler.rs`, and `Supervisor` continue to require `kind == "backend"` plus `"lifecycle"` so no non-backend plugin can ever be loaded as a hardware backend.
+- **Capability-based routing for non-backend plugins:** `modelrelay-core::plugin_host` adds `PluginClient::start_integration(plugins_dir, plugin_id, required_caps)`, which enforces `pin.kind == manifest.kind`, `manifest.kind != "backend"`, and `required_caps ⊆ manifest.capabilities`. `kind` accepts `"backend" | "provider" | "skill_binding" | "platform"` (preserving 100% backward compatibility with existing `plugins/pins.json` entries while letting multi-capability host plugins such as `t3-code` declare `kind: "platform"` with `["skill_binding", "mcp_config"]` or keep `"skill_binding"` cleanly).
+- **Composable SDK runner (`serve_integration`):** Alongside the existing single-role runners (`serve_provider`, `serve_skill_binding`, `serve_observer`), `modelrelay-plugin-sdk` exposes a composable `serve_integration` dispatcher so one plugin executable can implement any subset of typed traits (`ProviderHandler`, `McpConfigHandler`, `SkillsLayoutHandler`, `SkillBindingHandler`, `SettingsSchemaHandler`) without duplicating stdio framing or `hello` negotiation.
 
 ### 8.1 Shared Declarative Settings Schema Types (`modelrelay_plugin_sdk::settings`)
 - Capability: `"settings_schema"` (supported by `backend`, `provider`, and `skill_binding` plugins).
@@ -265,13 +272,16 @@ All new RPC methods are **strictly additive and capability-gated** (`hello.capab
   - Method: `starter_presets` `{}` → `StarterPresetsReply { presets: Vec<StarterPreset> }` (named templates with description, route/profile skeletons, and default plugin `settings` parameterized by chosen `model_key`, validated through the existing `validate` RPC).
   - Implemented in `lmstudio-backend` to supply ready-to-validate dual-profile (Architect + Developer) and single-profile starter presets without hardcoding LM Studio field names in `modelrelay-ui`.
 
-### 8.3 Provider Dynamic Route Limits (`modelrelay_plugin_sdk::provider`)
-- Backward-compatible optional field on `ApplyConfigParams` and `ProviderFragmentParams`:
+### 8.3 Provider Dynamic Route Limits & `McpDeliveryMode` (`modelrelay_plugin_sdk::provider`)
+- **Dynamic route limits:** Backward-compatible optional field on `ApplyConfigParams` and `ProviderFragmentParams`:
   ```rust
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub routes: Option<Vec<ProviderRouteSpec>>, // { id, context, output_cap }
   ```
-- When omitted (`None`), `opencode-provider` preserves its existing defaults (`architect` 524,288 / 32,768; `developer` 131,072 / 16,384). When supplied from `relay.json`, `opencode-provider` mirrors the exact configured route context and output limits so OpenCode and ModelRelay stay synchronized automatically.
+  When omitted (`None`), `opencode-provider` preserves its existing defaults (`architect` 524,288 / 32,768; `developer` 131,072 / 16,384). When supplied from `relay.json`, `opencode-provider` mirrors the exact configured route context and output limits so OpenCode and ModelRelay stay synchronized automatically.
+- **MCP delivery modes (`McpDeliveryMode`):** To preserve `AGENTS.md`'s strict ban on mutating private app databases or undocumented internal files, plugins advertising `"mcp_config"` declare how MCP registration is delivered via a typed `mcp_delivery` RPC (defaulting to `ManagedFile` for existing `provider` plugins that omit it):
+  - `McpDeliveryMode::ManagedFile { location: ConfigLocationReply }` — standard transactional file merge via `apply_config` with receipts, backups, drift/link refusal, and 1-step rollback.
+  - `McpDeliveryMode::GuidedManual { title: String, steps: Vec<String>, command_args: Vec<String>, snippet_json: Option<String>, cli_command: Option<String>, verify_hint: Option<String> }` — read-only guided registration for platforms whose MCP registry is managed only through their UI or runtime API. CLI (`plan`) and UI render the exact pinned command/snippet without writing private app storage or fake receipts.
 
 ---
 
@@ -281,16 +291,17 @@ Each phase lands as a coherent, independently verified checkpoint (with `cargo f
 
 ### Phase 1 — Shared `modelrelay-ops` Crate, Active-Batch Guard & `allow_remote_backend`
 - Extract `provider`, `skills`, and `diagnostics_report` out of `crates/modelrelay-cli` into `crates/modelrelay-ops` with clean typed library APIs (preserving byte-identical CLI behavior and receipts).
+- Relax `modelrelay-core::plugin_host` and `modelrelay provider` (optionally aliased as `modelrelay integration`) so non-backend plugins are routed by capability (`provider` / `mcp_config`) rather than strictly `kind == "provider"`, while keeping `kind == "backend"` strictly segregated for hardware lifecycle; add optional `kind: "platform"` validation and non-blocking duplicate-MCP advisory detection.
 - Implement `inspect_active_batch` and strict fail-closed enforcement in `modelrelay-ops` skills transactions (both `plan`/`status` warning + write refusal on unclosed or corrupt `agent-v3` state).
 - Implement transactional operator config manager in `modelrelay-ops` (`relay.json` + `config/pins.json` backup, atomic write, SHA-256 re-pinning, 1-step rollback) and inert `plugins/` manifest scanner + `plugins/pins.json` pin manager.
 - Add optional `allow_remote_backend: bool` (default `false`) to `config/pins.json` in `modelrelay-core/src/live.rs`, enforcing `desktop.is_none()` when non-loopback.
-- **Independent Acceptance Gate:** New offline tests covering active-batch blocking (active, closed, corrupt, `pending.json`), config edit/backup/rollback + drift refusal, inert plugin pinning, and `allow_remote_backend` loopback/remote/desktop-conflict rules; all existing `tools/test.ps1` suites pass unchanged.
+- **Independent Acceptance Gate:** New offline tests covering capability-based integration routing (including `kind: "platform"` and `kind: "backend"` isolation), duplicate-MCP advisory detection, active-batch blocking (active, closed, corrupt, `pending.json`), config edit/backup/rollback + drift refusal, inert plugin pinning, and `allow_remote_backend` loopback/remote/desktop-conflict rules; all existing `tools/test.ps1` suites pass unchanged.
 
 ### Phase 2 — `modelrelay-plugin-sdk` Declarative Settings, Discovery, Presets & Provider Sync
-- Add typed `settings`, `discover_models`, `starter_presets`, and optional `routes: Option<Vec<ProviderRouteSpec>>` contracts to `crates/modelrelay-plugin-sdk`.
-- Implement the new capability-gated RPCs in `plugins/lmstudio-backend` (`settings_schema`, `discover_models`, `starter_presets`) and `plugins/opencode-provider` (`settings_schema`, optional dynamic `routes` sync).
-- Add synthetic fixture plugin tests verifying both schema-capable and legacy schema-less plugins (confirming zero vendor hardcoding in host crates).
-- **Independent Acceptance Gate:** Plugin unit + host integration tests verifying typed round-trips, capability gating, read-only model discovery against mock LM Studio WS peer, starter preset validation parity, and backward compatibility with plugins omitting the new capabilities.
+- Add typed `settings`, `discover_models`, `starter_presets`, `McpDeliveryMode::{ManagedFile, GuidedManual}`, composable `serve_integration`, and optional `routes: Option<Vec<ProviderRouteSpec>>` contracts to `crates/modelrelay-plugin-sdk`.
+- Implement the new capability-gated RPCs in `plugins/lmstudio-backend` (`settings_schema`, `discover_models`, `starter_presets`) and `plugins/opencode-provider` (`settings_schema`, optional dynamic `routes` sync, `ManagedFile` MCP delivery), and ensure multi-capability platform plugins (such as `t3-code` advertising `skill_binding` + `mcp_config`) compose cleanly over `serve_integration`.
+- Add synthetic fixture plugin tests verifying schema-capable, legacy schema-less, `ManagedFile`, and `GuidedManual` plugins (confirming zero vendor hardcoding in host crates).
+- **Independent Acceptance Gate:** Plugin unit + host integration tests verifying typed round-trips, capability gating, `serve_integration` multi-capability dispatch, `GuidedManual` zero-mutation rendering, read-only model discovery against mock LM Studio WS peer, starter preset validation parity, and backward compatibility with plugins omitting the new capabilities.
 
 ### Phase 3 — Cross-Platform Tray/UI Skeleton & Mandatory Windows Event-Loop Validation Gate
 - Create `crates/modelrelay-tray-platform`, `crates/modelrelay-tray-windows`, and `crates/modelrelay-ui`; refactor `crates/modelrelay-tray` into the standalone `eframe` + `glow` `modelrelay-tray.exe` binary and strip all GUI/tray hosting dependencies from `modelrelay.exe` (`modelrelay tray` spawns `modelrelay-tray.exe` detached).
