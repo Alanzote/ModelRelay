@@ -1285,10 +1285,22 @@ fn reserve_one(
     } = args;
     let i = s.records.len();
     require(s.eligible(slots), "pending_work")?;
-    require(
-        !staged && current == s.head && files.is_none_or(|f| *f == s.base),
-        "drift",
-    )?;
+    let generated_scope_end = (i + 1).min(s.plan.tasks.len());
+    let drift_ok = files.is_none_or(|f| {
+        *f == s.base
+            || scope::only_generated_drift(
+                &s.plan,
+                &s.plan.tasks[..generated_scope_end],
+                &s.base,
+                f,
+            )
+    });
+    require(!staged && current == s.head && drift_ok, "drift")?;
+    if let Some(f) = files
+        && *f != s.base
+    {
+        s.base = f.clone();
+    }
     let t = &s.plan.tasks[i];
     for g in &t.operations {
         require(
@@ -1582,7 +1594,8 @@ pub fn submit(ctx: &Context, target: &str, sub: Submission) -> AgentResult<Submi
     if ok {
         s.records[i].submitted_at = Some(now);
         s.records[i].submitted = Some(sub);
-        s.records[i].seal = Some(digest_in(&ctx.project, &files)?);
+        let sealed = scope::seal_snapshot(&s.plan, &s.plan.tasks[i], &files);
+        s.records[i].seal = Some(digest_in(&ctx.project, &sealed)?);
     }
     s.blocked = f.iter().any(Finding::is_critical);
     s.records[i].changes = changes;
@@ -1653,7 +1666,10 @@ pub fn settle(
     let now = now_secs()?;
     let changes = delta(&s.plan, &s.plan.tasks[i], &s.base, &files);
     let mut f = check_common_drift(&ctx.project, &s, &files, &current, staged)?;
-    if s.records[i].seal != Some(digest_in(&ctx.project, &files)?) {
+    let sealed = scope::seal_snapshot(&s.plan, &s.plan.tasks[i], &files);
+    let seal_matches = s.records[i].seal == Some(digest_in(&ctx.project, &sealed)?)
+        || s.records[i].seal == Some(digest_in(&ctx.project, &files)?);
+    if !seal_matches {
         f.push(Finding::critical("post_submission_drift"));
     }
     f.extend(receipt_findings(&s, i, &receipt, now));
@@ -1823,9 +1839,24 @@ pub fn review(
             &["diff", "--cached", "--name-only", "HEAD", "--"],
         )?
         .is_empty();
-        drift_free = Some(current == s.base && !staged);
         let task = &s.plan.tasks[i.min(s.plan.tasks.len() - 1)];
-        let drift = scope::delta(&s.plan, task, &s.base, &current);
+        let settled_scope = &s.plan.tasks[..i.min(s.plan.tasks.len())];
+        let review_scope = if settled_scope.is_empty() {
+            std::slice::from_ref(task)
+        } else {
+            settled_scope
+        };
+        let generated_only = current == s.base
+            || scope::only_generated_drift(&s.plan, review_scope, &s.base, &current);
+        drift_free = Some(!staged && generated_only);
+        let drift: Vec<_> = if generated_only {
+            Vec::new()
+        } else {
+            scope::delta(&s.plan, task, &s.base, &current)
+                .into_iter()
+                .filter(|d| d.class != "generated")
+                .collect()
+        };
         if i == s.records.len() && !drift.is_empty() {
             ok = false;
             sum.next = "inspect_drift";
@@ -2014,13 +2045,16 @@ pub fn close(
             )?
             .is_empty();
             let files = snapshot_in(&ctx.project)?;
-            require_err(files == s.base && !staged, || {
+            let generated_only = files == s.base
+                || scope::only_generated_drift(&s.plan, &s.plan.tasks[..s.cursor], &s.base, &files);
+            require_err(generated_only && !staged, || {
                 AgentError::with_hint(
                     "drift",
                     "checkout drifted after the last settled task or has staged changes",
                     "inspect diff via mr_review and revert or use 'abandon'",
                 )
             })?;
+            s.base = files;
             let head_ok = current == s.head
                 || (clean_in(&ctx.project)? && is_ancestor_in(&ctx.project, &s.head, &current)?);
             require_err(head_ok, || {
@@ -2054,10 +2088,13 @@ pub fn close(
             .is_empty();
             let files = snapshot_in(&ctx.project)?;
             let a = approval_check(approval.ok_or("schema")?, &s)?;
+            let generated_only = files == s.base
+                || scope::only_generated_drift(&s.plan, &s.plan.tasks[..s.cursor], &s.base, &files);
             require(
-                a.checks_passed && a.scope_reviewed && files == s.base && !staged,
+                a.checks_passed && a.scope_reviewed && generated_only && !staged,
                 "review",
             )?;
+            s.base = files;
             let i = s.cursor;
             if action == CloseAction::Approve {
                 let j = assignment.ok_or("assignment")?;

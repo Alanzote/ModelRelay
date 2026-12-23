@@ -453,6 +453,105 @@ class McpContract(unittest.TestCase):
         self.assertTrue(pf2.is_file())
         self.assertEqual(pf2.parent.resolve(), permit_dir.resolve())
 
+    def test_generated_workspace_churn_does_not_cause_false_post_submission_drift(self):
+        # 1. Post-submit & post-settle rebuild churn strictly inside a declared gitignored
+        #    `generated` workspace must NOT trigger false post_submission_drift or close failure.
+        mcp = self.open_mcp()
+        t1 = writer_task("T1", "src.txt", "modify")
+        t1["workspaces"] = [{"path": "build", "kind": "generated", "ops": ["create", "modify", "delete"]}]
+        _, is_err = mcp.call_tool("mr_plan", {"plan": make_plan("G1", self.head, [t1])})
+        self.assertFalse(is_err)
+
+        w1, is_err = mcp.call_tool("mr_activate_wave", {"batch": "G1", "skill_hash": TEST_SKILL_HASH})
+        self.assertFalse(is_err)
+        p1 = w1["assignments"][0]["permit"]
+
+        self.write("src.txt", "updated\n")
+        self.write("build/cache.o", "obj-v1\n")
+        sub, is_err = mcp.call_tool(
+            "mr_submit",
+            {"assignment": "G1.T1", "outcome": "ok", "checks": {"unit": 0}, "deliverables": {"code": "ok"}},
+        )
+        self.assertFalse(is_err, sub)
+
+        # Simulate root running an independent verification build BEFORE mr_settle that relinks build/.
+        self.write("build/cache.o", "obj-relinked\n")
+        self.write("build/extra.o", "obj-extra\n")
+        settled, is_err = mcp.call_tool(
+            "mr_settle",
+            {
+                "assignment": "G1.T1",
+                "permit": p1,
+                "native_id": "n-g1",
+                "child_id": "c-g1",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertFalse(is_err, settled)
+        self.assertEqual(settled["state"], "verified")
+
+        # Simulate another root verification rebuild AFTER mr_settle, before mr_review & mr_close(accept).
+        self.write("build/extra.o", "obj-relinked-2\n")
+        rev, is_err = mcp.call_tool("mr_review", {"batch": "G1"})
+        self.assertFalse(is_err, rev)
+        self.assertTrue(rev["settledSummary"]["driftFreeAfterSettled"])
+
+        closed, is_err = mcp.call_tool(
+            "mr_close",
+            {
+                "action": "accept",
+                "batch": "G1",
+                "native_settled": True,
+                "scope_reviewed": True,
+                "checks_passed": True,
+                "reason": "verified with generated build churn",
+            },
+        )
+        self.assertFalse(is_err, closed)
+        self.assertEqual(closed["state"], "accepted")
+
+        # Commit G1 and verify post-submit drift OUTSIDE declared generated workspaces still fails closed!
+        subprocess.run(["git", "add", "src.txt"], cwd=self.repo, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "g1"],
+            cwd=self.repo,
+            check=True,
+        )
+        new_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+
+        t2 = writer_task("T1", "src.txt", "modify")
+        t2["workspaces"] = [{"path": "build", "kind": "generated", "ops": ["create", "modify", "delete"]}]
+        _, is_err = mcp.call_tool("mr_plan", {"plan": make_plan("G2", new_head, [t2])})
+        self.assertFalse(is_err)
+        w2, is_err = mcp.call_tool("mr_activate_wave", {"batch": "G2", "skill_hash": TEST_SKILL_HASH})
+        self.assertFalse(is_err)
+        p2 = w2["assignments"][0]["permit"]
+
+        self.write("src.txt", "updated-2\n")
+        _, is_err = mcp.call_tool(
+            "mr_submit",
+            {"assignment": "G2.T1", "outcome": "ok", "checks": {"unit": 0}, "deliverables": {"code": "ok"}},
+        )
+        self.assertFalse(is_err)
+
+        # Undeclared gitignored dir (ignored-dir/) edited after submit MUST still fail closed!
+        self.write("ignored-dir/rogue.txt", "drift\n")
+        bad, is_err = mcp.call_tool(
+            "mr_settle",
+            {
+                "assignment": "G2.T1",
+                "permit": p2,
+                "native_id": "n-g2",
+                "child_id": "c-g2",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(bad["state"], "blocked")
+        codes = {f["code"] for f in bad["findings"]}
+        self.assertIn("post_submission_drift", codes)
+        self.assertIn("unexpected", codes)
+
 
 class ShortResidencyTelemetry(unittest.TestCase):
     def test_short_residency_switches_counted_only_for_le_2_requests(self):

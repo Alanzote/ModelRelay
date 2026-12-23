@@ -382,6 +382,67 @@ pub fn snapshot_in(project: &Path) -> Result<Snapshot> {
     Ok(links)
 }
 
+pub fn is_generated_workspace_entry(plan: &Plan, t: &Task, path: &str, entry: &Entry) -> bool {
+    !t.read_only
+        && entry.ignored
+        && !entry.hash.starts_with("link:")
+        && !plan.protected.iter().any(|k| under(path, k))
+        && t.workspaces
+            .iter()
+            .any(|w| w.kind == "generated" && under(path, &w.path))
+}
+
+/// Snapshot view for post-submission sealing of a single task: excludes only
+/// gitignored, non-symlink, non-protected entries inside the task's explicitly
+/// declared `kind: "generated"` workspaces (never exempting `readOnly` tasks).
+pub fn seal_snapshot(plan: &Plan, t: &Task, files: &Snapshot) -> Snapshot {
+    if t.read_only {
+        return files.clone();
+    }
+    files
+        .iter()
+        .filter(|(p, e)| !is_generated_workspace_entry(plan, t, p, e))
+        .map(|(p, e)| (p.clone(), e.clone()))
+        .collect()
+}
+
+/// Returns true iff every difference between `base` and `now` is a gitignored,
+/// non-symlink, non-protected file inside an explicitly declared `kind: "generated"`
+/// workspace of at least one task in `tasks` whose `ops` allows the observed op.
+pub fn only_generated_drift(plan: &Plan, tasks: &[Task], base: &Snapshot, now: &Snapshot) -> bool {
+    for p in base.keys().chain(now.keys()).collect::<BTreeSet<_>>() {
+        if base.get(p) == now.get(p) {
+            continue;
+        }
+        let op = if !base.contains_key(p) {
+            "create"
+        } else if !now.contains_key(p) {
+            "delete"
+        } else {
+            "modify"
+        };
+        let ignored = base.get(p).into_iter().chain(now.get(p)).all(|e| e.ignored);
+        let linked = base
+            .get(p)
+            .into_iter()
+            .chain(now.get(p))
+            .any(|e| e.hash.starts_with("link:"));
+        if !ignored || linked || plan.protected.iter().any(|k| under(p, k)) {
+            return false;
+        }
+        let allowed = tasks.iter().any(|t| {
+            !t.read_only
+                && t.workspaces.iter().any(|w| {
+                    w.kind == "generated" && under(p, &w.path) && w.ops.iter().any(|o| o == op)
+                })
+        });
+        if !allowed {
+            return false;
+        }
+    }
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Delta {
     pub path: String,
