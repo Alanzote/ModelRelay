@@ -50,11 +50,15 @@ try {
     if (-not $SkipBuild) {
         $suites = [ordered]@{
             'Cargo.toml' = 'target'
-            'fixtures/mock-backend/Cargo.toml' = 'local/mock-build'
+            'tests/fixtures/mock-backend/Cargo.toml' = 'local/mock-build'
             'plugins/lmstudio-backend/Cargo.toml' = 'local/lmstudio-plugin'
+            'plugins/opencode-provider/Cargo.toml' = 'local/opencode-provider-build'
+            'plugins/t3-opencode-binding/Cargo.toml' = 'local/t3-binding-build'
         }
         foreach ($manifest in $suites.Keys) {
-            Invoke-RelayCargo @('fmt', '--manifest-path', $manifest, '--', '--check')
+            $fmtArgs = @('fmt', '--manifest-path', $manifest)
+            if ($manifest -eq 'Cargo.toml') { $fmtArgs += '--all' }
+            Invoke-RelayCargo ($fmtArgs + @('--', '--check'))
             $common = @('--locked', '--offline', '--manifest-path', $manifest,
                         '--target-dir', $suites[$manifest])
             if ($manifest -eq 'Cargo.toml') { $common += '--workspace' }
@@ -64,15 +68,14 @@ try {
         }
         Invoke-RelayCargo @('build', '--offline', '--locked', '--workspace', '--target-dir', 'target')
         Invoke-RelayCargo @('build', '--offline', '--locked', '--manifest-path',
-                            'fixtures/mock-backend/Cargo.toml', '--target-dir', 'local/mock-build')
-        Invoke-RelayCargo @('build', '--offline', '--locked', '--manifest-path',
-                            'plugins/lmstudio-backend/Cargo.toml', '--target-dir', 'local/lmstudio-plugin')
+                            'tests/fixtures/mock-backend/Cargo.toml', '--target-dir', 'local/mock-build')
         Invoke-RelayCargo @('build', '--offline', '--locked', '--manifest-path',
                             'plugins/lmstudio-backend/Cargo.toml', '--target-dir', 'local/lmstudio-plugin',
-                            '--example', 'native-fixture')
+                            '--bins', '--example', 'lmstudio-fixture')
         Invoke-RelayCargo @('build', '--offline', '--locked', '--manifest-path',
-                            'plugins/lmstudio-backend/Cargo.toml', '--target-dir', 'local/lmstudio-plugin',
-                            '--example', 'native-live')
+                            'plugins/opencode-provider/Cargo.toml', '--target-dir', 'local/opencode-provider-build')
+        Invoke-RelayCargo @('build', '--offline', '--locked', '--manifest-path',
+                            'plugins/t3-opencode-binding/Cargo.toml', '--target-dir', 'local/t3-binding-build')
     }
 
     Write-Output "=== tests/offline/windows_resources.ps1 ==="
@@ -86,10 +89,8 @@ try {
         'tests/offline/cold_catalog.py',
         'tests/offline/diagnostics.py',
         'tests/offline/skills_cli.py',
-        'tests/offline/agent_install.py',
-        'tests/offline/agent3.py',
-        'tests/offline/agent31.py',
-        'tests/offline/agent32.py'
+        'tests/offline/mcp_contract.py',
+        'tests/offline/v33_acceptance.py'
     )
     foreach ($suite in $offlineSuites) {
         Invoke-PythonSuite $suite

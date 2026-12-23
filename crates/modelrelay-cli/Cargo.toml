@@ -1,0 +1,23 @@
+[package]
+name = "modelrelay-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "modelrelay"
+path = "src/main.rs"
+
+[dependencies]
+modelrelay-core.workspace = true
+modelrelay-mcp.workspace = true
+modelrelay-plugin-sdk.workspace = true
+modelrelay-skills.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+modelrelay-tray.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }

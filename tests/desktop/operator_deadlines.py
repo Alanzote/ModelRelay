@@ -19,7 +19,7 @@ from supervised_peer import EVENTS
 def scaled_binary(root):
     copy_operator_sources(root)
     isolate_control(root)
-    source = root / "src/proxy.rs"
+    source = root / "crates/modelrelay-core/src/proxy.rs"
     text, marker, tests = source.read_text(encoding="utf8").partition("#[cfg(test)]")
     # Fail on policy changes. No run-time timeout override in the shipped binary.
     for seconds, millis in (("30 * 60", 2000), ("300", 900), ("600", 1300),

@@ -1,6 +1,9 @@
 //! Bounded guest WebSocket transport shared by the reader and isolated peer tests.
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Value, json};
+use serde::{
+    Deserialize, Serialize,
+    de::{self, Deserializer, MapAccess, SeqAccess, Visitor},
+};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read, Write},
@@ -26,6 +29,44 @@ pub(super) enum ResidentCheck {
     Empty,
     Single(Identity),
     Multiple(usize),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthRequest {
+    auth_version: u32,
+    client_identifier: String,
+    client_passkey: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthReply {
+    success: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RpcCall<'a, P: Serialize> {
+    #[serde(rename = "type")]
+    pub(super) kind: &'static str,
+    pub(super) call_id: u32,
+    pub(super) endpoint: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) parameter: Option<P>,
+}
+
+#[derive(Serialize)]
+pub(super) struct SpecifierParam<'a> {
+    pub(super) specifier: InstanceSpecifier<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct InstanceSpecifier<'a> {
+    #[serde(rename = "type")]
+    pub(super) kind: &'static str,
+    pub(super) instance_reference: &'a str,
 }
 
 pub(super) fn connect(endpoint: SocketAddr) -> Result<Client, ()> {
@@ -57,12 +98,13 @@ pub(super) fn connect_namespace(endpoint: SocketAddr, namespace: &str) -> Result
     .map_err(|_| ())?;
     ws.get_mut().handshake_remaining = None;
     let mut client = Client { ws, next_id: 0 };
-    let auth = client.exchange(json!({
-        "authVersion": 1,
-        "clientIdentifier": format!("guest:{}", random_hex()),
-        "clientPasskey": random_hex(),
-    }))?;
-    if auth != json!({"success": true}) {
+    let auth: AuthReply = serde_json::from_value(client.exchange(&AuthRequest {
+        auth_version: 1,
+        client_identifier: format!("guest:{}", random_hex()),
+        client_passkey: random_hex(),
+    })?)
+    .map_err(|_| ())?;
+    if !auth.success {
         return Err(());
     }
     Ok(client)
@@ -84,13 +126,13 @@ impl Client {
     pub(super) fn deadline(&mut self) -> &mut Instant {
         &mut self.ws.get_mut().deadline
     }
-    pub(super) fn exchange(&mut self, request: Value) -> Result<Value, ()> {
+    pub(super) fn exchange(&mut self, request: &impl Serialize) -> Result<Value, ()> {
         self.send(request)?;
         self.receive()
     }
 
-    pub(super) fn send(&mut self, request: Value) -> Result<(), ()> {
-        let text = request.to_string();
+    pub(super) fn send(&mut self, request: &impl Serialize) -> Result<(), ()> {
+        let text = serde_json::to_string(request).map_err(|_| ())?;
         if text.len() > MAX_MESSAGE_BYTES {
             return Err(());
         }
@@ -114,14 +156,19 @@ impl Client {
 
     pub(super) fn rpc(&mut self, endpoint: &str, reference: Option<&str>) -> Result<Value, ()> {
         let id = self.sequence()?;
-        let mut request = json!({"type":"rpcCall","callId":id,"endpoint":endpoint});
         // listLoaded omits parameter entirely.
-        if let Some(reference) = reference {
-            request["parameter"] = json!({"specifier":{
-                "type":"instanceReference", "instanceReference":reference
-            }});
-        }
-        let mut reply = self.exchange(request)?;
+        let request = RpcCall {
+            kind: "rpcCall",
+            call_id: id,
+            endpoint,
+            parameter: reference.map(|instance_reference| SpecifierParam {
+                specifier: InstanceSpecifier {
+                    kind: "instanceReference",
+                    instance_reference,
+                },
+            }),
+        };
+        let mut reply = self.exchange(&request)?;
         if reply.as_object().ok_or(())?.len() != 3
             || reply["type"] != "rpcResult"
             || reply["callId"].as_u64() != Some(u64::from(id))

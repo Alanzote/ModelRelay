@@ -12,10 +12,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures.opencode_peer import peer
 
 EXE = Path(os.environ["APPDATA"]) / "npm/node_modules/@opencode/cli/bin/opencode.exe"
-PROVIDER = Path("integrations/opencode/provider-fragment.json")
+PROVIDER_EXE = Path("local/opencode-provider-build/debug/opencode-provider.exe")
 ROUTES = {"architect": 524288, "developer": 131072}
 OUTPUT_CAPS = {"architect": 32768, "developer": 16384}
 NATIVE = "@opencode/ai/providers/openai-compatible"
+
+
+def load_provider_fragment():
+    def frame(seq, method, params):
+        body = json.dumps(dict(id=seq, method=method, params=params)).encode()
+        return len(body).to_bytes(4, "big") + body
+
+    payload = frame(1, "hello", {"min": 1, "max": 1}) + frame(2, "provider_fragment", {})
+    proc = subprocess.run([PROVIDER_EXE], input=payload, capture_output=True, timeout=10, check=True)
+    data = proc.stdout
+    replies = []
+    while data:
+        size = int.from_bytes(data[:4], "big")
+        replies.append(json.loads(data[4:4 + size]))
+        data = data[4 + size:]
+    return replies[1]["result"]
 
 
 def environment(root):
@@ -53,7 +69,7 @@ class OpenCodeFixture(unittest.TestCase):
                        capture_output=True, timeout=10, check=True)
         self.config = root / "config/opencode/opencode.json"
         self.config.parent.mkdir()
-        self.provider = json.loads(PROVIDER.read_bytes())["providers"]["modelrelay"]
+        self.provider = load_provider_fragment()["providers"]["modelrelay"]
         self.assertEqual(self.provider["package"], NATIVE)
         self.assertEqual(set(self.provider["models"]), set(ROUTES))
         for name, context in ROUTES.items():
@@ -141,7 +157,7 @@ class OpenCode(OpenCodeFixture):
             encoding="utf-8")
         with peer() as lower, peer(skill="modelrelay-test") as upper:
             self.configure(lower.base_url)
-            project = json.loads(PROVIDER.read_bytes())
+            project = load_provider_fragment()
             historical = json.loads(Path("reference/opencode/provider-fragment.json").read_bytes())
             alias = historical["providers"]["modelrelay"]["package"]
             self.assertEqual(alias, "aisdk:@ai-sdk/openai-compatible")

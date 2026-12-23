@@ -347,8 +347,8 @@ class Contracts(unittest.TestCase):
             cli = skills_package(root / "portable")
             project = root / "project"
             project.mkdir()
-            subprocess.run([cli, "skills", "install", project], input=b"APPLY\n",
-                           check=True, capture_output=True)
+            subprocess.run([cli, "skills", "install", project, "--binding", "t3-opencode"],
+                           input=b"APPLY\n", check=True, capture_output=True)
             installed = snapshot(project)
             for name in FILES:
                 self.assertTrue((project / ".opencode/skills" / name).is_file())

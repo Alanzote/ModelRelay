@@ -2,11 +2,11 @@
 
 [`plugins/lmstudio-backend`](../plugins/lmstudio-backend/) implements the ModelRelay inference backend contract over LM Studio's native loopback WebSocket protocol while leaving chat inference on direct loopback HTTP (`127.0.0.1:1234`).
 
-## Executables & authority separation
+## Executables, manifests & authority separation
 
-- **Default binary (`lmstudio-backend.exe`):** Read-only inspection only (`observe`); rejects all lifecycle mutations.
-- **Qualification fixture (`--example native-fixture`):** Embedded synthetic WebSocket + HTTP peer for offline routing tests.
-- **Operator/qualification adapter (`--example native-live`):** Performs verified `inspect`, `load` (streaming `0–100%` IPC progress), and `unload` against LM Studio under explicit operator/qualification rules.
+- **Primary lifecycle binary (`lmstudio-backend.exe`, manifest [`plugin.json`](../plugins/lmstudio-backend/plugin.json)):** `id: "lmstudio"`, capabilities `["validate", "inspect", "lifecycle"]`. Performs verified `inspect`, `load` (streaming `0–100%` IPC progress), and `unload` against LM Studio under explicit operator/qualification rules. Staged by the host under `plugins/<plugin-id>/` (e.g., `plugins/lmstudio/`).
+- **Read-only observer (`lmstudio-observer.exe`, manifest [`observer.json`](../plugins/lmstudio-backend/observer.json)):** `id: "lmstudio-observer"`, capabilities `["validate", "inspect", "observation"]`. Lifecycle mutation code is compiled out; rejects all load/unload/mutation calls.
+- **Offline test stub (`--example lmstudio-fixture`, manifest [`fixture.json`](../plugins/lmstudio-backend/fixture.json)):** `id: "lmstudio-fixture"`, capabilities `["validate", "inspect", "simulation"]`. Embedded synthetic WebSocket + HTTP peer for offline routing tests.
 
 ## Reviewed hardware profiles
 
@@ -26,7 +26,7 @@ The adapter validates all 40 native load fields (39 SDK-derived fields + `llm.lo
 
 ## Cold startup & safety limits
 
-- **Cold catalog readiness:** Before opening a lifecycle session, `native-live` polls the read-only local model catalog every 250 ms (up to 12 s) until a unique exact local LLM match appears, preventing cold-start missing-model failures immediately after launching LM Studio.
+- **Cold catalog readiness:** Before opening a lifecycle session, `lmstudio-backend` polls the read-only local model catalog every 250 ms (up to 12 s) until a unique exact local LLM match appears, preventing cold-start missing-model failures immediately after launching LM Studio.
 - **Exclusive use & fail-closed ownership:** LM Studio's native API does not provide a server-wide exclusive lease, an atomic unload-by-instance-reference, or HTTP-request-to-native-cancel correlation. ModelRelay therefore requires exclusive local access, verifies identity and idle state (`status == "idle"`, `queued == 0`) on `0 ↔ 1` active transitions, drains disconnected HTTP streams rather than assuming abort, and permanently blocks on any ambiguity.
 - **Desktop/service lifecycle:** Owned startup and graceful shutdown (GUI `WM_CLOSE` or `--run-as-service` + `lms server stop`) only apply to processes/listeners launched by the current operator run; pre-existing external LM Studio instances are never stopped.
 

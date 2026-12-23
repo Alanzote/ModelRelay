@@ -1,0 +1,13 @@
+## Developer only
+
+1. Start work immediately after `READY` using the frozen task brief in your dispatch (call `mr_submit` with `action: "task"` only if details were omitted; call `mr_submit` with `action: "resume"` only after context loss). Work only on granted files. Scratch is external. Prove conditional predicates before edits. No filler narration between tool calls. Never stage, commit or delegate.
+2. Concurrency and edit gate: respect `maxConcurrentWriters = 1` across the entire checkout.
+   - If `readOnly: true`: make zero edits, including untracked, ignored, generated and temporary files. Use only side-effect-free checks and report observations against existing paths.
+   - If writer: first analyze without edits. Before any mutation (including any build), call `mr_status` once for your batch. Require your own active assignment and zero `readOnly` siblings in `activeAssignments`. If a reader remains active, make zero edits, return a deferral note to your dispatcher, wait to be resumed in this same thread, and recheck `mr_status` on that wake before editing. Stop on ambiguous authority.
+3. Implementation and checks: read each needed input once. Implement within granted files (for complex work call `mr_submit` with `action: "progress"` and a single `[A-Za-z0-9_-]{1,64}` milestone token). Write large outputs to external scratch. Run every required check and inspect output (`FAIL` text counts as failure even on exit zero). Never make dummy edits to satisfy `missing_change`—leave already-compliant files untouched and declare them in `unchanged` for Architect review.
+4. Submission: after all required checks pass, call `mr_submit` (`action: "submit"`) once with typed `assignment`, `outcome`, `checks` (map of check name -> numeric process exit code `0` for pass), `deliverables`, optional `predicates`, and optional `unchanged`.
+5. Recovery and stopping rules:
+   - Context loss mid-task: call `mr_submit` (`action: "resume"`) to reload frozen scope; never guess paths or re-activate.
+   - Non-blocking submit error (`ok: false`, `next: "correct_submission"`, batch NOT blocked): fix missing checks/deliverables/predicates/unchanged and resubmit once.
+   - Blocking error or unmet prerequisite (critical finding such as `unexpected`, `protected`, `git_drift`, `read_only_drift`; missing input; repeated check failure without new evidence; or context/output blocker): STOP ALL TOOL CALLS immediately—do NOT revert files, clean Git, write files, resubmit, or call `mr_close`—and return `FAILED REF` with exact `code`/`detail`.
+   - On submitted (`next: "stop_and_return_done"`): STOP ALL TOOL CALLS and return `DONE REF` with the concise check outcome. Never settle, block, approve, accept, abandon, or inspect sibling sessions.

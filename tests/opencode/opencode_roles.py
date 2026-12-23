@@ -172,7 +172,7 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
         self.deliver(ROLES, ("architect", "coordinator", "developer", "architect"), 2)
 
     def test_research_skill_delivery_stays_on_architect(self):
-        mapping = json.loads(Path("roles/routes.json").read_bytes())["research"]
+        mapping = json.loads(Path("crates/modelrelay-skills/templates/routes.json").read_bytes())["research"]
         self.assertEqual(mapping, dict.fromkeys(("architect", "coordinator"), "modelrelay/architect"))
         self.deliver({role: route.split("/")[1] for role, route in mapping.items()},
                      ("architect", "coordinator", "architect", "architect"), 0)
@@ -180,11 +180,12 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
     def deliver(self, routes, sequence, transitions):
         directory = self.repo / ".opencode" / "skills"
         cli = skills_cli.package(self.repo.parent / "operator")
-        skills_cli.command(cli, "install", self.repo, "APPLY\n")
-        for path in skills_cli.FILES:
+        skills_cli.command(cli, "install", self.repo, "APPLY\n", binding="t3-opencode")
+        receipt = json.loads(next((cli.parent / "skill-state").glob("*/receipt.json")).read_bytes())
+        for path, item in zip(skills_cli.FILES, receipt["current"]["files"]):
             self.assertEqual(
                 hashlib.sha256((directory / path).read_bytes()).hexdigest(),
-                skills_cli.V32_OUTPUTS[path.as_posix()],
+                item["sha256"],
             )
         with setup(8) as (backend, argv):
             backend.parallel = True
@@ -240,7 +241,7 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
                 self.assertEqual(backend.sessions, 1)
                 self.assertEqual(backend.calls.count("loadModel"), 1 + transitions)
                 self.assertEqual(backend.calls.count("unloadModel"), transitions)
-        skills_cli.command(cli, "uninstall", self.repo, "APPLY\n")
+        skills_cli.command(cli, "uninstall", self.repo, "APPLY\n", binding=None)
         for path in skills_cli.FILES:
             self.assertFalse((directory / path).exists())
 

@@ -1,6 +1,6 @@
 # ModelRelay
 
-ModelRelay is a Windows local-AI companion and loopback proxy for running coding agents with [OpenCode](docs/platforms.md#opencode-agentic-platform) and [T3 Code](docs/platforms.md#t3-code-skill-platform) backed by [LM Studio](docs/lmstudio-backend.md). It attaches to an existing verified backend or launches an authorized one on demand, switches hardware profiles safely under single-model residency, supports opt-in same-profile concurrency (`max_parallel`), and keeps OpenCode and T3 Code in control of conversations, tools, and native async delegation.
+ModelRelay is a Windows local-AI companion and loopback proxy for running coding agents with [OpenCode](docs/platforms.md#opencode-agentic-platform) and [T3 Code](docs/platforms.md#t3-code-skill-platform) backed by [LM Studio](docs/lmstudio-backend.md). It attaches to an existing verified backend or launches an authorized one on demand, switches hardware profiles safely under single-model residency, supports opt-in same-profile concurrency (`max_parallel`), exposes a typed stdio MCP server (`modelrelay mcp`), and keeps OpenCode and T3 Code in control of conversations, tools, and native async delegation.
 
 ## Quick start
 
@@ -14,13 +14,16 @@ modelrelay status
 modelrelay watch
 modelrelay stop
 
-# Install or update project-local v3.2 role skills (embedded in modelrelay.exe)
-modelrelay skills plan C:\Path\To\Project
-modelrelay skills install C:\Path\To\Project
+# Configure OpenCode provider + `modelrelay mcp` stdio server via the pinned provider plugin
+modelrelay provider plan opencode
+modelrelay provider install opencode
 
-# Install or verify modelrelay-agent.exe on user PATH
-modelrelay agent status
-modelrelay agent plan
+# Install or update project-local v3.3 role skills via pinned provider & skill binding plugins
+modelrelay skills plan C:\Path\To\Project --binding t3-opencode
+modelrelay skills install C:\Path\To\Project --binding t3-opencode
+
+# Run the typed MCP JSON-RPC 2.0 stdio server (spawned by OpenCode/MCP clients)
+modelrelay mcp
 
 # Capture and summarize opt-in content-free local diagnostics
 modelrelay diagnostics start detailed
@@ -34,8 +37,9 @@ modelrelay diagnostics report path\to\session-0.export.jsonl
 | Topic | Guide |
 | --- | --- |
 | Architecture, workspace layout & plugin contracts | [Architecture](docs/architecture.md) |
+| v3.3 MCP & plugin decoupling specification | [v3.3 Plan](docs/v33-plan.md) |
 | Running the Windows CLI, tray & desktop lifecycle | [Operator CLI & Tray](docs/operator-cli.md) |
-| Embedded v3.2 skills & `modelrelay-agent` workflow | [Skills & Agent](docs/skills-and-agent.md) |
+| Pluggable v3.3 skills & `modelrelay mcp` workflow | [Skills & MCP](docs/skills-and-agent.md) |
 | Same-profile concurrency & switch grace (`v3.1+`) | [Concurrency](docs/concurrency.md) |
 | Local performance diagnostics & offline reports | [Diagnostics](docs/diagnostics.md) |
 | LM Studio backend plugin & hardware profiles | [LM Studio Backend](docs/lmstudio-backend.md) |
@@ -49,10 +53,8 @@ modelrelay diagnostics report path\to\session-0.export.jsonl
 
 | Component | Path | Responsibility |
 | --- | --- | --- |
-| Core proxy, CLI & tray | [`src/`](src/) | Validate routes, manage FIFO + opt-in same-profile concurrency, stream raw HTTP/SSE, host tray & diagnostics |
-| Shared contracts | [`contracts/monitor`](contracts/monitor/), [`contracts/skills`](contracts/skills/) | Hardware monitor trait and compile-time embedded v3.2 role bundle (`roles/`) |
-| First-party plugins | [`plugins/lmstudio-backend`](plugins/lmstudio-backend/), [`plugins/windows-monitor`](plugins/windows-monitor/) | Native LM Studio WebSocket lifecycle/inspection and Windows CPU/RAM/NVML sampling |
-| Platform integrations | [`integrations/agent`](integrations/agent/), [`integrations/opencode`](integrations/opencode/) | `modelrelay-agent` batch/scope/permit CLI and reviewed OpenCode provider fragment |
-| Verification & benchmarks | [`tests/`](tests/), [`benchmarks/`](benchmarks/), [`tools/test.ps1`](tools/test.ps1) | Offline, isolated-desktop, OpenCode, and standalone `llama-server` verification suites |
+| Workspace crates | [`crates/`](crates/) | Pure virtual Cargo workspace with centralized `[workspace.dependencies]` and target-gated OS deps: `modelrelay-core` (proxy, scheduler, supervisor, IPC, plugin host), `modelrelay-cli` (`modelrelay.exe`), `modelrelay-tray` (Windows tray host & launcher), `modelrelay-mcp` (stdio JSON-RPC 2.0 MCP server), `modelrelay-skills` (platform-agnostic role renderer + `templates/`), `modelrelay-plugin-sdk` (shared typed plugin contracts & stdio trait runners), `modelrelay-monitor` (cross-platform hardware trait), `modelrelay-monitor-windows` (Windows CPU/RAM/NVML monitor) |
+| First-party plugins | [`plugins/`](plugins/) | Independently compiled out-of-process plugins (`lmstudio-backend`, `opencode-provider`, `t3-opencode-binding`) |
+| Verification & benchmarks | [`tests/`](tests/), [`benchmarks/`](benchmarks/), [`tools/test.ps1`](tools/test.ps1) | Offline, isolated-desktop, OpenCode, consolidated `tests/fixtures/` (including `mock-backend`), and standalone `llama-server` suites |
 
 Offline tests use synthetic loopback fixtures and require no live backend, models, or application changes. Live runs, deployments, and application configuration updates require explicit approval as described in [AGENTS.md](AGENTS.md) and [TESTING.md](TESTING.md).

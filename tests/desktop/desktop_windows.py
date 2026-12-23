@@ -29,7 +29,7 @@ def configure(live, image, endpoint=None):
 class Desktop(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if b"ModelRelay-test-" not in Path("src/control.rs").read_bytes():
+        if b"ModelRelay-test-" not in Path("crates/modelrelay-core/src/control.rs").read_bytes():
             raise RuntimeError("Run via isolated_controls.py")
         cls.build = tempfile.TemporaryDirectory(dir="local")
         cls.addClassCleanup(cls.build.cleanup)

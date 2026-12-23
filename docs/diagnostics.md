@@ -42,5 +42,5 @@ The report prints:
 - **Content-free guarantee:** no prompts, outputs, tool arguments, profile names, arbitrary backend settings, content hashes, or credentials enter the writer.
 - **Timestamps:** all rows share one monotonic microsecond clock relative to the header's `start_unix_us`.
 - **Rates & cache:** `engine_prompt_tps` and `engine_generation_tps` come only from returned numeric `timings` fields; missing values stay `null`. Missing `cached_tokens` cannot prove cold prefill.
-- **Hardware samples:** `detailed` uses [`contracts/monitor`](../contracts/monitor/lib.rs) and [`plugins/windows-monitor`](../plugins/windows-monitor/mod.rs), polling ~250 ms during active admitted work. NVML targets device 0 and CPU/RAM are system-wide with no per-process attribution.
+- **Hardware samples:** `detailed` uses [`crates/modelrelay-monitor`](../crates/modelrelay-monitor/src/lib.rs) and [`crates/modelrelay-monitor-windows`](../crates/modelrelay-monitor-windows/src/lib.rs), polling ~250 ms during active admitted work. NVML targets device 0 and CPU/RAM are system-wide with no per-process attribution.
 - Check `sealed`, `active_at_stop`, `capped`, and `dropped` before interpreting a session.

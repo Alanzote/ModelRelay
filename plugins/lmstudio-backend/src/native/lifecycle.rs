@@ -1,9 +1,10 @@
 //! One continuous connection, scoped to the adapter selected at build time.
 #[cfg(test)]
 use super::peer::Peer;
-use super::wire::{Client, Identity, ResidentCheck, connect};
+use super::wire::{Client, Identity, InstanceSpecifier, ResidentCheck, RpcCall, connect};
 use crate::Profile;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs::{File, OpenOptions},
@@ -14,7 +15,6 @@ use std::{
 
 #[cfg(test)]
 mod acceptance;
-#[cfg(not(test))]
 pub(crate) mod bridge;
 
 const MAX_DETAIL_LEN: usize = 200;
@@ -159,6 +159,91 @@ fn describe_processing_state(status: &Value, expected_call_id: u32) -> String {
         };
     }
     "unexpected processing state reply".to_owned()
+}
+
+#[derive(Serialize)]
+struct UnloadParam<'a> {
+    identifier: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct EmptyRpcResult {
+    #[serde(rename = "type")]
+    kind: String,
+    call_id: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcessingStateParam<'a> {
+    specifier: InstanceSpecifier<'a>,
+    throw_if_not_found: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ProcessingStateReply {
+    #[serde(rename = "type")]
+    kind: String,
+    call_id: u32,
+    result: ProcessingStateResult,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessingStateResult {
+    status: String,
+    queued: u64,
+}
+
+#[derive(Serialize)]
+struct ConfigField<'a> {
+    key: &'a str,
+    value: &'a Value,
+}
+
+#[derive(Serialize)]
+struct ConfigFields<'a> {
+    fields: Vec<ConfigField<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoadConfigLayer<'a> {
+    layer_name: &'static str,
+    config: ConfigFields<'a>,
+}
+
+#[derive(Serialize)]
+struct LoadConfigStack<'a> {
+    layers: [LoadConfigLayer<'a>; 1],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoadModelParam<'a> {
+    model_key: &'a str,
+    identifier: &'a str,
+    load_config_stack: LoadConfigStack<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChannelCreate<'a, P: Serialize> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    endpoint: &'a str,
+    channel_id: u32,
+    creation_parameter: P,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ChannelCloseReply {
+    #[serde(rename = "type")]
+    kind: String,
+    channel_id: u32,
 }
 
 #[derive(Debug, PartialEq)]
@@ -333,12 +418,18 @@ impl<'p> Controller<'p> {
             .map_err(|()| detail("RPC sequence exhausted"))?;
         let reply = self
             .client
-            .exchange(json!({
-                "type":"rpcCall", "callId":id, "endpoint":"unloadModel",
-                "parameter":{"identifier":receipt.identity.identifier}
-            }))
+            .exchange(&RpcCall {
+                kind: "rpcCall",
+                call_id: id,
+                endpoint: "unloadModel",
+                parameter: Some(UnloadParam {
+                    identifier: &receipt.identity.identifier,
+                }),
+            })
             .map_err(|()| detail("unload request failed"))?;
-        if reply != json!({"type":"rpcResult","callId":id}) {
+        let ok = serde_json::from_value::<EmptyRpcResult>(reply)
+            .is_ok_and(|r| r.kind == "rpcResult" && r.call_id == id);
+        if !ok {
             return Err(detail("unexpected unload reply"));
         }
         match self.client.resident_check() {
@@ -386,15 +477,26 @@ impl Client {
             .sequence()
             .map_err(|()| detail("RPC sequence exhausted"))?;
         let status = self
-            .exchange(json!({
-                "type":"rpcCall", "callId":id, "endpoint":"getInstanceProcessingState",
-                "parameter":{
-                    "specifier":{"type":"instanceReference","instanceReference":reference},
-                    "throwIfNotFound":true
-                }
-            }))
+            .exchange(&RpcCall {
+                kind: "rpcCall",
+                call_id: id,
+                endpoint: "getInstanceProcessingState",
+                parameter: Some(ProcessingStateParam {
+                    specifier: InstanceSpecifier {
+                        kind: "instanceReference",
+                        instance_reference: reference,
+                    },
+                    throw_if_not_found: true,
+                }),
+            })
             .map_err(|()| detail("processing state query failed"))?;
-        if status != json!({"type":"rpcResult","callId":id,"result":{"status":"idle","queued":0}}) {
+        let idle = serde_json::from_value::<ProcessingStateReply>(status.clone()).is_ok_and(|r| {
+            r.kind == "rpcResult"
+                && r.call_id == id
+                && r.result.status == "idle"
+                && r.result.queued == 0
+        });
+        if !idle {
             return Err(detail(describe_processing_state(&status, id)));
         }
         let actual_load = self
@@ -433,15 +535,23 @@ impl Client {
         let fields: Vec<_> = profile
             .load
             .iter()
-            .map(|(key, value)| json!({"key":key,"value":value}))
+            .map(|(key, value)| ConfigField { key, value })
             .collect();
-        self.send(json!({
-            "type":"channelCreate","endpoint":"loadModel","channelId":channel,
-            "creationParameter":{
-                "modelKey":profile.model,"identifier":identifier,
-                "loadConfigStack":{"layers":[{"layerName":"apiOverride","config":{"fields":fields}}]}
-            }
-        }))
+        self.send(&ChannelCreate {
+            kind: "channelCreate",
+            endpoint: "loadModel",
+            channel_id: channel,
+            creation_parameter: LoadModelParam {
+                model_key: &profile.model,
+                identifier: &identifier,
+                load_config_stack: LoadConfigStack {
+                    layers: [LoadConfigLayer {
+                        layer_name: "apiOverride",
+                        config: ConfigFields { fields },
+                    }],
+                },
+            },
+        })
         .map_err(|()| detail("load request failed"))?;
         let mut resolved = false;
         let mut success = None;
@@ -450,7 +560,9 @@ impl Client {
             let reply = self
                 .receive()
                 .map_err(|()| detail("load stream interrupted"))?;
-            if reply == json!({"type":"channelClose","channelId":channel}) {
+            if serde_json::from_value::<ChannelCloseReply>(reply.clone())
+                .is_ok_and(|r| r.kind == "channelClose" && r.channel_id == channel)
+            {
                 return success.ok_or_else(|| {
                     detail(if !resolved {
                         "model load closed before resolving model (check LM Studio and relay.json)"

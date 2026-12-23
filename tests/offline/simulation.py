@@ -12,7 +12,7 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
-FIXTURE = Path("fixtures/mock-backend")
+FIXTURE = Path("tests/fixtures/mock-backend")
 CLI = Path("target/debug/modelrelay.exe")
 CHAT = "/v1/chat/completions"
 FIRST = b'data: {"reasoning":"r"}\n\n'

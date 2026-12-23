@@ -57,7 +57,7 @@ if sys.stdin.readline().strip() == 'go':
 
 class Lifetime(unittest.TestCase):
     def test_job_close(self):
-        self.assertIn(b"ModelRelay-test-", Path("src/control.rs").read_bytes())
+        self.assertIn(b"ModelRelay-test-", Path("crates/modelrelay-core/src/control.rs").read_bytes())
         self.assertFalse(find(CLASS))
         with package() as (peer, cli, _):
             try:

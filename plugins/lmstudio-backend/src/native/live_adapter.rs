@@ -1,22 +1,15 @@
-//! Only linked into the dedicated qualification executable.
+//! Linked only into the primary supervised LM Studio lifecycle executable (`lmstudio-backend`).
 use super::lifecycle::detail;
 use crate::Profile;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use modelrelay_plugin_sdk::{
+    backend::{BeginReply, OperatorBeginParams, QualifyBeginParams},
+    manifest::HelloReply,
+};
+use serde_json::Value;
 use std::{
     net::{Ipv4Addr, SocketAddr},
     time::{Duration, Instant},
 };
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Begin {
-    endpoint: SocketAddr,
-
-    exclusive_use: bool,
-    identifier_unload_race: bool,
-    experimental_idle: bool,
-}
 
 // The operator pins the model and all nine prediction values in relay.json.
 // Match the reviewed SDK-derived load maps independently before connecting.
@@ -38,7 +31,7 @@ fn reviewed(profile: &Profile) -> bool {
     };
     profile.prediction.len() == 9
         && profile.load.len() == 40
-        && profile.load.get("llm.load.llama.cpuThreadPoolSize") == Some(&json!(8))
+        && profile.load.get("llm.load.llama.cpuThreadPoolSize") == Some(&Value::from(8))
         && load["fields"].as_array().is_some_and(|fields| {
             fields.len() == 39
                 && fields.iter().all(|f| {
@@ -48,14 +41,15 @@ fn reviewed(profile: &Profile) -> bool {
                     // Only the two reviewed 128K/2 expert splits are eligible.
                     match (context, key) {
                         (131072, "llm.load.contextLength") => {
-                            profile.load.get(key) == Some(&json!(131072))
+                            profile.load.get(key) == Some(&Value::from(131072))
                         }
                         (131072, "llm.load.numParallelSessions") => {
-                            profile.load.get(key) == Some(&json!(2))
+                            profile.load.get(key) == Some(&Value::from(2))
                         }
                         (131072, "llm.load.numCpuExpertLayersRatio") => {
                             let ratio = profile.load.get(key);
-                            ratio == Some(&f["value"]) || ratio == Some(&json!(19.0_f64 / 41.0))
+                            ratio == Some(&f["value"])
+                                || ratio == Some(&Value::from(19.0_f64 / 41.0))
                         }
                         _ => profile.load.get(key) == Some(&f["value"]),
                     }
@@ -140,35 +134,50 @@ impl Adapter {
             next: 1,
         }
     }
-    pub(super) fn hello() -> Value {
-        json!({"plugin":"native-live","version":1,"capabilities":["validate","inspect","qualification"]})
+    pub(super) fn hello() -> HelloReply {
+        HelloReply {
+            plugin: "lmstudio".to_owned(),
+            version: 1,
+            capabilities: vec![
+                "validate".to_owned(),
+                "inspect".to_owned(),
+                "lifecycle".to_owned(),
+            ],
+        }
     }
     pub(super) fn setup(
         &mut self,
         method: &str,
         profiles: &[Profile],
-        params: &Value,
+        raw_params: &str,
     ) -> Result<(SocketAddr, Value), Option<String>> {
-        let mut params = params.clone();
-        let limits = match method {
-            "operator_begin" => None,
+        let (b, limits) = match method {
+            "operator_begin" => {
+                let b: OperatorBeginParams = serde_json::from_str(raw_params).map_err(|_| None)?;
+                (b, None)
+            }
             "qualify_begin" => {
-                let fields = params.as_object_mut().ok_or(None)?;
-                let count = fields
-                    .remove("max_requests")
-                    .and_then(|v| v.as_u64())
-                    .filter(|n| (1..=32).contains(n))
-                    .ok_or(None)?;
-                let ms = fields
-                    .remove("remaining_ms")
-                    .and_then(|v| v.as_u64())
-                    .filter(|n| (1..=1_800_000).contains(n))
-                    .ok_or(None)?;
-                Some((Instant::now() + Duration::from_millis(ms), count))
+                let q: QualifyBeginParams = serde_json::from_str(raw_params).map_err(|_| None)?;
+                if !(1..=32).contains(&q.max_requests) || !(1..=1_800_000).contains(&q.remaining_ms)
+                {
+                    return Err(None);
+                }
+                let b = OperatorBeginParams {
+                    endpoint: q.endpoint,
+                    exclusive_use: q.exclusive_use,
+                    identifier_unload_race: q.identifier_unload_race,
+                    experimental_idle: q.experimental_idle,
+                };
+                (
+                    b,
+                    Some((
+                        Instant::now() + Duration::from_millis(q.remaining_ms),
+                        q.max_requests,
+                    )),
+                )
             }
             _ => return Err(None),
         };
-        let b: Begin = serde_json::from_value(params).map_err(|_| None)?;
         let [a, d] = profiles else { return Err(None) };
         if !b.exclusive_use
             || !b.identifier_unload_race
@@ -190,7 +199,12 @@ impl Adapter {
             limits.map_or(until, |(end, _)| end.min(until)),
         )?;
         self.limits = limits;
-        Ok((b.endpoint, json!({"endpoint":b.endpoint,"run":self.run})))
+        let reply = serde_json::to_value(BeginReply {
+            endpoint: b.endpoint,
+            run: self.run.clone(),
+        })
+        .map_err(|_| None)?;
+        Ok((b.endpoint, reply))
     }
     pub(super) fn operation(
         &mut self,

@@ -24,12 +24,12 @@ FLAGS = ["--exclusive-use", "--accept-identifier-unload-race", "--accept-experim
 def setup(limit=8):
     with backend() as peer, tempfile.TemporaryDirectory(dir="local") as tmp:
         root = Path(tmp)
-        directory = root / "plugins" / "test"
+        directory = root / "plugins" / "lmstudio"
         directory.mkdir(parents=True)
-        manifest = PLUGIN / "live.json"
+        manifest = PLUGIN / "plugin.json"
         spec = json.loads(manifest.read_bytes())
         shutil.copy(manifest, directory / "plugin.json")
-        image = Path(shutil.copy(Path("local/lmstudio-plugin/debug/examples") / spec["executable"],
+        image = Path(shutil.copy(Path("local/lmstudio-plugin/debug") / spec["executable"],
                                  directory))
         cfg = dict(schema=1, models=[dict(id="sample", key="synthetic/model")],
                    backends=[dict(id="local", plugin=spec["id"],

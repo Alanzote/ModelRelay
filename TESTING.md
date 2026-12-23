@@ -7,8 +7,8 @@ All routine verification runs completely offline against synthetic loopback peer
 From the Windows repository root (with Rust 2024, `rustfmt`, `clippy`, the Windows SDK resource compiler `rc.exe`, Python 3.9+, and the approved offline Cargo cache):
 
 ```powershell
-# Default offline regression: Rust fmt, strict clippy, Rust tests, offline builds,
-# Windows resource checks, and all 11 deterministic suites in tests/offline/
+# Default offline regression: Rust fmt, strict clippy, Rust tests across workspace + all 4
+# independent plugin crates, offline builds, Windows resource checks, and all 9 suites in tests/offline/
 ./tools/test.ps1
 
 # Iterate on Python suites without rebuilding Rust targets
@@ -29,23 +29,23 @@ From the Windows repository root (with Rust 2024, `rustfmt`, `clippy`, the Windo
 
 | Location | Purpose & requirements | Suites |
 | --- | --- | --- |
-| [`tests/acceptance.rs`](tests/acceptance.rs) | Rust integration tests for plugin discovery, manifest/SHA pinning, and mock lifecycle recovery (`cargo test --workspace --offline --locked`). | 9 integration tests (+ unit tests across `modelrelay`, `modelrelay-agent`, `modelrelay-skills`, `modelrelay-windows-monitor`, `mock-backend`, and `lmstudio-backend`) |
-| [`tests/offline/`](tests/offline/) | Fast, deterministic offline suites with zero live dependencies. Run by default in `./tools/test.ps1`. | `windows_resources.ps1`, `simulation.py`, `native_inspection.py`, `native_routing.py`, `supervised.py`, `cold_catalog.py`, `diagnostics.py`, `skills_cli.py`, `agent_install.py`, `agent3.py`, `agent31.py`, `agent32.py` |
+| [`crates/modelrelay-cli/tests/acceptance.rs`](crates/modelrelay-cli/tests/acceptance.rs) | Rust integration tests for plugin discovery, manifest/SHA pinning, and mock lifecycle recovery (`cargo test --workspace --offline --locked`). | 9 integration tests (+ unit tests across `modelrelay-core`, `modelrelay-cli`, `modelrelay-tray`, `modelrelay-mcp`, `modelrelay-skills`, `modelrelay-monitor-windows`, `mock-backend`, `lmstudio-backend`, `opencode-provider`, and `t3-opencode-binding`) |
+| [`tests/offline/`](tests/offline/) | Fast, deterministic offline suites with zero live dependencies. Run by default in `./tools/test.ps1`. | `windows_resources.ps1`, `simulation.py`, `native_inspection.py`, `native_routing.py`, `supervised.py`, `cold_catalog.py`, `diagnostics.py`, `skills_cli.py`, `mcp_contract.py`, `v33_acceptance.py` |
 | [`tests/desktop/`](tests/desktop/) | Windows control-pipe, deadline, 2-slot concurrency, desktop launch/shutdown, job breakaway, and interactive tray suites. Run via `./tools/test.ps1 -Desktop` from a job-free desktop terminal so control pipes are isolated from any running production operator. | `isolated_controls.py`, `operator_cli.py`, `live_cli.py`, `operator_deadlines.py`, `concurrency31.py`, `desktop_windows.py`, `launcher_lifetime.py`, `tray_windows.py` |
 | [`tests/opencode/`](tests/opencode/) | Opt-in tests exercising the pinned local OpenCode 2.5.1 binary in a temporary `APPDATA`/`HOME` against a private synthetic proxy. | `opencode_compat.py`, `opencode_roles.py` |
-| [`tests/fixtures/`](tests/fixtures/) | Shared synthetic test peers (not standalone test suites). | `supervised_peer.py`, `opencode_peer.py`, `desktop_fixture.rs` |
+| [`tests/fixtures/`](tests/fixtures/) | Consolidated test fixtures (not standalone test suites). | `mock-backend/`, `skills-pilot/`, `http_request.rs`, `supervised_peer.py`, `opencode_peer.py`, `desktop_fixture.rs` |
 | [`benchmarks/tests/`](benchmarks/tests/) | Offline unit/matrix checks for the standalone `llama-server` benchmark harnesses. | `prefill_offline.py`, `parallel_compare_offline.py` |
 
 ## What each offline suite verifies
 
 - **`windows_resources.ps1`:** Reads `modelrelay.exe` and `modelrelay-tray.exe` version metadata, 9 shell icon sizes, and 5 distinct tray state icons at 7 sizes without launching either executable. For release builds, run `./tests/offline/windows_resources.ps1 -Directory target/release`. Regenerate checked-in ICO files with `python -B tools/render_windows_icon.py`.
 - **`simulation.py`:** Mock backend routing, 8 MiB request-size limits, SSE/tool/reasoning byte preservation, queue bounds, and process-interruption recovery.
-- **`native_inspection.py` / `native_routing.py`:** Read-only `lmstudio-backend` WebSocket inspection, 40-field profile validation, and integrated routing via `--example native-fixture`.
-- **`supervised.py` / `cold_catalog.py`:** Supervised `native-live` qualification peer, admission/expiry, stream fidelity, cancellation, cold catalog polling, and 19/41 128K/2 profile admission.
+- **`native_inspection.py` / `native_routing.py`:** Read-only `lmstudio-observer` WebSocket inspection, 40-field profile validation, and integrated routing via `--example lmstudio-fixture`.
+- **`supervised.py` / `cold_catalog.py`:** Supervised `lmstudio-backend` (`lifecycle` capability) qualification peer, admission/expiry, stream fidelity, cancellation, cold catalog polling, and 19/41 128K/2 profile admission.
 - **`diagnostics.py`:** Opt-in `standard`/`detailed` capture, content-free sentinel redaction, storage faults, slot rotation, export byte equality, and offline `diagnostics report` (text & `--json`).
-- **`skills_cli.py`:** Embedded v3.2 `SKILL.md` hashes and contract clauses, `plan`/`status`/`install`/`update`/`uninstall`/`rollback`, drift/conflict refusal, hardlink/junction/interrupted-state safety.
-- **`agent_install.py`:** `modelrelay agent plan|status|install|remove`, SHA-256 receipts, off-`PATH`/shadowing/unowned-file/drift refusal, and interactive `APPLY` confirmation.
-- **`agent3.py` / `agent31.py` / `agent32.py`:** `modelrelay-agent` v3.0–v3.2 contract, historical snapshot backward compatibility (compiling commits `a76e137` and `b5566b5` offline), 2-slot mixed/read-only coordination, `--permit-file`, `plan --validate`, `accept-settled`, structured content-free errors, and `short_residency_switches` telemetry.
+- **`skills_cli.py`:** Pluggable `v3.3` skill transactions (`--binding t3-opencode` + `opencode` provider layout), `plan`/`status`/`install`/`update`/`uninstall`/`rollback`, legacy `v3.2` receipt upgrade/rollback, drift/conflict/hardlink/junction/pending/pin-tamper refusal.
+- **`mcp_contract.py`:** Full `modelrelay mcp` workflow contract: dependency gates (`committed`/`verified`), atomic `next: true` settlement chaining, `predicates`, `unchanged`, `previewPaths` patches, protected-file & post-submission & read-only reverted-write drift detection, `accept_settled`, corrupt-state checksum detection, concurrent `owner.lock` serialization, and `short_residency_switches` telemetry.
+- **`v33_acceptance.py`:** End-to-end acceptance across all 4 `v3.3` pillars: MCP stdio framing (newline + `Content-Length`), role scoping (`--role`), multi-project roots, 2-slot wave reservation (`maxConcurrentWriters = 1`), permit/redaction boundaries, `lmstudio-backend`/`lmstudio-observer`/`lmstudio-fixture` manifest & capability verification, transactional OpenCode `provider` plugin (`providers.modelrelay` + `mcp.servers.modelrelay`) + isolated local OpenCode binary config validation, and synthetic custom `provider` + `skill_binding` plugins proving zero core hardcoding.
 
 ## Desktop & live testing boundaries
 

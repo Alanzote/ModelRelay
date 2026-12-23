@@ -10,17 +10,16 @@ import uuid
 
 def copy_operator_sources(root):
     """Keep disposable builds on the same Windows packaging path as the CLI."""
-    for name in ("Cargo.toml", "Cargo.lock", "build.rs"):
+    for name in ("Cargo.toml", "Cargo.lock"):
         shutil.copyfile(name, root / name)
-    for name in ("src", "resources/windows", "integrations/agent",
-                 "contracts/monitor", "contracts/skills", "plugins/windows-monitor", "roles"):
+    for name in ("crates", "resources/windows"):
         shutil.copytree(name, root / name)
 
 
 def isolate_control(root):
     # Keep path, account and generation checks intact. A separate namespace
     # also covers CLI subprocesses launched from the private console tests.
-    control = root / "src/control.rs"
+    control = root / "crates/modelrelay-core/src/control.rs"
     source = control.read_bytes()
     prefix = b"ModelRelay-v1-"
     if source.count(prefix) != 1:
@@ -39,10 +38,11 @@ def main():
     with tempfile.TemporaryDirectory(dir="local") as temp:
         root = Path(temp).resolve()
         copy_operator_sources(root)
-        for name in ("plugins/lmstudio-backend/live.json",
-                     "local/lmstudio-plugin/debug/examples/native-live.exe",
+        for name in ("plugins/lmstudio-backend/plugin.json",
+                     "local/lmstudio-plugin/debug/lmstudio-backend.exe",
                      "local/mock-build/debug/mock-backend.exe",
-                     "fixtures/mock-backend/plugin.json", "fixtures/mock-backend/relay.example.json"):
+                     "tests/fixtures/mock-backend/plugin.json",
+                     "tests/fixtures/mock-backend/relay.example.json"):
             dest = root / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(name, dest)

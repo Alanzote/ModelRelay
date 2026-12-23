@@ -49,7 +49,7 @@ If status is unknown, run `modelrelay status` from the original executable. Mult
 
 ## Find a command
 
-Use [skills and agent workflow](skills-and-agent.md) to install or inspect the embedded v3.2 roles with `modelrelay skills --help` and `modelrelay agent --help`. Use [local performance diagnostics](diagnostics.md) for `modelrelay diagnostics --help` (including offline `diagnostics report`). Skill management works with the relay stopped.
+Use [skills and MCP workflow](skills-and-agent.md) to install or inspect the pluggable v3.3 roles with `modelrelay skills --help`, configure providers with `modelrelay provider --help`, and run the MCP server with `modelrelay mcp --help`. Use [local performance diagnostics](diagnostics.md) for `modelrelay diagnostics --help` (including offline `diagnostics report`). Skill and provider management work with the relay stopped.
 
 Run `modelrelay.exe` without arguments for the command list. Use `-h` for a summary, `--help` for full help and `-V` or `--version` for the package version. In PowerShell, prefix the executable with `.\` when running it from its own directory.
 
@@ -72,7 +72,7 @@ cd <repo-root>\local\operator
 
 For packages without a desktop pin, start the LM Studio server on loopback port 1234 first. Confirm it is empty, any previous requests have finished and other clients will stay idle. Port 1236 must be free. Run `modelrelay start` when ready. Wait for `operator http://127.0.0.1:1236` and the run ID. The command returns to PowerShell. Closing the terminal leaves the relay running.
 
-Open an existing project in T3 Code and select OpenCode. Choose **ModelRelay Developer** (`modelrelay/developer`) or **ModelRelay Architect** (`modelrelay/architect`). Start a new conversation or reselect the model if a saved conversation refers to a retired route. If the old names remain visible, let any active turns finish and reopen T3 Code to refresh the provider. A project override may take precedence over the global configuration. The [provider fragment](../integrations/opencode/provider-fragment.json) keeps numeric limits separate from display names.
+Open an existing project in T3 Code and select OpenCode. Choose **ModelRelay Developer** (`modelrelay/developer`) or **ModelRelay Architect** (`modelrelay/architect`). Start a new conversation or reselect the model if a saved conversation refers to a retired route. If the old names remain visible, let any active turns finish and reopen T3 Code to refresh the provider. A project override may take precedence over the global configuration. The [OpenCode provider plugin](../plugins/opencode-provider/) (`modelrelay provider install opencode`) keeps numeric limits separate from display names and registers `modelrelay mcp` cleanly.
 
 Try “Read the README and summarize how to run the tests. Do not edit files or execute commands.” Loading begins on demand. Wait for completion before switching profiles. Selecting a route does not install a role skill.
 
@@ -96,11 +96,11 @@ Keep the unauthenticated loopback listener exclusive to trusted clients. Idle ch
 
 ### Package layout for maintainers
 
-Use a trusted, writable directory with a standalone release executable. Beside it, place `live/relay.json`, one `live/plugins/<name>/plugin.json` and the corresponding executable. Preserve the reviewed backend executable SHA-256 in the configuration. In `live/pins.json`, set `relay_sha256` and `manifest_sha256` to the independently reviewed lowercase SHA-256 values for the two JSON inputs. Use only these reviewed inputs from a previous run. Never copy runtime history. These local pins detect drift and depend on a trusted package directory. Protect the directory as you would any executable.
+Use a trusted, writable directory with a standalone release executable. Beside it, place `live/relay.json`, one `live/plugins/<plugin-id>/plugin.json` (e.g., `live/plugins/lmstudio/plugin.json` with capability `"lifecycle"`) and the corresponding executable (`lmstudio-backend.exe`). Preserve the reviewed backend executable SHA-256 in the configuration. In `live/pins.json`, set `relay_sha256` and `manifest_sha256` to the independently reviewed lowercase SHA-256 values for the two JSON inputs. Place pinned provider and skill binding plugins under `plugins/<id>/` with `plugins/pins.json`. Use only these reviewed inputs from a previous run. Never copy runtime history. These local pins detect drift and depend on a trusted package directory. Protect the directory as you would any executable.
 
 ### Image input on the multimodal preset
 
-The v2.1 [OpenCode fragment](../integrations/opencode/provider-fragment.json) advertises text and image input for both routes. The current skill installer and relay startup leave existing OpenCode settings unchanged. At an approved idle upgrade, back up the effective provider file, check project overrides and review only the two `providers.modelrelay.models.<route>.capabilities.input` lists. For a vision-capable backend use `["text", "image"]`. Keep output text-only. Preserve all unrelated settings. Refresh the catalog and verify a new attachment and a native image read. Restore the previous lists on conflict or failed verification if no intervening edits occurred.
+The [OpenCode provider plugin](../plugins/opencode-provider/) advertises text and image input for both routes (`architect` 524K/32K, `developer` 131K/16K). Skill installation and relay startup leave existing OpenCode settings unchanged; `modelrelay provider` manages `opencode.json` explicitly with receipts, backups, drift detection, and rollback. For a vision-capable backend use `["text", "image"]`. Keep output text-only. Preserve all unrelated settings. Refresh the catalog and verify a new attachment and a native image read. Restore the previous lists on conflict or failed verification if no intervening edits occurred.
 
 For a text-only model keep the input list text-only. Image bytes encoded as base64 count toward the 8 MiB request ceiling together with the rest of the conversation. An attachment that was previously omitted must be sent again.
 
@@ -110,7 +110,7 @@ Open PowerShell at the repository root. Windows MSVC builds require the Windows 
 
 ```powershell
 cargo build --locked --offline
-cargo build --locked --offline --manifest-path fixtures/mock-backend/Cargo.toml --target-dir local/mock-build
+cargo build --locked --offline --manifest-path tests/fixtures/mock-backend/Cargo.toml --target-dir local/mock-build
 $relay = (Resolve-Path .\target\debug\modelrelay.exe).Path
 & $relay --help
 & $relay help start
@@ -124,10 +124,10 @@ This example creates a fresh directory and pins the synthetic plugin built above
 $root = "local/demo-$([guid]::NewGuid())"
 $dir = "$root/plugins/fixture"
 New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
-Copy-Item fixtures/mock-backend/plugin.json $dir
+Copy-Item tests/fixtures/mock-backend/plugin.json $dir
 Copy-Item local/mock-build/debug/mock-backend.exe $dir
 $hash = (Get-FileHash "$dir/mock-backend.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-$example = Get-Content fixtures/mock-backend/relay.example.json -Raw
+$example = Get-Content tests/fixtures/mock-backend/relay.example.json -Raw
 $example.Replace('REPLACE_WITH_REVIEWED_SHA256', $hash) |
     Set-Content "$root/relay.json" -Encoding ascii
 & $relay start $root

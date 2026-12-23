@@ -3,7 +3,12 @@ use super::super::adapter::Adapter;
 use super::super::wire::ResidentCheck;
 use super::{Change, Controller, Profile, State, detail};
 use crate::framing;
-use serde_json::{Value, json};
+use modelrelay_plugin_sdk::{
+    EmptyParams,
+    backend::{AppliedReply, LoadParams, ResidentSpec, SnapshotReply, UnloadParams, ValidateReply},
+    manifest::HelloParams,
+};
+use serde_json::Value;
 use std::{
     fs::File,
     io::{self, Write},
@@ -15,12 +20,12 @@ impl Profile {
     // already passed validation, including the exact complete settings maps.
     pub(crate) fn validated_resident<'a>(
         profiles: &'a [Self],
-        resident: &Value,
+        resident: &ResidentSpec,
     ) -> Option<&'a Self> {
         let expected = Self::from_settings(
-            resident["model"].as_str()?.to_owned(),
-            resident["context"].as_u64()?.try_into().ok()?,
-            serde_json::from_value(resident["settings"].clone()).ok()?,
+            resident.model.clone(),
+            resident.context,
+            serde_json::from_value(resident.settings.clone()).ok()?,
         )?;
         profiles.iter().find(|p| **p == expected)
     }
@@ -29,16 +34,17 @@ impl Profile {
 fn dispatch<'p>(
     controller: &mut Controller<'p>,
     profiles: &'p [Profile],
-    current: &mut Value,
+    current: &mut Option<ResidentSpec>,
     req_id: u64,
     output: &mut impl Write,
     method: &str,
-    params: Value,
+    raw_params: &str,
 ) -> Result<Value, Option<String>> {
     match method {
-        "snapshot" if params == json!({}) => {
-            match &controller.state {
-                State::Empty if current.is_null() => match controller.client.resident_check() {
+        "snapshot" => {
+            serde_json::from_str::<EmptyParams>(raw_params).map_err(|_| None)?;
+            match (&controller.state, current.as_ref()) {
+                (State::Empty, None) => match controller.client.resident_check() {
                     Ok(ResidentCheck::Empty) => (),
                     Ok(ResidentCheck::Single(_)) => {
                         return Err(detail("unexpected resident loaded when empty expected"));
@@ -50,45 +56,50 @@ fn dispatch<'p>(
                     }
                     Err(()) => return Err(detail("resident inventory check failed")),
                 },
-                State::Owned(receipt) if current["instance"] == receipt.identity.identifier => {
+                (State::Owned(receipt), Some(res))
+                    if res.instance == receipt.identity.identifier =>
+                {
                     controller.client.verify_idle(receipt)?;
                 }
                 _ => return Err(detail("snapshot state mismatch")),
             }
-            Ok(json!({"epoch":1,"resident":current,"idle":true}))
+            serde_json::to_value(SnapshotReply {
+                epoch: 1,
+                resident: current.clone(),
+                idle: true,
+            })
+            .map_err(|_| None)
         }
-        "load" if current.is_null() && matches!(controller.state, State::Empty) => {
-            let resident = &params["resident"];
-            let id = resident["instance"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or(None)?;
-            if params != json!({"epoch":1,"resident":resident})
-                || resident.as_object().is_none_or(|o| o.len() != 5)
-                || !resident["profile"].is_string()
-            {
+        "load" if current.is_none() && matches!(controller.state, State::Empty) => {
+            let params: LoadParams = serde_json::from_str(raw_params).map_err(|_| None)?;
+            if params.epoch != 1 || params.resident.instance.is_empty() {
                 return Err(None);
             }
-            let target = Profile::validated_resident(profiles, resident).ok_or(None)?;
+            let target = Profile::validated_resident(profiles, &params.resident).ok_or(None)?;
             let mut progress_ok = true;
-            let changed = controller.select_as(target, id.to_owned(), &mut |pct| {
-                if progress_ok && framing::progress(output, req_id, pct).is_err() {
-                    progress_ok = false;
-                }
-            })?;
+            let changed =
+                controller.select_as(target, params.resident.instance.clone(), &mut |pct| {
+                    if progress_ok && framing::progress(output, req_id, pct).is_err() {
+                        progress_ok = false;
+                    }
+                })?;
             if !progress_ok || changed != Change::Loaded {
                 return Err(detail("load progress stream failed"));
             }
-            *current = resident.clone();
-            Ok(json!({"applied":true}))
+            *current = Some(params.resident);
+            serde_json::to_value(AppliedReply { applied: true }).map_err(|_| None)
         }
-        "unload"
-            if !current.is_null()
-                && params == json!({"epoch":1,"instance":current["instance"]}) =>
-        {
+        "unload" => {
+            let Some(active) = current.as_ref() else {
+                return Err(None);
+            };
+            let params: UnloadParams = serde_json::from_str(raw_params).map_err(|_| None)?;
+            if params.epoch != 1 || params.instance != active.instance {
+                return Err(None);
+            }
             controller.unload()?;
-            *current = Value::Null;
-            Ok(json!({"applied":true}))
+            *current = None;
+            serde_json::to_value(AppliedReply { applied: true }).map_err(|_| None)
         }
         _ => Err(None),
     }
@@ -102,19 +113,27 @@ pub(crate) fn serve() -> io::Result<()> {
     let mut adapter = Adapter::new();
     let address = loop {
         let req = framing::read(&mut input, previous)?;
-        let params: Value = serde_json::from_str(req.params.get())?;
-        let reply = match req.method.as_str() {
-            "hello" if previous == 0 && params == json!({"min":1,"max":1}) => Ok(Adapter::hello()),
-            "validate" if previous > 0 && profiles.len() < 128 => Profile::parse(req.params.get())
-                .map(|p| {
+        let raw = req.params.get();
+        let reply: Result<Value, Option<String>> = match req.method.as_str() {
+            "hello"
+                if previous == 0
+                    && matches!(
+                        serde_json::from_str::<HelloParams>(raw),
+                        Ok(HelloParams { min: 1, max: 1 })
+                    ) =>
+            {
+                serde_json::to_value(Adapter::hello()).map_err(|_| None)
+            }
+            "validate" if previous > 0 && profiles.len() < 128 => Profile::parse(raw)
+                .and_then(|p| {
                     profiles.push(p);
-                    json!({"valid":true})
+                    serde_json::to_value(ValidateReply { valid: true }).ok()
                 })
                 .ok_or(None),
             "inspect" if !profiles.is_empty() => Err(None),
-            method if previous > 0 => match adapter.setup(method, &profiles, &params) {
+            method if previous > 0 => match adapter.setup(method, &profiles, raw) {
                 Ok((address, response)) => {
-                    framing::reply(&mut output, req.id, Some(response))?;
+                    framing::reply_ok(&mut output, req.id, response)?;
                     previous = req.id;
                     break address;
                 }
@@ -124,7 +143,7 @@ pub(crate) fn serve() -> io::Result<()> {
         };
         match reply {
             Ok(value) => {
-                framing::reply(&mut output, req.id, Some(value))?;
+                framing::reply_ok(&mut output, req.id, value)?;
                 previous = req.id;
             }
             Err(detail) => {
@@ -143,11 +162,12 @@ pub(crate) fn serve() -> io::Result<()> {
     if controller.observed.is_some() {
         return Ok(());
     }
-    let mut current = Value::Null;
+    let mut current: Option<ResidentSpec> = None;
     loop {
         let req = framing::read(&mut input, previous)?;
         previous = req.id;
-        let params = serde_json::from_str(req.params.get())?;
+        let raw = req.params.get();
+        let params: Value = serde_json::from_str(raw)?;
         let result = adapter
             .operation(&req.method, &params)
             .map_err(|()| None)
@@ -160,11 +180,11 @@ pub(crate) fn serve() -> io::Result<()> {
                     req.id,
                     &mut output,
                     method,
-                    params,
+                    raw,
                 )
             });
         match result {
-            Ok(value) => framing::reply(&mut output, req.id, Some(value))?,
+            Ok(value) => framing::reply_ok(&mut output, req.id, value)?,
             Err(detail) => {
                 framing::reply_rejected(&mut output, req.id, detail.as_deref())?;
                 return Ok(());

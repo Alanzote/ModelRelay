@@ -6,17 +6,22 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-[[example]]
-name = "native-fixture"
-path = "src/qualification.rs"
+[[bin]]
+name = "lmstudio-backend"
+path = "src/main.rs"
+
+[[bin]]
+name = "lmstudio-observer"
+path = "src/observer.rs"
 test = false
 
 [[example]]
-name = "native-live"
-path = "src/live.rs"
+name = "lmstudio-fixture"
+path = "src/fixture.rs"
 test = false
 
 [dependencies]
+modelrelay-plugin-sdk = { path = "../../crates/modelrelay-plugin-sdk" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["raw_value", "arbitrary_precision"] }
 rand = "=0.10.2"

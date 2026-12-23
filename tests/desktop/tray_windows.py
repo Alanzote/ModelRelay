@@ -170,7 +170,7 @@ class Tray(unittest.TestCase):
         return json.loads(invoke(self.cli, "status", "--json", success=True))
 
     def test_notification_area(self):
-        if b'ModelRelay-test-' not in Path('src/control.rs').read_bytes():
+        if b'ModelRelay-test-' not in Path('crates/modelrelay-core/src/control.rs').read_bytes():
             self.fail("Use tests/isolated_controls.py --tray to isolate discovery")
         with package() as (peer, cli, _):
             self.cli = cli

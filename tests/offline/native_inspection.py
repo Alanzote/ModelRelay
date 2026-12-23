@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 FIXTURES = Path("plugins/lmstudio-backend/fixtures")
-PLUGIN = Path("local/lmstudio-plugin/debug/lmstudio-backend.exe")
+PLUGIN = Path("local/lmstudio-plugin/debug/lmstudio-observer.exe")
 CLI = Path("target/debug/modelrelay.exe")
 RESIDENT = json.loads((FIXTURES / "residents.json").read_bytes())["result"][0]
 PREDICTION = {"fields": [{"key": f"prediction.{i}", "value": i} for i in range(9)]}
@@ -30,15 +30,15 @@ def profile(name):
 def isolated():
     with tempfile.TemporaryDirectory(dir="local") as temp, socket.socket() as listener:
         root = Path(temp)
-        directory = root / "plugins" / "native"
+        directory = root / "plugins" / "lmstudio-observer"
         directory.mkdir(parents=True)
-        shutil.copy("plugins/lmstudio-backend/plugin.json", directory)
+        shutil.copy("plugins/lmstudio-backend/observer.json", directory / "plugin.json")
         image = Path(shutil.copy(PLUGIN, directory))
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         listener.settimeout(3)
         address = "127.0.0.1:%d" % listener.getsockname()[1]
-        config = dict(schema=1, backends=[dict(id="local", plugin="lmstudio",
+        config = dict(schema=1, backends=[dict(id="local", plugin="lmstudio-observer",
                                                sha256=hashlib.sha256(image.read_bytes()).hexdigest(),
                                                endpoint=address)],
                       models=[dict(id="sample", key=RESIDENT["modelKey"])],

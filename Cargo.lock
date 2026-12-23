@@ -237,17 +237,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "modelrelay"
+name = "modelrelay-cli"
 version = "0.1.0"
 dependencies = [
- "bytes",
  "clap",
- "http-body-util",
- "hyper",
- "hyper-util",
- "modelrelay-monitor",
+ "modelrelay-core",
+ "modelrelay-mcp",
+ "modelrelay-plugin-sdk",
  "modelrelay-skills",
- "modelrelay-windows-monitor",
+ "modelrelay-tray",
  "serde",
  "serde_json",
  "tokio",
@@ -255,8 +253,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "modelrelay-agent"
-version = "3.2.0"
+name = "modelrelay-core"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "modelrelay-monitor",
+ "modelrelay-monitor-windows",
+ "modelrelay-plugin-sdk",
+ "serde",
+ "serde_json",
+ "tokio",
+ "windows-sys",
+]
+
+[[package]]
+name = "modelrelay-mcp"
+version = "3.3.0"
 dependencies = [
  "modelrelay-skills",
  "serde",
@@ -272,17 +287,35 @@ dependencies = [
 ]
 
 [[package]]
-name = "modelrelay-skills"
-version = "3.2.0"
+name = "modelrelay-monitor-windows"
+version = "0.1.0"
 dependencies = [
+ "modelrelay-monitor",
+ "windows-sys",
+]
+
+[[package]]
+name = "modelrelay-plugin-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "modelrelay-windows-monitor"
+name = "modelrelay-skills"
+version = "3.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "modelrelay-tray"
 version = "0.1.0"
 dependencies = [
- "modelrelay-monitor",
+ "modelrelay-core",
+ "tokio",
  "windows-sys",
 ]
 

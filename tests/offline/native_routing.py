@@ -11,8 +11,8 @@ from pathlib import Path
 from native_inspection import profile
 from simulation import launch, FIRST, SSE
 
-IMAGE = Path("local/lmstudio-plugin/debug/examples/native-fixture.exe")
-MANIFEST = Path("plugins/lmstudio-backend/qualification.json")
+IMAGE = Path("local/lmstudio-plugin/debug/examples/lmstudio-fixture.exe")
+MANIFEST = Path("plugins/lmstudio-backend/fixture.json")
 VERIFY = ["listLoaded", "getInstanceProcessingState", "getLoadConfig",
           "getBasePredictionConfig", "listLoaded"]
 
@@ -29,7 +29,7 @@ def prepared():
             port.bind(("127.0.0.1", 0))
             endpoint = "127.0.0.1:%d" % port.getsockname()[1]
         cfg = dict(schema=1, models=[dict(id="sample", key="synthetic/model")],
-                   backends=[dict(id="local", plugin="native-fixture", endpoint=endpoint,
+                   backends=[dict(id="local", plugin="lmstudio-fixture", endpoint=endpoint,
                                   sha256=hashlib.sha256(image.read_bytes()).hexdigest())],
                    profiles=[profile("architect"), profile("developer")],
                    roles=[dict(id="review", route="deep"), dict(id="write", route="fast")],

@@ -4,6 +4,7 @@ The [`benchmarks/`](../benchmarks/) directory holds standalone local `llama-serv
 
 - [`benchmarks/prefill.py`](../benchmarks/prefill.py) — Compares cold and warm prompt evaluation across installed LM Studio `llama.cpp` CUDA runtime builds (`--profile developer|architect`, `--rounds N`, preview by default, `--run` for live execution).
 - [`benchmarks/parallel_compare.py`](../benchmarks/parallel_compare.py) — Sweeps context sizes (`64K`, `96K`, `128K`), prediction slots (`--parallel 1` vs `2`), CPU MoE layer splits (`--n-cpu-moe`), and synthetic multi-turn workloads (`--suite quick|full|pilot project`), saving paired CSV and JSON summaries under ignored `local/parallel/`.
+- [`benchmarks/taskboard/`](../benchmarks/taskboard/README.md) — Reusable end-to-end agentic benchmark project template (`template/`) and setup/verification guide for comparing live T3 Code + OpenCode + ModelRelay multi-thread runs across versions (`v3.3` baseline recorded).
 
 ## Relationship to `modelrelay diagnostics`
 

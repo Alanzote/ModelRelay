@@ -1,12 +1,14 @@
 use super::peer::Peer;
 use crate::Profile;
-use serde_json::{Value, json};
+use modelrelay_plugin_sdk::{backend::EndpointParams, manifest::HelloReply};
+use serde_json::Value;
 use std::{
     fs::File,
     io::{self, Read},
     net::SocketAddr,
     time::Instant,
 };
+
 fn mode() -> io::Result<String> {
     let mut s = String::new();
     match File::open("fault.txt") {
@@ -24,26 +26,30 @@ impl Adapter {
     pub(super) fn new() -> Self {
         Self(Peer::new())
     }
-    pub(super) fn hello() -> Value {
-        json!({"plugin":"native-fixture","version":1,"capabilities":["validate","inspect","simulation"]})
+    pub(super) fn hello() -> HelloReply {
+        HelloReply {
+            plugin: "lmstudio-fixture".to_owned(),
+            version: 1,
+            capabilities: vec![
+                "validate".to_owned(),
+                "inspect".to_owned(),
+                "simulation".to_owned(),
+            ],
+        }
     }
     pub(super) fn setup(
         &mut self,
         method: &str,
         profiles: &[Profile],
-        params: &Value,
+        raw_params: &str,
     ) -> Result<(SocketAddr, Value), Option<String>> {
-        let endpoint: SocketAddr = params["endpoint"]
-            .as_str()
-            .ok_or(None)?
-            .parse()
-            .map_err(|_| None)?;
-        if method != "sim_listen" || params != &json!({"endpoint":endpoint}) || profiles.is_empty()
-        {
+        if method != "sim_listen" || profiles.is_empty() {
             return Err(None);
         }
-        self.0.listen(endpoint).map_err(|()| None)?;
-        Ok((self.0.address(), params.clone()))
+        let params: EndpointParams = serde_json::from_str(raw_params).map_err(|_| None)?;
+        self.0.listen(params.endpoint).map_err(|()| None)?;
+        let reply = serde_json::to_value(params).map_err(|_| None)?;
+        Ok((self.0.address(), reply))
     }
     pub(super) fn operation(
         &mut self,

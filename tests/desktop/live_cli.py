@@ -32,7 +32,7 @@ def package():
         live.mkdir()
         for name in ("relay.json", "plugins"):
             (root / name).rename(live / name)
-        manifest = (live / "plugins/test/plugin.json").read_bytes()
+        manifest = (live / "plugins/lmstudio/plugin.json").read_bytes()
         (live / "pins.json").write_text(json.dumps(dict(
             relay_sha256=argv[3], manifest_sha256=hashlib.sha256(manifest).hexdigest())))
         yield peer, cli, live
@@ -127,8 +127,8 @@ class Direct(unittest.TestCase):
 
     def test_missing_and_modified_preset(self):
         with package() as (peer, cli, live):
-            for name in ("pins.json", "relay.json", "plugins/test/plugin.json",
-                         "plugins/test/native-live.exe"):
+            for name in ("pins.json", "relay.json", "plugins/lmstudio/plugin.json",
+                         "plugins/lmstudio/lmstudio-backend.exe"):
                 path = live / name
                 data = path.read_bytes()
                 path.write_bytes(data + b"x")
