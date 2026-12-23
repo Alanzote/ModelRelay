@@ -1,5 +1,13 @@
 # Architecture decisions
 
+## Per-route output caps aligned with OpenCode provider limits | 2026-12-22
+
+Align ModelRelay's per-route `output_cap` (hardware/route authority in `relay.json`) with OpenCode's declared `limit.output` so clients and proxy never disagree and silent clamping does not surprise high-reasoning turns:
+
+- **`architect` (`524,288` context, `max_parallel = 1`):** `32,768` output tokens (serial profile with large context; zero concurrency cost).
+- **`developer` (`131,072` context, `max_parallel = 2`):** `16,384` output tokens (doubles headroom over `8,192` for `reasoning_effort: high` and multi-file edits while keeping combined 2-slot output reservation to `32,768`, leaving `~97K` unified KV for two overlapping prompts).
+- Update [integrations/opencode/provider-fragment.json](integrations/opencode/provider-fragment.json) and OpenCode acceptance expectations to mirror `architect: 32768` and `developer: 16384`. Apply live `local/operator/live/relay.json` (+ `pins.json`) and user `opencode.json` updates only between closed batches while the operator is stopped, with backups and SHA-256 verification.
+
 ## Content-free blocked-state diagnostics and visualization | 2026-12-22
 
 Following a live pilot project incident where live prediction config drift (`llm.prediction.repeatPenalty` added during streaming) tripped `QuiescenceUnverified` without surfacing which verification step failed, extend the generic IPC and status contracts to carry bounded, content-free failure causes end to end:

@@ -14,6 +14,7 @@ from fixtures.opencode_peer import peer
 EXE = Path(os.environ["APPDATA"]) / "npm/node_modules/@opencode/cli/bin/opencode.exe"
 PROVIDER = Path("integrations/opencode/provider-fragment.json")
 ROUTES = {"architect": 524288, "developer": 131072}
+OUTPUT_CAPS = {"architect": 32768, "developer": 16384}
 NATIVE = "@opencode/ai/providers/openai-compatible"
 
 
@@ -58,7 +59,7 @@ class OpenCodeFixture(unittest.TestCase):
         for name, context in ROUTES.items():
             self.assertEqual(self.provider["models"][name]["name"], "ModelRelay " + name.title())
             self.assertEqual(self.provider["models"][name]["limit"],
-                             dict(context=context, output=32768))
+                             dict(context=context, output=OUTPUT_CAPS[name]))
 
     def cli(self, *args):
         result = subprocess.run([EXE, *args, "--standalone"], env=self.env, cwd=self.repo,
@@ -90,7 +91,7 @@ class OpenCodeFixture(unittest.TestCase):
         for event in responder.events:
             self.assertEqual(event["route"], route)
             self.assertTrue(event["stream"] and event["high_effort"] and event["offered_" + tool])
-            self.assertEqual(event["output_cap"], 32768)
+            self.assertEqual(event["output_cap"], OUTPUT_CAPS[route])
 
 
 class OpenCode(OpenCodeFixture):

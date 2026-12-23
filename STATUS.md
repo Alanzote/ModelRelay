@@ -1,5 +1,18 @@
 # ModelRelay status
 
+## Per-route output caps (`architect` 32K / `developer` 16K) deployed & verified | 2026-12-22
+
+Aligned ModelRelay route `output_cap` with OpenCode `limit.output` across both the repository ([integrations/opencode/provider-fragment.json](integrations/opencode/provider-fragment.json), [tests/opencode/opencode_compat.py](tests/opencode/opencode_compat.py), [tests/opencode/opencode_roles.py](tests/opencode/opencode_roles.py)) and the live operator / user OpenCode configuration (`architect: 32768`, `developer: 16384`).
+
+**Directly measured offline & live on Windows:**
+- Validated `integrations/opencode/provider-fragment.json`, Python syntax compile of `opencode_compat.py` and `opencode_roles.py`, and `git diff --check`.
+- Stopped idle operator `PID 26908` cleanly (`completed.sha256` written on `run-1797974391090256200-26908`, `lms ps --json` verified `[]`, owned server stopped).
+- Backed up `local/operator/live/relay.json`, `local/operator/live/pins.json`, and `~/.config/opencode\opencode.json` to ignored `local/backup-before-output-caps-f2b5255/` (`manifest.json`). Updated `relay.json` route caps (`architect` `8192 -> 32768`, `developer` `8192 -> 16384`, SHA-256 `13647114...`), `pins.json` (`relay_sha256` -> `d2de3b18...`), and `~/.config/opencode\opencode.json` (`developer.limit.output` `32768 -> 16384`, SHA-256 `a2973ead...`, all unrelated providers/fields unchanged).
+- Verified `.\local\operator\modelrelay.exe doctor` passed (`exit 0`) and `opencode debug config` reported `architect: {context: 524288, output: 32768}` and `developer: {context: 131072, output: 16384}`.
+- Disposable live `qualify` check using the deployed `local/operator/modelrelay.exe` + `local/operator/live/relay.json` against live LM Studio (`127.0.0.1:1234`) verified `capacity.routes` reporting `architect: 32768` / `developer: 16384`, completed real `developer` HTTP `200` inference with `max_tokens: 16384` (`finish_reason: "stop"`, `blocked: false`), unloaded the disposable `mr-...` instance by exact identifier (`lms ps --json` verified `[]`), and stopped the temporary LM Studio server cleanly (`running: false`).
+
+**NOT RUN:** Opt-in `-OpenCode` binary suites (installed OpenCode is `v2.6.7`, not pinned `2.5.1`), and restarting the persistent background operator from the desktop tray (ready to Start via the open tray icon or `modelrelay start`).
+
 ## Verbose blocked-state diagnostics and visualization | 2026-12-22
 
 Added end-to-end content-free `blocked_detail` capture and verbose blocked-state visualization across the native backend plugin, generic IPC/scheduler/proxy/interruption log, `modelrelay status`/`watch`, and `modelrelay-tray` (tooltip, popup menu, and Details dialog):

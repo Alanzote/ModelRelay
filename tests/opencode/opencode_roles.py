@@ -25,7 +25,7 @@ def use_public_routes(argv):
     cfg["profiles"][1] = parallel_profile()
     for role, route in zip(cfg["roles"], cfg["routes"]):
         role["route"] = route["id"] = ROLES[route["profile"]]
-        route["output_cap"] = 32768
+        route["output_cap"] = opencode_compat.OUTPUT_CAPS[route["id"]]
     path.write_bytes(json.dumps(cfg).encode())
     argv[3] = hashlib.sha256(path.read_bytes()).hexdigest()
     argv[5] = "90"
@@ -208,7 +208,8 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
                         self.assertIs(request.get("stream"), True)
                         self.assertTrue(request.get("reasoning_effort") == "high")
                         self.assertEqual(request.get("max_tokens",
-                                                     request.get("max_completion_tokens")), 32768)
+                                                     request.get("max_completion_tokens")),
+                                         opencode_compat.OUTPUT_CAPS[route])
                         self.assertTrue(any(t.get("function", {}).get("name") == "skill"
                                             for t in request.get("tools", [])))
                         if not replies:
