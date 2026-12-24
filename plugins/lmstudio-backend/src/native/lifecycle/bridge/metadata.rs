@@ -1,0 +1,344 @@
+use crate::native::{lifecycle::detail, wire};
+use modelrelay_plugin_sdk::{
+    EmptyParams,
+    backend::{
+        DiscoverModelsParams, DiscoverModelsReply, DiscoveredModel, StarterPreset,
+        StarterPresetsReply, StarterProfileSpec, StarterRoleSpec, StarterRouteSpec,
+    },
+    settings::{FieldKind, SettingField, SettingsSchemaReply, SettingsSection},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{net::SocketAddr, time::Instant};
+
+pub(in crate::native) fn allowed(endpoint: SocketAddr, remote: bool) -> bool {
+    endpoint.port() != 0
+        && !endpoint.ip().is_unspecified()
+        && (remote || endpoint.ip().is_loopback())
+}
+
+pub(super) fn query(method: &str, raw: &str) -> Result<Value, Option<String>> {
+    match method {
+        "discover_models" => {
+            serde_json::to_value(discover(serde_json::from_str(raw).map_err(|_| None)?)?)
+        }
+        "settings_schema" => {
+            serde_json::from_str::<EmptyParams>(raw).map_err(|_| None)?;
+            serde_json::to_value(schema())
+        }
+        "starter_presets" => {
+            serde_json::from_str::<EmptyParams>(raw).map_err(|_| None)?;
+            serde_json::to_value(presets().map_err(|_| detail("invalid starter configuration"))?)
+        }
+        _ => return Err(None),
+    }
+    .map_err(|_| None)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Download {
+    model_key: String,
+    #[serde(rename = "type")]
+    kind: String,
+    device_identifier: Value,
+    display_name: Option<String>,
+    size_bytes: Option<u64>,
+}
+
+fn discover(params: DiscoverModelsParams) -> Result<DiscoverModelsReply, Option<String>> {
+    if !allowed(params.endpoint, params.allow_remote_backend) {
+        return Err(detail("invalid catalog endpoint"));
+    }
+    let until = Instant::now() + wire::TIMEOUT;
+    let mut catalog = wire::connect_namespace(params.endpoint, "system")
+        .map_err(|_| detail("catalog connection failed"))?;
+    *catalog.deadline() = until;
+    let result = catalog
+        .rpc("listDownloadedModels", None)
+        .map_err(|_| detail("catalog query failed"))?;
+    parse_catalog(result)
+}
+
+fn parse_catalog(result: Value) -> Result<DiscoverModelsReply, Option<String>> {
+    let invalid = || detail("invalid catalog response");
+    let items: Vec<Download> = serde_json::from_value(result).map_err(|_| invalid())?;
+    let mut models = Vec::new();
+    for item in items {
+        if item.model_key.trim().is_empty()
+            || item.kind.trim().is_empty()
+            || !(item.device_identifier.is_null() || item.device_identifier.is_string())
+        {
+            return Err(invalid());
+        }
+        if item.kind == "llm" && item.device_identifier.is_null() {
+            models.push(DiscoveredModel {
+                display_name: item
+                    .display_name
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| item.model_key.clone()),
+                key: item.model_key,
+                kind: item.kind,
+                size_bytes: item.size_bytes,
+            });
+        }
+    }
+    Ok(DiscoverModelsReply { models })
+}
+
+fn schema() -> SettingsSchemaReply {
+    let integer = |max| FieldKind::Integer {
+        min: Some(1),
+        max,
+        step: Some(1),
+        unit: None,
+    };
+    let float = |max| FieldKind::Float {
+        min: Some(0.),
+        max,
+        step: None,
+        unit: None,
+    };
+    let field = |key: &str, label: &str, help: &str, kind, advanced| SettingField {
+        key: key.into(),
+        label: label.into(),
+        help: Some(help.into()),
+        advanced,
+        required: true,
+        kind,
+        default_value: None,
+    };
+    SettingsSchemaReply {
+        sections: vec![
+            SettingsSection {
+                id: "load".into(),
+                title: "Model loading".into(),
+                description: Some(
+                    "Operator sessions require a reviewed combination of load settings.".into(),
+                ),
+                fields: vec![
+                    field(
+                        "llm.load.contextLength",
+                        "Context length",
+                        "Tokens available for input and output.",
+                        integer(Some(524288)),
+                        false,
+                    ),
+                    field(
+                        "llm.load.numParallelSessions",
+                        "Parallel sessions",
+                        "Match the profile concurrency limit.",
+                        integer(Some(4)),
+                        false,
+                    ),
+                    field(
+                        "llm.load.useUnifiedKvCache",
+                        "Unified KV cache",
+                        "Required for concurrent sessions.",
+                        FieldKind::Boolean,
+                        false,
+                    ),
+                    field(
+                        "llm.load.numCpuExpertLayersRatio",
+                        "CPU expert fraction",
+                        "Fraction of expert layers assigned to the CPU.",
+                        float(Some(1.)),
+                        true,
+                    ),
+                    field(
+                        "llm.load.llama.cpuThreadPoolSize",
+                        "CPU threads",
+                        "Reviewed profiles use eight load threads.",
+                        integer(None),
+                        true,
+                    ),
+                ],
+            },
+            SettingsSection {
+                id: "prediction".into(),
+                title: "Prediction".into(),
+                description: None,
+                fields: vec![
+                    field(
+                        "llm.prediction.temperature",
+                        "Temperature",
+                        "Higher values increase sampling randomness.",
+                        float(None),
+                        false,
+                    ),
+                    field(
+                        "llm.prediction.topPSampling",
+                        "Top P",
+                        "Cumulative probability cutoff when enabled.",
+                        float(Some(1.)),
+                        false,
+                    ),
+                    field(
+                        "llm.prediction.topKSampling",
+                        "Top K",
+                        "Number of candidate tokens retained.",
+                        integer(None),
+                        true,
+                    ),
+                ],
+            },
+        ],
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Fields {
+    fields: Vec<Field>,
+}
+#[derive(Serialize, Deserialize)]
+struct Field {
+    key: String,
+    value: Value,
+}
+#[derive(Serialize, Deserialize)]
+struct Settings {
+    load: Fields,
+    prediction: Fields,
+}
+#[derive(Serialize, Deserialize)]
+struct Checked<T> {
+    checked: bool,
+    value: T,
+}
+fn checked(value: impl Serialize) -> serde_json::Result<Value> {
+    serde_json::to_value(Checked {
+        checked: true,
+        value,
+    })
+}
+
+fn profile(
+    id: &str,
+    native: &str,
+    context: u32,
+    max_parallel: u32,
+    switch_grace_ms: u64,
+) -> serde_json::Result<StarterProfileSpec> {
+    let mut load: Fields = serde_json::from_str(native)?;
+    let mut template = Value::Null;
+    for field in &mut load.fields {
+        match field.key.as_str() {
+            "llm.load.contextLength" => field.value = context.into(),
+            "llm.load.numParallelSessions" => field.value = max_parallel.into(),
+            "llm.load.promptTemplate" => template = field.value.clone(),
+            _ => (),
+        }
+    }
+    load.fields.push(Field {
+        key: "llm.load.llama.cpuThreadPoolSize".into(),
+        value: 8.into(),
+    });
+    template["stopStrings"] = Value::Array(Vec::new());
+    let prediction = Fields {
+        fields: [
+            ("temperature", 1.into()),
+            ("promptTemplate", template),
+            ("llama.cpuThreads", 12.into()),
+            ("vision.userMaxImageDimensionPixels", checked(2048)?),
+            ("vision.ignoreModelPreferredMaxImageDimension", false.into()),
+            ("topKSampling", 20.into()),
+            ("topPSampling", checked(0.95)?),
+            ("minPSampling", checked(0)?),
+            ("reasoning.budgetTokens", checked(8192)?),
+        ]
+        .into_iter()
+        .map(|(name, value)| Field {
+            key: format!("llm.prediction.{name}"),
+            value,
+        })
+        .collect(),
+    };
+    Ok(StarterProfileSpec {
+        id: id.into(),
+        context,
+        max_parallel,
+        unified_kv_cache: true,
+        switch_grace_ms,
+        settings: serde_json::to_value(Settings { load, prediction })?,
+    })
+}
+
+pub(in crate::native) fn presets() -> serde_json::Result<StarterPresetsReply> {
+    Ok(StarterPresetsReply{presets:vec![StarterPreset{
+        id:"dual-architect-developer".into(),name:"Dual-Profile (Architect 512K + Developer 128K/2)".into(),
+        description:"Select one compatible local model for both profiles. Coordinator and Developer share two sessions.".into(),
+        profiles:vec![
+            profile("architect",include_str!("../../../../fixtures/architect-sdk-native.json"),524288,1,2000)?,
+            profile("developer",include_str!("../../../../fixtures/developer-sdk-native.json"),131072,2,1500)?,
+        ],
+        routes:[("architect",None,32768),("developer",Some(114688),16384)].into_iter().map(|(id,input_limit,output_cap)|StarterRouteSpec{id:id.into(),profile:id.into(),input_limit,output_cap}).collect(),
+        roles:[("architect","architect"),("coordinator","developer"),("developer","developer")].into_iter().map(|(id,route)|StarterRoleSpec{id:id.into(),route:route.into()}).collect()
+    }]})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::net::TcpListener;
+
+    #[test]
+    fn schema_has_typed_sections() {
+        let reply: SettingsSchemaReply =
+            serde_json::from_value(query("settings_schema", "{}").unwrap()).unwrap();
+        assert_eq!(reply.sections.len(), 2);
+        for section in reply.sections {
+            assert!(!section.fields.is_empty());
+            for field in section.fields {
+                assert!(field.key.starts_with(&format!("llm.{}.", section.id)));
+                assert!(!field.label.is_empty() && field.help.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_only_lists_local_llms() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let peer = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(wire::TIMEOUT)).unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            ws.read().unwrap();
+            ws.send(json!({"success":true}).to_string().into()).unwrap();
+            let request: Value =
+                serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(
+                request,
+                json!({"type":"rpcCall","callId":0,"endpoint":"listDownloadedModels"})
+            );
+            ws.send(json!({"type":"rpcResult","callId":0,"result":[
+                {"modelKey":"one","type":"llm","deviceIdentifier":null,"displayName":"One","sizeBytes":123},
+                {"modelKey":"two","type":"llm","deviceIdentifier":null},
+                {"modelKey":"remote","type":"llm","deviceIdentifier":"elsewhere"},
+                {"modelKey":"embed","type":"embedding","deviceIdentifier":null}
+            ]}).to_string().into()).unwrap();
+        });
+        let result = query("discover_models", &json!({"endpoint":endpoint}).to_string());
+        peer.join().unwrap();
+        assert_eq!(
+            result.unwrap(),
+            json!({"models":[{"key":"one","kind":"llm","display_name":"One","size_bytes":123},{"key":"two","kind":"llm","display_name":"two"}]})
+        );
+    }
+
+    #[test]
+    fn discovery_fails_closed() {
+        assert_eq!(
+            query("discover_models", r#"{"endpoint":"192.0.2.1:1234"}"#),
+            Err(detail("invalid catalog endpoint"))
+        );
+        assert_eq!(
+            parse_catalog(json!([{"modelKey":"private","type":"llm"}])),
+            Err(detail("invalid catalog response"))
+        );
+        assert!(allowed("192.0.2.1:1234".parse().unwrap(), true));
+        assert!(!allowed("[::]:1234".parse().unwrap(), true));
+        assert!(!allowed("127.0.0.1:0".parse().unwrap(), false));
+    }
+}

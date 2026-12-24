@@ -130,7 +130,10 @@ pub(crate) fn registry_from_dir(plugins: &Path, backend_only: bool) -> Result<Re
         }
         let m: Manifest = serde_json::from_slice(&read(&child(&dir, "plugin.json")?, 16384)?)
             .map_err(|_| Error::Manifest)?;
-        let known_kind = matches!(m.kind.as_str(), "backend" | "provider" | "skill_binding");
+        let known_kind = matches!(
+            m.kind.as_str(),
+            "backend" | "provider" | "skill_binding" | "platform"
+        );
         if !known_kind {
             return Err(Error::Manifest);
         }
@@ -250,7 +253,11 @@ fn index<T>(items: &[T], key: impl Fn(&T) -> &str) -> Result<BTreeMap<&str, &T>>
 }
 
 impl Config {
-    pub fn load(root: &Path, registry: &Registry) -> Result<Self> {
+    pub fn load_with_options(
+        root: &Path,
+        registry: &Registry,
+        allow_remote_backend: bool,
+    ) -> Result<Self> {
         let base = root.canonicalize().map_err(|_| Error::File)?;
         let c: Self = serde_json::from_slice(&read(&child(&base, "relay.json")?, 262144)?)
             .map_err(|_| Error::Config)?;
@@ -264,7 +271,12 @@ impl Config {
         index(&c.roles, |r| &r.id)?;
         for backend in &c.backends {
             let plugin = registry.get(&backend.plugin).ok_or(Error::Disabled)?;
-            if !backend.endpoint.ip().is_loopback() || backend.endpoint.port() == 0 {
+            let endpoint_ok = if allow_remote_backend {
+                !backend.endpoint.ip().is_unspecified() && backend.endpoint.port() != 0
+            } else {
+                backend.endpoint.ip().is_loopback() && backend.endpoint.port() != 0
+            };
+            if !endpoint_ok {
                 return Err(Error::Endpoint);
             }
             if executable_hash(&plugin.path)? != backend.sha256 {

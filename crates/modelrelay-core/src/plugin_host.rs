@@ -87,7 +87,7 @@ pub fn load_pins(plugins_dir: &Path) -> Result<PinsFile> {
         if !valid_id(id)
             || !matches!(
                 entry.kind.as_str(),
-                "backend" | "provider" | "skill_binding"
+                "backend" | "provider" | "skill_binding" | "platform"
             )
             || !is_hex64(&entry.manifest_sha256)
             || !is_hex64(&entry.executable_sha256)
@@ -96,6 +96,73 @@ pub fn load_pins(plugins_dir: &Path) -> Result<PinsFile> {
         }
     }
     Ok(pins)
+}
+
+/// Inert metadata for a pinned plugin verified against `plugins/pins.json` without executing it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedPluginInfo {
+    pub id: String,
+    pub kind: String,
+    pub executable: String,
+    pub manifest_sha256: String,
+    pub executable_sha256: String,
+    pub capabilities: Vec<String>,
+}
+
+fn read_verified_manifest(
+    base: &Path,
+    plugin_id: &str,
+    pin: &PinEntry,
+) -> Result<(PathBuf, PluginManifest)> {
+    let dir = checked_child(base, plugin_id)?;
+    let manifest_path = checked_child(&dir, "plugin.json")?;
+    if executable_hash(&manifest_path)? != pin.manifest_sha256 {
+        return Err(Error::Integrity);
+    }
+    let manifest: PluginManifest = serde_json::from_slice(&read_bounded(&manifest_path, 16_384)?)
+        .map_err(|_| Error::Manifest)?;
+    let mut seen = BTreeSet::new();
+    if manifest.id != plugin_id
+        || manifest.schema != 1
+        || manifest.kind != pin.kind
+        || manifest.host != 1
+        || manifest.min != 1
+        || manifest.max < 1
+        || manifest.capabilities.is_empty()
+        || !manifest
+            .capabilities
+            .iter()
+            .all(|c| valid_id(c) && seen.insert(c.as_str()))
+    {
+        return Err(Error::Manifest);
+    }
+    if !manifest
+        .executable
+        .strip_suffix(".exe")
+        .is_some_and(valid_id)
+    {
+        return Err(Error::Path);
+    }
+    Ok((dir, manifest))
+}
+
+/// Inspect all pinned plugins in `plugins/pins.json` without executing any plugin binary.
+pub fn list_pinned_plugins(plugins_dir: &Path) -> Result<Vec<PinnedPluginInfo>> {
+    let base = plugins_dir.canonicalize().map_err(|_| Error::File)?;
+    let pins = load_pins(&base)?;
+    let mut out = Vec::with_capacity(pins.plugins.len());
+    for (id, pin) in &pins.plugins {
+        let (_, manifest) = read_verified_manifest(&base, id, pin)?;
+        out.push(PinnedPluginInfo {
+            id: manifest.id,
+            kind: manifest.kind,
+            executable: manifest.executable,
+            manifest_sha256: pin.manifest_sha256.clone(),
+            executable_sha256: pin.executable_sha256.clone(),
+            capabilities: manifest.capabilities,
+        });
+    }
+    Ok(out)
 }
 
 /// If exactly one enabled plugin of `kind` exists in `pins.json`, return its ID.
@@ -117,6 +184,29 @@ pub fn sole_enabled_plugin(plugins_dir: &Path, kind: &str) -> Result<String> {
     }
 }
 
+/// If exactly one pinned non-backend plugin advertises `cap`, return its ID.
+/// Otherwise fail closed (`Error::Disabled` if none, `Error::Duplicate` if multiple).
+pub fn sole_plugin_with_capability(plugins_dir: &Path, cap: &str) -> Result<String> {
+    let plugins = list_pinned_plugins(plugins_dir)?;
+    let mut matches: Vec<String> = plugins
+        .into_iter()
+        .filter(|p| p.kind != "backend" && p.capabilities.iter().any(|c| c == cap))
+        .map(|p| p.id)
+        .collect();
+    if matches.len() == 1 {
+        Ok(matches.remove(0))
+    } else if matches.is_empty() {
+        Err(Error::Disabled)
+    } else {
+        Err(Error::Duplicate)
+    }
+}
+
+enum KindPolicy<'a> {
+    Exact(&'a str),
+    NonBackend,
+}
+
 pub struct PluginClient {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -132,48 +222,66 @@ impl PluginClient {
         expected_kind: &str,
         required_caps: &[&str],
     ) -> Result<Self> {
+        Self::start_with_policy(
+            plugins_dir,
+            plugin_id,
+            KindPolicy::Exact(expected_kind),
+            required_caps,
+        )
+    }
+
+    /// Start any pinned non-backend integration plugin (`provider`, `skill_binding`, `platform`)
+    /// that advertises all `required_caps`. Strictly refuses `kind: "backend"`.
+    pub fn start_integration(
+        plugins_dir: &Path,
+        plugin_id: &str,
+        required_caps: &[&str],
+    ) -> Result<Self> {
+        Self::start_with_policy(
+            plugins_dir,
+            plugin_id,
+            KindPolicy::NonBackend,
+            required_caps,
+        )
+    }
+
+    /// Start a pinned `backend` plugin for short-lived read-only queries (`settings_schema`,
+    /// `discover_models`, `starter_presets`, `validate`) without entering lifecycle supervision.
+    pub fn start_backend_query(
+        plugins_dir: &Path,
+        plugin_id: &str,
+        required_caps: &[&str],
+    ) -> Result<Self> {
+        Self::start_with_policy(
+            plugins_dir,
+            plugin_id,
+            KindPolicy::Exact("backend"),
+            required_caps,
+        )
+    }
+
+    fn start_with_policy(
+        plugins_dir: &Path,
+        plugin_id: &str,
+        policy: KindPolicy<'_>,
+        required_caps: &[&str],
+    ) -> Result<Self> {
         if !valid_id(plugin_id) {
             return Err(Error::Config);
         }
         let base = plugins_dir.canonicalize().map_err(|_| Error::File)?;
         let pins = load_pins(&base)?;
         let pin = pins.plugins.get(plugin_id).ok_or(Error::Disabled)?;
-        if pin.kind != expected_kind {
-            return Err(Error::Unsupported);
+        match policy {
+            KindPolicy::Exact(expected) if pin.kind != expected => return Err(Error::Unsupported),
+            KindPolicy::NonBackend if pin.kind == "backend" => return Err(Error::Unsupported),
+            _ => (),
         }
-        let dir = checked_child(&base, plugin_id)?;
-        let manifest_path = checked_child(&dir, "plugin.json")?;
-        if executable_hash(&manifest_path)? != pin.manifest_sha256 {
-            return Err(Error::Integrity);
-        }
-        let manifest: PluginManifest =
-            serde_json::from_slice(&read_bounded(&manifest_path, 16_384)?)
-                .map_err(|_| Error::Manifest)?;
-        let mut seen = BTreeSet::new();
-        if manifest.id != plugin_id
-            || manifest.schema != 1
-            || manifest.kind != expected_kind
-            || manifest.host != 1
-            || manifest.min != 1
-            || manifest.max < 1
-            || !manifest
-                .capabilities
-                .iter()
-                .all(|c| valid_id(c) && seen.insert(c.as_str()))
-        {
-            return Err(Error::Manifest);
-        }
+        let (dir, manifest) = read_verified_manifest(&base, plugin_id, pin)?;
         for cap in required_caps {
-            if !seen.contains(*cap) {
+            if !manifest.capabilities.iter().any(|c| c == cap) {
                 return Err(Error::Unsupported);
             }
-        }
-        if !manifest
-            .executable
-            .strip_suffix(".exe")
-            .is_some_and(valid_id)
-        {
-            return Err(Error::Path);
         }
         let exe_path = checked_child(&dir, &manifest.executable)?;
         if !exe_path.is_file() {
@@ -283,5 +391,102 @@ fn read_frames(mut stdout: ChildStdout, tx: mpsc::Sender<Result<Vec<u8>>>) {
         if tx.send(Ok(body)).is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "modelrelay-plugin-host-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn platform_kind_capability_inspection_and_backend_segregation() {
+        let root = temp_dir("platform");
+        let plugins = root.join("plugins");
+        let t3_dir = plugins.join("t3-code");
+        let be_dir = plugins.join("lmstudio");
+        fs::create_dir_all(&t3_dir).unwrap();
+        fs::create_dir_all(&be_dir).unwrap();
+
+        let t3_exe = t3_dir.join("t3-code.exe");
+        let be_exe = be_dir.join("lmstudio-backend.exe");
+        fs::write(&t3_exe, b"fake-t3-exe").unwrap();
+        fs::write(&be_exe, b"fake-be-exe").unwrap();
+
+        let t3_manifest = t3_dir.join("plugin.json");
+        fs::write(
+            &t3_manifest,
+            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","executable":"t3-code.exe","min":1,"max":1,"capabilities":["skill_binding","mcp_config"]}"#,
+        )
+        .unwrap();
+        let be_manifest = be_dir.join("plugin.json");
+        fs::write(
+            &be_manifest,
+            r#"{"schema":1,"host":1,"kind":"backend","id":"lmstudio","executable":"lmstudio-backend.exe","min":1,"max":1,"capabilities":["validate","inspect","lifecycle","settings_schema"]}"#,
+        )
+        .unwrap();
+
+        let mut map = BTreeMap::new();
+        map.insert(
+            "t3-code".to_owned(),
+            PinEntry {
+                kind: "platform".to_owned(),
+                manifest_sha256: executable_hash(&t3_manifest).unwrap(),
+                executable_sha256: executable_hash(&t3_exe).unwrap(),
+            },
+        );
+        map.insert(
+            "lmstudio".to_owned(),
+            PinEntry {
+                kind: "backend".to_owned(),
+                manifest_sha256: executable_hash(&be_manifest).unwrap(),
+                executable_sha256: executable_hash(&be_exe).unwrap(),
+            },
+        );
+        fs::write(
+            plugins.join("pins.json"),
+            serde_json::to_vec(&PinsFile {
+                schema: 1,
+                plugins: map,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        let listed = list_pinned_plugins(&plugins).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(
+            sole_plugin_with_capability(&plugins, "skill_binding").unwrap(),
+            "t3-code"
+        );
+        assert_eq!(
+            sole_plugin_with_capability(&plugins, "mcp_config").unwrap(),
+            "t3-code"
+        );
+        // Backend capabilities are excluded from non-backend capability resolution.
+        assert_eq!(
+            sole_plugin_with_capability(&plugins, "settings_schema"),
+            Err(Error::Disabled)
+        );
+        // start_integration must refuse kind == "backend" fail-closed.
+        assert!(matches!(
+            PluginClient::start_integration(&plugins, "lmstudio", &["settings_schema"]),
+            Err(Error::Unsupported)
+        ));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

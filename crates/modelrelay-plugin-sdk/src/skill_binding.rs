@@ -1,11 +1,17 @@
 //! Shared typed contracts and base runner for `skill_binding` plugins (`kind: "skill_binding"`).
 use crate::{
-    EmptyParams,
     framing::{self, COMPACT_MAX_FRAME},
     manifest::{HelloParams, HelloReply},
 };
 use serde::{Deserialize, Serialize};
 use std::io;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BindingParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_dir: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +25,9 @@ pub struct SkillBindingPayload {
 pub trait SkillBindingPlugin {
     fn id(&self) -> &'static str;
     fn binding(&self) -> Result<SkillBindingPayload, &'static str>;
+    fn binding_for(&self, _skills_dir: Option<&str>) -> Result<SkillBindingPayload, &'static str> {
+        self.binding()
+    }
 }
 
 /// Run a `SkillBindingPlugin` over the standard ModelRelay length-prefixed JSON stdio transport.
@@ -54,9 +63,9 @@ pub fn serve_skill_binding<P: SkillBindingPlugin>(plugin: &P) -> io::Result<()> 
                 }
             },
             "binding" if !is_hello => {
-                let res = serde_json::from_str::<EmptyParams>(req.params.get())
+                let res = serde_json::from_str::<BindingParams>(req.params.get())
                     .map_err(|_| "invalid binding parameters")
-                    .and_then(|_| plugin.binding());
+                    .and_then(|p| plugin.binding_for(p.skills_dir.as_deref()));
                 match res {
                     Ok(payload) => {
                         framing::write_result(&mut output, id, payload)?;

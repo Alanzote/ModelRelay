@@ -1,4 +1,5 @@
 //! Map the same simulation calls used by the HTTP scheduler to the isolated controller.
+pub(in crate::native) mod metadata;
 use super::super::adapter::Adapter;
 use super::super::wire::ResidentCheck;
 use super::{Change, Controller, Profile, State, detail};
@@ -123,6 +124,15 @@ pub(crate) fn serve() -> io::Result<()> {
                     ) =>
             {
                 serde_json::to_value(Adapter::hello()).map_err(|_| None)
+            }
+            method @ ("settings_schema" | "discover_models" | "starter_presets")
+                if previous > 0
+                    && Adapter::hello()
+                        .capabilities
+                        .iter()
+                        .any(|cap| cap == method) =>
+            {
+                metadata::query(method, raw)
             }
             "validate" if previous > 0 && profiles.len() < 128 => Profile::parse(raw)
                 .and_then(|p| {

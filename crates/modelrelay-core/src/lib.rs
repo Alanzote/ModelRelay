@@ -85,6 +85,7 @@ pub struct Supervisor {
     session: Option<Session>,
     verified: bool,
     timeout: Duration,
+    allow_remote_backend: bool,
 }
 impl Supervisor {
     pub fn open(root: &Path, timeout: Duration) -> Result<Self> {
@@ -98,8 +99,17 @@ impl Supervisor {
         plugins_dir: &Path,
         timeout: Duration,
     ) -> Result<Self> {
+        Self::open_with_options(config_root, plugins_dir, timeout, false)
+    }
+
+    pub fn open_with_options(
+        config_root: &Path,
+        plugins_dir: &Path,
+        timeout: Duration,
+        allow_remote_backend: bool,
+    ) -> Result<Self> {
         let mut plugins = registry_from_dir(plugins_dir, true)?;
-        let config = Config::load(config_root, &plugins)?;
+        let config = Config::load_with_options(config_root, &plugins, allow_remote_backend)?;
         if timeout.is_zero() || timeout > Duration::from_secs(30) || config.backends.len() != 1 {
             return Err(Error::Config);
         }
@@ -113,6 +123,7 @@ impl Supervisor {
             session: None,
             verified: false,
             timeout,
+            allow_remote_backend,
         })
     }
     pub fn status(&self) -> Status<'_> {

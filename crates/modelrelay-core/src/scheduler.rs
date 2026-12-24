@@ -594,6 +594,7 @@ impl Scheduler {
                             exclusive_use: true,
                             identifier_unload_race: true,
                             experimental_idle: true,
+                            allow_remote_backend: host.allow_remote_backend,
                         },
                     )
                     .map_err(|err| {

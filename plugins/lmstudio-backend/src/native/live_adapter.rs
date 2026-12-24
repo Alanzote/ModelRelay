@@ -7,7 +7,7 @@ use modelrelay_plugin_sdk::{
 };
 use serde_json::Value;
 use std::{
-    net::{Ipv4Addr, SocketAddr},
+    net::SocketAddr,
     time::{Duration, Instant},
 };
 
@@ -142,6 +142,9 @@ impl Adapter {
                 "validate".to_owned(),
                 "inspect".to_owned(),
                 "lifecycle".to_owned(),
+                "settings_schema".into(),
+                "discover_models".into(),
+                "starter_presets".into(),
             ],
         }
     }
@@ -164,6 +167,7 @@ impl Adapter {
                 }
                 let b = OperatorBeginParams {
                     endpoint: q.endpoint,
+                    allow_remote_backend: false,
                     exclusive_use: q.exclusive_use,
                     identifier_unload_race: q.identifier_unload_race,
                     experimental_idle: q.experimental_idle,
@@ -182,8 +186,7 @@ impl Adapter {
         if !b.exclusive_use
             || !b.identifier_unload_race
             || !b.experimental_idle
-            || b.endpoint.ip() != Ipv4Addr::LOCALHOST
-            || b.endpoint.port() == 0
+            || !super::lifecycle::bridge::metadata::allowed(b.endpoint, b.allow_remote_backend)
             || a.model != d.model
             || a.load == d.load
             || !reviewed(a)
@@ -236,5 +239,56 @@ impl Adapter {
             op,
             self.limits.map_or(deadline, |(end, _)| end.min(deadline)),
         ))
+    }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn profiles() -> Vec<Profile> {
+        let reply = super::super::lifecycle::bridge::metadata::presets().unwrap();
+        assert!(
+            serde_json::to_vec(&reply).unwrap().len() + 128
+                < modelrelay_plugin_sdk::framing::COMPACT_MAX_FRAME
+        );
+        reply.presets[0]
+            .profiles
+            .iter()
+            .map(|p| {
+                Profile::parse(
+                    &json!({"model":"local","context":p.context,"settings":p.settings,
+                "max_parallel":p.max_parallel,"unified_kv_cache":p.unified_kv_cache})
+                    .to_string(),
+                )
+                .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn starter_profiles_pass_review() {
+        let profiles = profiles();
+        assert_eq!(profiles.len(), 2);
+        for p in profiles {
+            assert!(reviewed(&p));
+            assert_eq!(
+                p.prediction["llm.prediction.promptTemplate"]["jinjaPromptTemplate"],
+                p.load["llm.load.promptTemplate"]["jinjaPromptTemplate"]
+            );
+        }
+    }
+
+    #[test]
+    fn operator_rejects_unauthorized_endpoints_before_connecting() {
+        let profiles = profiles();
+        for (endpoint, remote) in [("192.0.2.1:1234", false), ("0.0.0.0:1234", true)] {
+            let params = json!({"endpoint":endpoint,"allow_remote_backend":remote,"experimental_idle":true,"exclusive_use":true,"identifier_unload_race":true});
+            assert_eq!(
+                Adapter::new().setup("operator_begin", &profiles, &params.to_string()),
+                Err(None)
+            );
+        }
     }
 }

@@ -17,6 +17,7 @@ default-members = [
 exclude = [
     "plugins/lmstudio-backend",
     "plugins/opencode-provider",
+    "plugins/t3-code",
     "plugins/t3-opencode-binding",
     "tests/fixtures/mock-backend",
 ]

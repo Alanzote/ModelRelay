@@ -67,6 +67,77 @@ pub struct OperatorBeginParams {
     pub exclusive_use: bool,
     pub identifier_unload_race: bool,
     pub experimental_idle: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_remote_backend: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoverModelsParams {
+    pub endpoint: SocketAddr,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_remote_backend: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveredModel {
+    pub key: String,
+    pub display_name: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoverModelsReply {
+    pub models: Vec<DiscoveredModel>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StarterProfileSpec {
+    pub id: String,
+    pub context: u32,
+    pub max_parallel: u32,
+    pub unified_kv_cache: bool,
+    pub switch_grace_ms: u64,
+    pub settings: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StarterRouteSpec {
+    pub id: String,
+    pub profile: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_limit: Option<u32>,
+    pub output_cap: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StarterRoleSpec {
+    pub id: String,
+    pub route: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StarterPreset {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub profiles: Vec<StarterProfileSpec>,
+    pub routes: Vec<StarterRouteSpec>,
+    pub roles: Vec<StarterRoleSpec>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StarterPresetsReply {
+    pub presets: Vec<StarterPreset>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

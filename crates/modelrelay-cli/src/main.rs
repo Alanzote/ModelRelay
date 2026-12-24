@@ -80,13 +80,19 @@ fn format_status_text(s: &control::Status) -> String {
     } else {
         String::new()
     };
+    let remote_suffix = if !s.backend.ip().is_loopback() {
+        " (remote backend - unencrypted)"
+    } else {
+        ""
+    };
     let mut text = format!(
-        "Run {} (PID {}) | {}\nListener http://{} | backend http://{} | stop owned desktop or listener on Stop: {}\nLast verified profile: {} (current residency unknown){}\nActive {} | queued {} | blocked {}{} | draining {}{}",
+        "Run {} (PID {}) | {}\nListener http://{} | backend http://{}{} | stop owned desktop or listener on Stop: {}\nLast verified profile: {} (current residency unknown){}\nActive {} | queued {} | blocked {}{} | draining {}{}",
         s.run_id,
         s.pid,
         s.mode,
         s.listener,
         s.backend,
+        remote_suffix,
         s.desktop_close,
         s.last_verified_profile.as_deref().unwrap_or("none"),
         phase,

@@ -293,6 +293,8 @@ fn preset(base: &Path) -> Result<([File; 2], String, Pins, Preset)> {
 #[serde(deny_unknown_fields)]
 struct Pins {
     relay_sha256: String,
+    #[serde(default)]
+    allow_remote_backend: bool,
     #[serde(default, deserialize_with = "desktop::present")]
     desktop: Option<desktop::Desktop>,
 }
@@ -320,9 +322,17 @@ struct Preset {
 
 impl Preset {
     fn verify(live_root: &Path, plugins_root: &Path, pins: &Pins) -> Result<Self> {
+        if pins.allow_remote_backend && pins.desktop.is_some() {
+            return Err(Error::Config);
+        }
         let plugin_pins = load_pins(plugins_root)?;
         let relay = pin_image(&checked(live_root, "relay.json")?, &pins.relay_sha256)?;
-        let host = Supervisor::open_with_plugins(live_root, plugins_root, Duration::from_secs(15))?;
+        let host = Supervisor::open_with_options(
+            live_root,
+            plugins_root,
+            Duration::from_secs(15),
+            pins.allow_remote_backend,
+        )?;
         let backend = &host.config.backends[0];
         let pin = plugin_pins
             .plugins
@@ -344,8 +354,13 @@ impl Preset {
                 .and_then(|n| n.to_str())
                 .ok_or(Error::Path)?,
         )?;
+        let endpoint_ok = if pins.allow_remote_backend {
+            !backend.endpoint.ip().is_unspecified()
+        } else {
+            backend.endpoint.ip().is_loopback()
+        };
         if host.plugin.path != image
-            || backend.endpoint.ip() != std::net::Ipv4Addr::LOCALHOST
+            || !endpoint_ok
             || !host
                 .plugin
                 .manifest
@@ -515,7 +530,7 @@ pub async fn run_guarded(
     let _image = pin_image(&exe, &executable_hash(&exe)?)?;
     let (_guard,digest,pins,preset) = preset(base).inspect_err(|_| eprintln!("Missing or invalid operator configuration, unsafe path or hash mismatch. Restore the reviewed config/ (pins.json, relay.json) and plugins/ (pins.json and pinned lifecycle backend plugin) folders beside modelrelay.exe. Omit desktop.launch_args or supply an array of long flags."))?;
     let backend = &preset.host.config.backends[0];
-    if port == backend.endpoint.port() {
+    if backend.endpoint.ip().is_loopback() && port == backend.endpoint.port() {
         eprintln!("Listener and backend must use different ports. Choose another --port.");
         return Err(Error::Endpoint);
     }
@@ -540,8 +555,13 @@ pub async fn run_guarded(
             )
         })?;
     if doctor {
+        let remote_tag = if !backend.endpoint.ip().is_loopback() {
+            " [remote backend (unencrypted) — trusted LAN/VPN only]"
+        } else {
+            ""
+        };
         let mut preview = format!(
-            "Supervised live listener http://{address} | backend {} at {}\nPlugin {} SHA-256 {}\nRelay SHA-256 {} | manifest SHA-256 {}",
+            "Supervised live listener http://{address} | backend {} at {}{remote_tag}\nPlugin {} SHA-256 {}\nRelay SHA-256 {} | manifest SHA-256 {}",
             backend.id,
             backend.endpoint,
             backend.plugin,
@@ -674,4 +694,117 @@ pub(crate) fn complete(root: &Path, digest: &str) -> Result<()> {
         &root.join(".modelrelay/qualification-v1/completed.sha256"),
         digest,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "modelrelay-live-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn remote_backend_opt_in_enforces_socket_addr_and_forbids_desktop() {
+        let root = temp_dir("remote");
+        let cfg = root.join("config");
+        let plugins = root.join("plugins");
+        let be = plugins.join("lmstudio");
+        fs::create_dir_all(&cfg).unwrap();
+        fs::create_dir_all(&be).unwrap();
+
+        let cfg = cfg.canonicalize().unwrap();
+        let plugins = plugins.canonicalize().unwrap();
+        let exe = be.join("lmstudio-backend.exe");
+        fs::write(&exe, b"fake-backend").unwrap();
+        let exe_hash = executable_hash(&exe).unwrap();
+        let manifest = be.join("plugin.json");
+        fs::write(
+            &manifest,
+            r#"{"schema":1,"host":1,"kind":"backend","id":"lmstudio","executable":"lmstudio-backend.exe","min":1,"max":1,"capabilities":["validate","inspect","lifecycle"]}"#,
+        )
+        .unwrap();
+        let mut map = BTreeMap::new();
+        map.insert(
+            "lmstudio".to_owned(),
+            PinEntry {
+                kind: "backend".to_owned(),
+                manifest_sha256: executable_hash(&manifest).unwrap(),
+                executable_sha256: exe_hash.clone(),
+            },
+        );
+        fs::write(
+            plugins.join("pins.json"),
+            serde_json::to_vec(&PinsFile {
+                schema: 1,
+                plugins: map,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        let write_relay = |endpoint: &str| {
+            let relay_path = cfg.join("relay.json");
+            fs::write(
+                &relay_path,
+                format!(
+                    r#"{{"schema":1,"backends":[{{"id":"lm","plugin":"lmstudio","sha256":"{exe_hash}","endpoint":"{endpoint}"}}],"models":[{{"id":"m","key":"sample"}}],"profiles":[{{"id":"p","model":"m","backend":"lm","context":8192,"settings":{{}}}}],"routes":[{{"id":"r","profile":"p","output_cap":1024}}],"roles":[{{"id":"developer","route":"r"}}]}}"#
+                ),
+            )
+            .unwrap();
+            executable_hash(&relay_path).unwrap()
+        };
+
+        // 1. Remote endpoint fails closed when allow_remote_backend == false (default).
+        let relay_hash = write_relay("192.168.1.50:1234");
+        let pins_default: Pins =
+            serde_json::from_str(&format!(r#"{{"relay_sha256":"{relay_hash}"}}"#)).unwrap();
+        assert!(!pins_default.allow_remote_backend);
+        assert!(matches!(
+            Preset::verify(&cfg, &plugins, &pins_default),
+            Err(Error::Endpoint)
+        ));
+
+        // 2. Remote endpoint passes when allow_remote_backend == true and desktop is None.
+        let pins_remote: Pins = serde_json::from_str(&format!(
+            r#"{{"relay_sha256":"{relay_hash}","allow_remote_backend":true}}"#
+        ))
+        .unwrap();
+        let verified = Preset::verify(&cfg, &plugins, &pins_remote).unwrap();
+        assert!(verified.host.allow_remote_backend);
+        drop(verified);
+
+        // 3. Unspecified 0.0.0.0 fails even with allow_remote_backend == true.
+        let unspec_hash = write_relay("0.0.0.0:1234");
+        let pins_unspec: Pins = serde_json::from_str(&format!(
+            r#"{{"relay_sha256":"{unspec_hash}","allow_remote_backend":true}}"#
+        ))
+        .unwrap();
+        assert!(matches!(
+            Preset::verify(&cfg, &plugins, &pins_unspec),
+            Err(Error::Endpoint)
+        ));
+
+        // 4. allow_remote_backend == true with desktop policy fails closed with Error::Config.
+        let pins_conflict: Pins = serde_json::from_str(&format!(
+            r#"{{"relay_sha256":"{relay_hash}","allow_remote_backend":true,"desktop":{{"image":"C:\\fake\\app.exe","sha256":"{exe_hash}"}}}}"#
+        ))
+        .unwrap();
+        assert!(matches!(
+            Preset::verify(&cfg, &plugins, &pins_conflict),
+            Err(Error::Config)
+        ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

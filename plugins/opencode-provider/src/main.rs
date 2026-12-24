@@ -8,6 +8,10 @@ use modelrelay_plugin_sdk::provider::{
     ApplyConfigParams, ApplyConfigReply, ConfigLocationReply, ConfigMode, ConfigTarget,
     ProviderFragmentParams, ProviderPlugin, ProviderRouteSpec, SkillsLayoutReply, serve_provider,
 };
+use modelrelay_plugin_sdk::provider::{McpDeliveryMode, McpDeliveryParams};
+use modelrelay_plugin_sdk::settings::{
+    EnumOption, FieldKind, SettingField, SettingValue, SettingsSchemaReply, SettingsSection,
+};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -185,7 +189,79 @@ impl ProviderPlugin for OpenCodeProvider {
     }
 
     fn capabilities(&self) -> &'static [&'static str] {
-        &["provider", "provider_routes", "mcp_config", "skills_layout"]
+        &[
+            "provider",
+            "provider_routes",
+            "mcp_config",
+            "skills_layout",
+            "settings_schema",
+        ]
+    }
+
+    fn mcp_delivery(&self, _params: McpDeliveryParams) -> Result<McpDeliveryMode, &'static str> {
+        Ok(McpDeliveryMode::ManagedFile {
+            location: self.config_location()?,
+        })
+    }
+
+    fn settings_schema(&self) -> Result<SettingsSchemaReply, &'static str> {
+        let choices = |items: &[(&str, &str)]| FieldKind::Enum {
+            options: items
+                .iter()
+                .map(|&(value, label)| EnumOption {
+                    value: value.into(),
+                    label: label.into(),
+                })
+                .collect(),
+        };
+        Ok(SettingsSchemaReply {
+            sections: vec![SettingsSection {
+                id: self.id().into(),
+                title: "OpenCode Provider & MCP".into(),
+                description: None,
+                fields: vec![
+                    SettingField {
+                        key: "target".into(),
+                        label: "Configuration target".into(),
+                        help: None,
+                        required: true,
+                        advanced: false,
+                        kind: choices(&[
+                            ("provider", "Provider"),
+                            ("mcp", "MCP"),
+                            ("all", "Provider and MCP"),
+                        ]),
+                        default_value: Some(SettingValue::String("all".into())),
+                    },
+                    SettingField {
+                        key: "relay_url".into(),
+                        label: "Relay URL".into(),
+                        help: None,
+                        required: true,
+                        advanced: false,
+                        kind: FieldKind::Text {
+                            max_len: Some(256),
+                            placeholder: Some(DEFAULT_RELAY_URL.into()),
+                        },
+                        default_value: Some(SettingValue::String(DEFAULT_RELAY_URL.into())),
+                    },
+                    SettingField {
+                        key: "mcp_role".into(),
+                        label: "MCP role".into(),
+                        help: None,
+                        required: false,
+                        advanced: true,
+                        kind: choices(&[
+                            ("", "All roles"),
+                            ("architect", "Architect"),
+                            ("coordinator", "Coordinator"),
+                            ("developer", "Developer"),
+                        ]),
+                        default_value: Some(SettingValue::String(String::new())),
+                    },
+                ],
+            }],
+        })
     }
 
     fn skills_layout(&self) -> Result<SkillsLayoutReply, &'static str> {
@@ -344,6 +420,55 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_mcp_uses_provider_location() {
+        assert_eq!(
+            OpenCodeProvider.mcp_delivery(Default::default()).unwrap(),
+            McpDeliveryMode::ManagedFile {
+                location: OpenCodeProvider.config_location().unwrap()
+            }
+        );
+    }
+
+    #[test]
+    fn settings_describe_provider_and_mcp() {
+        let schema = OpenCodeProvider.settings_schema().unwrap();
+        let section = &schema.sections[0];
+        assert_eq!(section.id, "opencode");
+        assert_eq!(section.title, "OpenCode Provider & MCP");
+        let [target, url, role] = section.fields.as_slice() else {
+            panic!()
+        };
+        assert_eq!(
+            [target.key.as_str(), url.key.as_str(), role.key.as_str()],
+            ["target", "relay_url", "mcp_role"]
+        );
+        assert_eq!(
+            target.default_value,
+            Some(SettingValue::String("all".into()))
+        );
+        assert_eq!(
+            url.default_value,
+            Some(SettingValue::String(DEFAULT_RELAY_URL.into()))
+        );
+        assert!(
+            matches!(&url.kind, FieldKind::Text { placeholder: Some(p), .. } if p == DEFAULT_RELAY_URL)
+        );
+        assert!(role.advanced && !role.required);
+        for (field, expected) in [
+            (target, vec!["provider", "mcp", "all"]),
+            (role, vec!["", "architect", "coordinator", "developer"]),
+        ] {
+            let FieldKind::Enum { options } = &field.kind else {
+                panic!()
+            };
+            assert_eq!(
+                options.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
 
     fn routes() -> Vec<ProviderRouteSpec> {
         vec![

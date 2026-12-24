@@ -590,7 +590,18 @@ class Pillar2LmStudioBackendPackaging(unittest.TestCase):
 
         self.assertEqual(
             hello(LM_BACKEND),
-            {"plugin": "lmstudio", "version": 1, "capabilities": ["validate", "inspect", "lifecycle"]},
+            {
+                "plugin": "lmstudio",
+                "version": 1,
+                "capabilities": [
+                    "validate",
+                    "inspect",
+                    "lifecycle",
+                    "settings_schema",
+                    "discover_models",
+                    "starter_presets",
+                ],
+            },
         )
         self.assertEqual(
             hello(LM_OBSERVER),

@@ -3,6 +3,7 @@ use crate::{
     EmptyParams,
     framing::{self, DEFAULT_MAX_FRAME},
     manifest::{HelloParams, HelloReply},
+    settings::SettingsSchemaReply,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,6 +82,36 @@ pub struct ApplyConfigReply {
     pub managed_keys: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpDeliveryParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modelrelay_exe: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_role: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum McpDeliveryMode {
+    ManagedFile {
+        location: ConfigLocationReply,
+    },
+    GuidedManual {
+        title: String,
+        steps: Vec<String>,
+        command_args: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snippet_json: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cli_command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verify_hint: Option<String>,
+    },
+}
+
 /// Typed base trait for `provider` plugins. Implement these methods and pass to [`serve_provider`].
 pub trait ProviderPlugin {
     fn id(&self) -> &'static str;
@@ -89,6 +120,16 @@ pub trait ProviderPlugin {
     fn config_location(&self) -> Result<ConfigLocationReply, &'static str>;
     fn provider_fragment(&self, params: ProviderFragmentParams) -> Result<Value, &'static str>;
     fn apply_config(&self, params: ApplyConfigParams) -> Result<ApplyConfigReply, &'static str>;
+
+    fn mcp_delivery(&self, _params: McpDeliveryParams) -> Result<McpDeliveryMode, &'static str> {
+        Ok(McpDeliveryMode::ManagedFile {
+            location: self.config_location()?,
+        })
+    }
+
+    fn settings_schema(&self) -> Result<SettingsSchemaReply, &'static str> {
+        Err("settings_schema not supported")
+    }
 }
 
 /// Run a `ProviderPlugin` over the standard ModelRelay length-prefixed JSON stdio transport.
@@ -167,6 +208,32 @@ pub fn serve_provider<P: ProviderPlugin>(plugin: &P) -> io::Result<()> {
                 match serde_json::from_str::<ApplyConfigParams>(req.params.get())
                     .map_err(|_| "invalid apply_config parameters")
                     .and_then(|p| plugin.apply_config(p))
+                {
+                    Ok(reply) => framing::write_result(&mut output, id, reply)?,
+                    Err(detail) => {
+                        framing::write_rejected(&mut output, id, Some(detail))?;
+                        return Ok(());
+                    }
+                }
+            }
+            "mcp_delivery" if !is_hello && plugin.capabilities().contains(&"mcp_config") => {
+                match serde_json::from_str::<McpDeliveryParams>(req.params.get())
+                    .map_err(|_| "invalid mcp_delivery parameters")
+                    .and_then(|p| plugin.mcp_delivery(p))
+                {
+                    Ok(reply) => framing::write_result(&mut output, id, reply)?,
+                    Err(detail) => {
+                        framing::write_rejected(&mut output, id, Some(detail))?;
+                        return Ok(());
+                    }
+                }
+            }
+            "settings_schema"
+                if !is_hello && plugin.capabilities().contains(&"settings_schema") =>
+            {
+                match serde_json::from_str::<EmptyParams>(req.params.get())
+                    .map_err(|_| "invalid settings_schema parameters")
+                    .and_then(|_| plugin.settings_schema())
                 {
                     Ok(reply) => framing::write_result(&mut output, id, reply)?,
                     Err(detail) => {
