@@ -156,6 +156,23 @@ impl Finding {
         }
     }
 
+    pub fn error_path_op(
+        code: impl Into<String>,
+        path: impl Into<String>,
+        op: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            code: code.into(),
+            severity: "error".into(),
+            path: Some(path.into()),
+            op: Some(op.into()),
+            name: None,
+            reason: Some(reason.into()),
+            seconds: None,
+        }
+    }
+
     pub fn error_name(code: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             code: code.into(),
@@ -359,19 +376,49 @@ pub fn finding(code: &str) -> Finding {
     Finding::error(code)
 }
 
-pub fn inspect(s: &State, i: usize, changes: &[Delta], sub: &Submission) -> Vec<Finding> {
+/// Classify an out-of-scope or protected delta.
+/// `protected` touches, `readOnly` drift, symlinks, and any `modify`/`delete` of
+/// pre-existing files remain hard `critical` findings (blocking the batch).
+/// A regular non-protected, non-symlink stray `create` on a writer task (such as
+/// `__pycache__/*.pyc`) is a recoverable `error` at submission/progress time:
+/// submission is still rejected until the stray file is deleted, without permanently
+/// bricking the batch.
+pub fn scope_finding(t: &Task, files: &Snapshot, c: &Delta) -> Option<Finding> {
+    if !matches!(c.class.as_str(), "unexpected" | "protected") {
+        return None;
+    }
+    let is_link = files.get(&c.path).is_some_and(crate::scope::Entry::is_link);
+    if c.class == "unexpected" && c.op == "create" && !t.read_only && !is_link {
+        Some(Finding::error_path_op(
+            c.class.clone(),
+            c.path.clone(),
+            c.op.clone(),
+            "remove stray created file and resubmit",
+        ))
+    } else {
+        Some(Finding::critical_path(
+            c.class.clone(),
+            c.path.clone(),
+            Some(c.op.clone()),
+        ))
+    }
+}
+
+pub fn inspect(
+    s: &State,
+    i: usize,
+    files: &Snapshot,
+    changes: &[Delta],
+    sub: &Submission,
+) -> Vec<Finding> {
     let mut f = vec![];
     let t = &s.plan.tasks[i];
     if sub.outcome.trim().is_empty() {
         f.push(finding("outcome"))
     }
     for c in changes {
-        if matches!(c.class.as_str(), "unexpected" | "protected") {
-            f.push(Finding::critical_path(
-                c.class.clone(),
-                c.path.clone(),
-                Some(c.op.clone()),
-            ))
+        if let Some(sf) = scope_finding(t, files, c) {
+            f.push(sf);
         }
         if let Some(p) = t
             .operations

@@ -552,6 +552,111 @@ class McpContract(unittest.TestCase):
         self.assertIn("post_submission_drift", codes)
         self.assertIn("unexpected", codes)
 
+    def test_stray_writer_create_is_recoverable_while_modify_and_readonly_block(self):
+        # 1. Writer creates a stray gitignored __pycache__/*.pyc -> mr_submit rejects with
+        #    recoverable error (next=correct_submission, NOT blocked); deleting it lets resubmit pass.
+        mcp = self.open_mcp()
+        t1 = writer_task("T1", "src.txt", "modify")
+        _, is_err = mcp.call_tool("mr_plan", {"plan": make_plan("R1", self.head, [t1])})
+        self.assertFalse(is_err)
+        w1, is_err = mcp.call_tool("mr_activate_wave", {"batch": "R1", "skill_hash": TEST_SKILL_HASH})
+        self.assertFalse(is_err)
+        p1 = w1["assignments"][0]["permit"]
+
+        self.write("src.txt", "updated-r1\n")
+        stray = self.repo / "ignored-dir/__pycache__/probe.cpython-39.pyc"
+        self.write("ignored-dir/__pycache__/probe.cpython-39.pyc", "bytecode")
+
+        rej, is_err = mcp.call_tool(
+            "mr_submit",
+            {"assignment": "R1.T1", "outcome": "ok", "checks": {"unit": 0}, "deliverables": {"code": "ok"}},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(rej["state"], "active")
+        self.assertEqual(rej["next"], "correct_submission")
+        self.assertEqual(rej["findings"][0]["code"], "unexpected")
+        self.assertEqual(rej["findings"][0]["severity"], "error")
+        self.assertEqual(rej["findings"][0]["op"], "create")
+
+        # Cleanup stray .pyc -> resubmit succeeds cleanly!
+        stray.unlink()
+        ok_sub, is_err = mcp.call_tool(
+            "mr_submit",
+            {"assignment": "R1.T1", "outcome": "ok", "checks": {"unit": 0}, "deliverables": {"code": "ok"}},
+        )
+        self.assertFalse(is_err, ok_sub)
+        self.assertEqual(ok_sub["state"], "submitted")
+
+        settled, is_err = mcp.call_tool(
+            "mr_settle",
+            {
+                "assignment": "R1.T1",
+                "permit": p1,
+                "native_id": "n-r1",
+                "child_id": "c-r1",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertFalse(is_err, settled)
+        closed, is_err = mcp.call_tool(
+            "mr_close",
+            {
+                "action": "accept",
+                "batch": "R1",
+                "native_settled": True,
+                "scope_reviewed": True,
+                "checks_passed": True,
+                "reason": "clean after stray pyc cleanup",
+            },
+        )
+        self.assertFalse(is_err, closed)
+        self.write("other.txt", "baseline-other\n")
+        subprocess.run(["git", "add", "src.txt", "other.txt"], cwd=self.repo, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "r1"],
+            cwd=self.repo,
+            check=True,
+        )
+        h2 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+
+        # 2. Modifying an existing out-of-scope file MUST STILL hard-block (critical).
+        t2 = writer_task("T1", "src.txt", "modify")
+        _, is_err = mcp.call_tool("mr_plan", {"plan": make_plan("R2", h2, [t2])})
+        self.assertFalse(is_err)
+        _, is_err = mcp.call_tool("mr_activate_wave", {"batch": "R2", "skill_hash": TEST_SKILL_HASH})
+        self.assertFalse(is_err)
+        self.write("src.txt", "updated-r2\n")
+        self.write("other.txt", "out-of-scope-modify\n")
+        blk, is_err = mcp.call_tool(
+            "mr_submit",
+            {"assignment": "R2.T1", "outcome": "ok", "checks": {"unit": 0}, "deliverables": {"code": "ok"}},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(blk["state"], "blocked")
+        self.assertTrue(any(f["code"] == "unexpected" and f["severity"] == "critical" for f in blk["findings"]))
+
+        # Reset R2 and prove readOnly task creating a stray .pyc STILL hard-blocks (read_only_drift).
+        _, is_err = mcp.call_tool(
+            "mr_close",
+            {"action": "abandon", "batch": "R2", "native_settled": True, "reason": "reset"},
+        )
+        self.assertFalse(is_err)
+        subprocess.run(["git", "checkout", "--", "src.txt", "other.txt"], cwd=self.repo, check=True)
+
+        t3 = reader_task("T1")
+        _, is_err = mcp.call_tool("mr_plan", {"plan": make_plan("R3", h2, [t3])})
+        self.assertFalse(is_err)
+        _, is_err = mcp.call_tool("mr_activate_wave", {"batch": "R3", "skill_hash": TEST_SKILL_HASH})
+        self.assertFalse(is_err)
+        self.write("ignored-dir/__pycache__/ro.pyc", "bytecode")
+        ro_blk, is_err = mcp.call_tool(
+            "mr_submit",
+            {"assignment": "R3.T1", "outcome": "ok", "checks": {"inspect": 0}, "deliverables": {"report": "ok"}},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(ro_blk["state"], "blocked")
+        self.assertTrue(any(f["code"] == "read_only_drift" and f["severity"] == "critical" for f in ro_blk["findings"]))
+
 
 class ShortResidencyTelemetry(unittest.TestCase):
     def test_short_residency_switches_counted_only_for_le_2_requests(self):

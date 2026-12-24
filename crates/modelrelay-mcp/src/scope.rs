@@ -34,6 +34,12 @@ pub struct Entry {
     mode: u32,
 }
 
+impl Entry {
+    pub fn is_link(&self) -> bool {
+        self.hash.starts_with("link:")
+    }
+}
+
 pub type Snapshot = BTreeMap<String, Entry>;
 
 fn under(path: &str, dir: &str) -> bool {

@@ -1518,12 +1518,8 @@ pub fn progress(ctx: &Context, target: &str, milestone: &str) -> AgentResult<Pro
     let changes = delta(&s.plan, &s.plan.tasks[i], &s.base, &files);
     let mut f = check_common_drift(&ctx.project, &s, &files, &current, staged)?;
     for c in &changes {
-        if matches!(c.class.as_str(), "unexpected" | "protected") {
-            f.push(Finding::critical_path(
-                c.class.clone(),
-                c.path.clone(),
-                None,
-            ))
+        if let Some(sf) = crate::contract::scope_finding(&s.plan.tasks[i], &files, c) {
+            f.push(sf);
         }
     }
     if f.is_empty() {
@@ -1589,7 +1585,7 @@ pub fn submit(ctx: &Context, target: &str, sub: Submission) -> AgentResult<Submi
     let now = now_secs()?;
     let changes = delta(&s.plan, &s.plan.tasks[i], &s.base, &files);
     let mut f = check_common_drift(&ctx.project, &s, &files, &current, staged)?;
-    f.extend(inspect(&s, i, &changes, &sub));
+    f.extend(inspect(&s, i, &files, &changes, &sub));
     let ok = f.iter().all(Finding::is_info);
     if ok {
         s.records[i].submitted_at = Some(now);
@@ -1676,6 +1672,7 @@ pub fn settle(
     f.extend(inspect(
         &s,
         i,
+        &files,
         &changes,
         s.records[i].submitted.as_ref().ok_or("submission")?,
     ));
