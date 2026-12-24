@@ -711,7 +711,11 @@ class Pillar3OpenCodeProviderPlugin(unittest.TestCase):
         self.assertEqual(installed["mcp"]["servers"]["keep_me"]["command"], ["keep.exe"])
         mr_prov = installed["providers"]["modelrelay"]
         self.assertEqual(mr_prov["models"]["architect"]["limit"], {"context": 524288, "output": 32768})
-        self.assertEqual(mr_prov["models"]["developer"]["limit"], {"context": 131072, "output": 16384})
+        self.assertEqual(
+            mr_prov["models"]["developer"]["limit"],
+            {"context": 131072, "input": 114688, "output": 16384},
+        )
+        self.assertNotIn("compaction", installed)
         self.assertEqual(mr_prov["body"], {"reasoning_effort": "high"})
         self.assertEqual(
             installed["mcp"]["servers"]["modelrelay"],
@@ -722,6 +726,7 @@ class Pillar3OpenCodeProviderPlugin(unittest.TestCase):
         self.run_provider("update", "--relay-url", "http://127.0.0.1:1299/v1", answer="APPLY\n")
         updated = json.loads(self.cfg.read_text(encoding="utf-8"))
         self.assertEqual(updated["providers"]["modelrelay"]["settings"]["baseURL"], "http://127.0.0.1:1299/v1")
+        self.assertEqual(updated["providers"]["modelrelay"]["models"], mr_prov["models"])
 
         # External drift MUST block update/uninstall/rollback and preserve user edits.
         pre_drift_bytes = self.cfg.read_bytes()
@@ -854,7 +859,7 @@ class Pillar3OpenCodeProviderPlugin(unittest.TestCase):
         )
         self.assertEqual(
             info["providers"]["modelrelay"]["models"]["developer"]["limit"],
-            {"context": 131072, "output": 16384},
+            {"context": 131072, "input": 114688, "output": 16384},
         )
         self.assertEqual(
             info["mcp"]["servers"]["modelrelay"],

@@ -1,5 +1,9 @@
 # Architecture decisions
 
+## Earlier Developer compaction in the OpenCode provider | 2026-12-24
+
+Both S31 Developer summary failures ended at 131,071 tokens with backend truncation. Set the OpenCode Developer preset's `limit.input` to 114,688 while retaining 131,072 context and 16,384 output. With OpenCode 2.6.7's default 15% buffer, the calculated trigger moves from 111,412 to 97,485 tokens. Large tool results can still overshoot it. Keep Architect, shared compaction settings, relay limits and backend allocation unchanged. The preset lives in the provider plugin and applies through provider install or update.
+
 ## Locked cross-platform `egui` tray & desktop companion plan, `modelrelay-ops`, active-batch guard & opt-in remote backend | 2026-12-23
 
 Lock the architecture and UX specification in [docs/ui-tray-plan.md](docs/ui-tray-plan.md) before writing code (decoupled from `v3.4` worktree-isolated parallel writers):

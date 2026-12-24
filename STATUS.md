@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## OpenCode Developer input limit | 2026-12-24
+
+The [OpenCode provider](plugins/opencode-provider/src/main.rs) now emits `limit.input = 114688` for Developer only. Offline verification passed formatting, Clippy with warnings denied, 3 plugin tests and 4 provider acceptance tests, including isolated OpenCode 2.6.7 config parsing and transactional update/rollback. The previous preset upgrade test preserves an existing custom compaction buffer.
+
+**NOT RUN** — live plugin deployment, live provider update or pilot project inference with the new limit. The compaction threshold is calculated and its effect on summary failures remains unverified.
+
 ## ModelRelay `v3.3` offline implementation & independent acceptance | 2026-12-23
 
 Implemented and independently verified all four locked `v3.3` pillars offline in `<repo-root>` (spec archived in [docs/history/v33-plan.md](docs/history/v33-plan.md)), honoring the user's decision to replace legacy `modelrelay-agent` CLI commands completely with `modelrelay mcp` rather than retaining CLI backward compatibility. No live binaries, `local/operator/`, OpenCode config, LM Studio, or pilot project files were modified, and nothing was pushed to GitHub.

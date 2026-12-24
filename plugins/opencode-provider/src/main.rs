@@ -41,6 +41,8 @@ struct ModelCompatibility {
 #[derive(Serialize)]
 struct ModelLimit {
     context: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input: Option<u32>,
     output: u32,
 }
 
@@ -98,6 +100,7 @@ fn build_provider_entry(relay_url: &str) -> OpenCodeProviderEntry {
             },
             limit: ModelLimit {
                 context: 524_288,
+                input: None,
                 output: 32_768,
             },
         },
@@ -116,6 +119,8 @@ fn build_provider_entry(relay_url: &str) -> OpenCodeProviderEntry {
             },
             limit: ModelLimit {
                 context: 131_072,
+                // Start OpenCode compaction earlier to leave room for large tool results.
+                input: Some(114_688),
                 output: 16_384,
             },
         },
@@ -412,6 +417,37 @@ mod tests {
         assert_eq!(after["providers"]["other"]["name"], "Other Provider");
         assert!(after["providers"].get("modelrelay").is_none());
         assert!(after["mcp"]["servers"].get("modelrelay").is_none());
+    }
+
+    #[test]
+    fn provider_update_adds_only_developer_input_to_previous_preset() {
+        let mut previous = OpenCodeProvider
+            .provider_fragment(ProviderFragmentParams::default())
+            .unwrap();
+        previous["compaction"] = serde_json::json!({"buffer": "20%"});
+        let expected = previous.clone();
+        let path = "/providers/modelrelay/models/developer/limit";
+        let limit = previous.pointer_mut(path).unwrap().as_object_mut().unwrap();
+        assert_eq!(limit.remove("input"), Some(Value::from(114_688)));
+        assert_eq!(
+            expected["providers"]["modelrelay"]["models"]["architect"]["limit"],
+            serde_json::json!({"context": 524_288, "output": 32_768})
+        );
+
+        let updated = OpenCodeProvider
+            .apply_config(ApplyConfigParams {
+                current_json: Some(previous.to_string()),
+                mode: ConfigMode::Update,
+                target: ConfigTarget::Provider,
+                relay_url: None,
+                modelrelay_exe: None,
+                mcp_role: None,
+            })
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&updated.desired_json).unwrap(),
+            expected
+        );
     }
 
     #[test]
