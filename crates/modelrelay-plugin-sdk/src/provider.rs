@@ -38,9 +38,22 @@ pub struct ConfigLocationReply {
     pub rel_path: String,
 }
 
+/// Public route alias and resolved token budgets. No backend identifiers or settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRouteSpec {
+    pub id: String,
+    pub context: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_limit: Option<u32>,
+    pub output_cap: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderFragmentParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routes: Option<Vec<ProviderRouteSpec>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_url: Option<String>,
 }
@@ -48,6 +61,8 @@ pub struct ProviderFragmentParams {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyConfigParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routes: Option<Vec<ProviderRouteSpec>>,
     pub current_json: Option<String>,
     pub mode: ConfigMode,
     pub target: ConfigTarget,

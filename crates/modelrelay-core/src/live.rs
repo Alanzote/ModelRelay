@@ -10,6 +10,7 @@ mod desktop;
 mod interruption;
 use interruption::{Pending, event};
 pub(crate) use interruption::{blocked, event as diagnostic, preflight_failed};
+use modelrelay_plugin_sdk::provider::ProviderRouteSpec;
 use serde::Deserialize;
 use std::{
     fs::{self, File},
@@ -245,6 +246,31 @@ async fn launch(address: std::net::SocketAddr, digest: &str) -> Result<()> {
     })?;
     println!("operator http://{address}\nRun {id} | modelrelay stop --run {id}");
     Ok(())
+}
+
+/// Read the reviewed operator preset without connecting to or starting a backend.
+/// The digest covers both pin files, including the verified relay.json hash.
+pub fn provider_routes(base: &Path) -> Result<(String, Vec<ProviderRouteSpec>)> {
+    let (_guards, digest, _, preset) = preset(base)?;
+    let config = &preset.host.config;
+    let routes = config
+        .routes
+        .iter()
+        .map(|route| {
+            let profile = config
+                .profiles
+                .iter()
+                .find(|p| p.id == route.profile)
+                .ok_or(Error::Config)?;
+            Ok(ProviderRouteSpec {
+                id: route.id.clone(),
+                context: profile.context,
+                input_limit: route.input_limit,
+                output_cap: route.output_cap,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((digest, routes))
 }
 
 fn preset(base: &Path) -> Result<([File; 2], String, Pins, Preset)> {

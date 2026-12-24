@@ -6,9 +6,7 @@ ModelRelay preserves native OpenCode and T3 Code behavior—it never implements 
 
 All OpenCode-specific configuration lives in the independently built [`plugins/opencode-provider`](../plugins/opencode-provider/) plugin (`kind: "provider"`, `id: "opencode"`):
 
-1. **Provider fragment (`providers.modelrelay`):** Targets `http://127.0.0.1:1236/v1` (`@opencode/ai/providers/openai-compatible`, `reasoning_effort: "high"`, `reasoningField: "reasoning_content"`, tools + text/image input) with two routes:
-   - `modelrelay/architect` (`524,288` context, `32,768` output cap)
-   - `modelrelay/developer` (`131,072` context, `16,384` output cap)
+1. **Provider fragment (`providers.modelrelay`)** publishes one model per configured route at `http://127.0.0.1:1236/v1` by default (`@opencode/ai/providers/openai-compatible`, `reasoning_effort: "high"`, `reasoningField: "reasoning_content"`, tools + text/image input).
 2. **Local stdio MCP server (`mcp.servers.modelrelay`):** Registers `{ "type": "local", "command": ["<abs-path-to-modelrelay.exe>", "mcp"] }` inside `opencode.json` (appending `["--relay-url", "<origin>"]` automatically when a non-default loopback `--relay-url` is configured), which covers all OpenCode threads inside T3 Code without ever touching T3 Code's private app database.
 3. **Skill directory layout:** Supplies `.opencode/skills` to `modelrelay skills` via `skills_layout`.
 
@@ -24,6 +22,18 @@ modelrelay provider uninstall opencode
 ```
 
 Use `--target provider|mcp|all` and `--config PATH` to scope or override the target file. Unrelated providers, permissions, and other `mcp.servers.*` entries are preserved verbatim.
+
+### Model limits
+
+Provider plans, installs and updates read the verified `config/relay.json` beside the CLI. Each route ID becomes a model alias. Its referenced profile supplies `limit.context`, the route's `output_cap` supplies `limit.output`, and optional `input_limit` supplies `limit.input`. Both route limits must be positive and no larger than the profile context. Omitting `input_limit` leaves OpenCode's input limit unset, including on update. This client budget does not resize backend context or enforce a proxy input cap.
+
+For example, with a 131,072-token Developer profile, set its route to
+
+```json
+{"id": "developer", "profile": "developer", "input_limit": 114688, "output_cap": 16384}
+```
+
+Between batches, review the new preset and its `config/pins.json` relay hash. Deploy the matching CLI and pinned plugin manifest and executable together. Run `modelrelay provider plan opencode --target provider` to review the resolved limits, then `modelrelay provider update opencode --target provider` and confirm with `APPLY` for an owned installation. Supply the same custom `--relay-url` on both commands if applicable. There is no automatic rewrite. MCP-only transactions, status, uninstall and rollback do not require the relay preset.
 
 ## T3 Code (Skill Platform — `plugins/t3-opencode-binding`)
 

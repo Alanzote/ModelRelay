@@ -1,5 +1,11 @@
 # ModelRelay status
 
+## Provider limits from verified operator configuration | 2026-12-24
+
+Replaced fixed provider limits with [route-based configuration](docs/platforms.md#model-limits). Verified offline with workspace and plugin formatting, Clippy with warnings denied, 41 workspace tests, 4 plugin tests, the standalone fragment RPC and 14/14 v3.3 acceptance tests. Coverage includes OpenCode 2.6.7 isolated config parsing, shared profiles, changed aliases, removal of stale limits, pin mismatch, config changes during confirmation and rollback without a preset.
+
+**NOT RUN** — live rollout, live pilot project inference and the historical OpenCode 2.5.1 peer suite (installed executable differs from its pin). The live Developer route still lacks `input_limit`. Enabling Option B requires the matching CLI and pinned plugin, a reviewed preset with `input_limit: 114688`, refreshed pins and an explicit provider update between batches.
+
 ## OpenCode Developer input limit | 2026-12-24
 
 The [OpenCode provider](plugins/opencode-provider/src/main.rs) now emits `limit.input = 114688` for Developer only. Offline verification passed formatting, Clippy with warnings denied, 3 plugin tests and 4 provider acceptance tests, including isolated OpenCode 2.6.7 config parsing and transactional update/rollback. The previous preset upgrade test preserves an existing custom compaction buffer.

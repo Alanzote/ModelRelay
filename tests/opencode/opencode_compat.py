@@ -23,7 +23,8 @@ def load_provider_fragment():
         body = json.dumps(dict(id=seq, method=method, params=params)).encode()
         return len(body).to_bytes(4, "big") + body
 
-    payload = frame(1, "hello", {"min": 1, "max": 1}) + frame(2, "provider_fragment", {})
+    routes = [dict(id=name, context=context, output_cap=OUTPUT_CAPS[name]) for name, context in ROUTES.items()]
+    payload = frame(1, "hello", {"min": 1, "max": 1}) + frame(2, "provider_fragment", {"routes": routes})
     proc = subprocess.run([PROVIDER_EXE], input=payload, capture_output=True, timeout=10, check=True)
     data = proc.stdout
     replies = []

@@ -80,7 +80,7 @@ Unifying the `v3.4` core/MCP/logging work with the `egui` Tray/UI overhaul elimi
   - Add `"discover_models"` types: `EndpointParams { endpoint: SocketAddr, #[serde(default)] allow_remote_backend: bool }`, `DiscoveredModel { key, display_name, kind, size_bytes }`, `DiscoverModelsReply { models }`.
   - Add `"starter_presets"` types: `StarterPresetsReply { presets: Vec<StarterPreset> }` (each preset contains `id`, `name`, `description`, `profiles: Vec<StarterProfileSpec>`, `routes: Vec<StarterRouteSpec>`, `roles: Vec<StarterRoleSpec>` with model-key placeholder/template and backend-owned `settings` JSON).
 - **`provider.rs`:**
-  - Add optional `#[serde(default, skip_serializing_if = "Option::is_none")] pub routes: Option<Vec<ProviderRouteSpec>>` (`{ id, context, output_cap }`) to `ProviderFragmentParams` and `ApplyConfigParams`.
+  - Implemented `routes: Option<Vec<ProviderRouteSpec>>` (`{ id, context, input_limit?, output_cap }`) on `ProviderFragmentParams` and `ApplyConfigParams`. Provider rendering requires the `provider_routes` capability and verified routes. MCP-only operations and removal omit them.
   - Add `McpDeliveryParams { relay_url, modelrelay_exe, mcp_role }` and tagged `McpDeliveryMode::{ManagedFile { location }, GuidedManual { title, steps, command_args, snippet_json, cli_command, verify_hint }}`.
   - Update `serve_provider` to optionally dispatch `"mcp_delivery"` (defaulting to `ManagedFile { location }`) and `"settings_schema"` (when capability is advertised).
 - **`skill_binding.rs`:**
@@ -111,8 +111,8 @@ Unifying the `v3.4` core/MCP/logging work with the `egui` Tray/UI overhaul elimi
   - Uses `serve_integration`.
   - `skill_binding` (`binding`): `id: "t3-code"`, `WORKER_MD` parameterized over `{{skills_dir}}` (checking `ModelRelay v3.4` header, worktree skill-path fallback, strict sequential `READY` handshake), `DISPATCHER_MD` consuming `mr_plan.workflow`, `mr_status.researchRouting`, and `mr_activate_wave.assignments[].dispatch` (`isolation`, `route`, `skill`, `skillHash`, `override` → `target.providerInstanceId`/`model`/`options`, `sync_worktree`, `mode: "async"`, zero same-turn post-delegate calls).
   - `mcp_config` (`mcp_delivery`): validates optional loopback `relay_url`, `modelrelay_exe`, `mcp_role`; returns `McpDeliveryMode::GuidedManual` with exact pinned `["<abs-modelrelay.exe>", "mcp", ...]` command args, JSON server snippet, T3 Code Settings steps, and verification hint (never mutating `~/.t3/`).
-- **`plugins/opencode-provider` (`capabilities: ["provider", "mcp_config", "skills_layout", "settings_schema"]`):**
-  - Honor optional `routes: Option<Vec<ProviderRouteSpec>>` in `provider_fragment` and `apply_config` (falling back to existing `architect` 524,288 / 32,768 and `developer` 131,072 / 16,384 when omitted).
+- **`plugins/opencode-provider` (`capabilities: ["provider", "provider_routes", "mcp_config", "skills_layout", "settings_schema"]`):**
+  - Use verified routes in `provider_fragment` and provider install/update via `apply_config`. Reject empty or missing routes during rendering to keep the operator preset authoritative.
   - Implement `settings_schema` (target `provider | mcp | all`, loopback `relay_url`, optional `mcp_role`) and explicit `mcp_delivery` (`ManagedFile`).
 - **`plugins/lmstudio-backend` (`capabilities: ["validate", "inspect", "lifecycle", "settings_schema", "discover_models", "starter_presets"]`):**
   - Update `Adapter::hello()` to advertise all 6 capabilities.

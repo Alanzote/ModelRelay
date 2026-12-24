@@ -223,6 +223,9 @@ pub(crate) struct Profile {
 pub struct Route {
     pub id: String,
     pub profile: String,
+    /// Advertised client input budget. Does not change backend context or admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_limit: Option<u32>,
     pub output_cap: u32,
 }
 #[derive(Deserialize, serde::Serialize)]
@@ -288,7 +291,10 @@ impl Config {
         }
         for r in &c.routes {
             let profile = profiles.get(r.profile.as_str()).ok_or(Error::Config)?;
-            if r.output_cap == 0 || r.output_cap > profile.context {
+            if !(1..=profile.context).contains(&r.output_cap)
+                || r.input_limit
+                    .is_some_and(|n| !(1..=profile.context).contains(&n))
+            {
                 return Err(Error::Config);
             }
         }

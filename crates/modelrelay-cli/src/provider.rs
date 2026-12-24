@@ -383,6 +383,13 @@ pub fn run(action: Action) -> Result<()> {
         return Ok(());
     }
 
+    let installation = exe_path.parent().ok_or("missing installation")?;
+    let load_routes = || {
+        modelrelay_core::live::provider_routes(installation).map_err(|e| {
+            format!("Cannot verify operator config/relay.json and installation pins ({e:?})")
+        })
+    };
+    let mut source_digest = None;
     let (desired, managed_keys): (Option<Document>, Vec<String>) = match action {
         Rollback(_) => {
             if !old.reversible {
@@ -409,12 +416,42 @@ pub fn run(action: Action) -> Result<()> {
                 Uninstall(_) => ConfigMode::Uninstall,
                 _ => unreachable!(),
             };
+            let routes = if mode != ConfigMode::Uninstall && opts.target != Target::Mcp {
+                if !client
+                    .manifest
+                    .capabilities
+                    .iter()
+                    .any(|c| c == "provider_routes")
+                {
+                    return Err(
+                        "provider plugin lacks provider_routes support; update the pinned plugin"
+                            .into(),
+                    );
+                }
+                let (digest, routes) = load_routes()?;
+                source_digest = Some(digest);
+                for route in &routes {
+                    println!(
+                        "  Route {}  context={} input={} output={}",
+                        route.id,
+                        route.context,
+                        route
+                            .input_limit
+                            .map_or_else(|| "unset".to_owned(), |n| n.to_string()),
+                        route.output_cap
+                    );
+                }
+                Some(routes)
+            } else {
+                None
+            };
             let exe_display = exe_path.to_string_lossy();
             let exe_clean = exe_display.strip_prefix(r"\\?\").unwrap_or(&exe_display);
             let reply: ApplyConfigReply = client
                 .call_typed(
                     "apply_config",
                     ApplyConfigParams {
+                        routes,
                         current_json: live.as_ref().map(|d| d.text.clone()),
                         mode,
                         target: opts.target.to_sdk(),
@@ -466,6 +503,11 @@ pub fn run(action: Action) -> Result<()> {
         != "APPLY"
     {
         return Err("confirmation declined".into());
+    }
+    if let Some(expected) = source_digest
+        && load_routes()?.0 != expected
+    {
+        return Err("operator preset changed during confirmation; plan again".into());
     }
     if read_regular(&config_path)? != live
         || load_receipt(&state, &opts.plugin, &config_path)? != old

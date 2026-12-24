@@ -1,12 +1,12 @@
 //! First-party OpenCode `provider` plugin (`opencode-provider`).
 //! Owns all OpenCode-specific concerns using typed structs and `modelrelay-plugin-sdk`'s
 //! `ProviderPlugin` base trait:
-//! 1. `providers.modelrelay` fragment (architect 524K/32K, developer 131K/16K, reasoning_effort: high, vision input)
+//! 1. `providers.modelrelay` fragment (resolved route limits, reasoning_effort: high, vision input)
 //! 2. `mcp.servers.modelrelay` local stdio MCP server registration (`modelrelay.exe mcp`)
 //! 3. `.opencode/skills` project-local skill target directory layout
 use modelrelay_plugin_sdk::provider::{
     ApplyConfigParams, ApplyConfigReply, ConfigLocationReply, ConfigMode, ConfigTarget,
-    ProviderFragmentParams, ProviderPlugin, SkillsLayoutReply, serve_provider,
+    ProviderFragmentParams, ProviderPlugin, ProviderRouteSpec, SkillsLayoutReply, serve_provider,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -48,7 +48,7 @@ struct ModelLimit {
 
 #[derive(Serialize)]
 struct ModelEntry {
-    name: &'static str,
+    name: String,
     capabilities: ModelCapabilities,
     compatibility: ModelCompatibility,
     limit: ModelLimit,
@@ -60,7 +60,7 @@ struct OpenCodeProviderEntry {
     package: &'static str,
     settings: ProviderSettings,
     body: ProviderBody,
-    models: BTreeMap<&'static str, ModelEntry>,
+    models: BTreeMap<String, ModelEntry>,
 }
 
 #[derive(Serialize)]
@@ -84,12 +84,31 @@ fn valid_loopback_url(url: &str) -> bool {
         && (trimmed.starts_with("http://127.0.0.1:") || trimmed.starts_with("http://[::1]:"))
 }
 
-fn build_provider_entry(relay_url: &str) -> OpenCodeProviderEntry {
+fn build_provider_entry(
+    relay_url: &str,
+    routes: Option<Vec<ProviderRouteSpec>>,
+) -> Result<OpenCodeProviderEntry, &'static str> {
+    let routes = routes
+        .filter(|r| !r.is_empty())
+        .ok_or("provider routes required")?;
     let mut models = BTreeMap::new();
-    models.insert(
-        "architect",
-        ModelEntry {
-            name: "ModelRelay Architect",
+    for route in routes {
+        if !(1..=80).contains(&route.id.len())
+            || !route
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            || !(1..=route.context).contains(&route.output_cap)
+            || route
+                .input_limit
+                .is_some_and(|n| !(1..=route.context).contains(&n))
+        {
+            return Err("invalid provider route");
+        }
+        let mut label = route.id.clone();
+        label[..1].make_ascii_uppercase();
+        let model = ModelEntry {
+            name: format!("ModelRelay {label}"),
             capabilities: ModelCapabilities {
                 tools: true,
                 input: &["text", "image"],
@@ -99,33 +118,16 @@ fn build_provider_entry(relay_url: &str) -> OpenCodeProviderEntry {
                 reasoning_field: "reasoning_content",
             },
             limit: ModelLimit {
-                context: 524_288,
-                input: None,
-                output: 32_768,
+                context: route.context,
+                input: route.input_limit,
+                output: route.output_cap,
             },
-        },
-    );
-    models.insert(
-        "developer",
-        ModelEntry {
-            name: "ModelRelay Developer",
-            capabilities: ModelCapabilities {
-                tools: true,
-                input: &["text", "image"],
-                output: &["text"],
-            },
-            compatibility: ModelCompatibility {
-                reasoning_field: "reasoning_content",
-            },
-            limit: ModelLimit {
-                context: 131_072,
-                // Start OpenCode compaction earlier to leave room for large tool results.
-                input: Some(114_688),
-                output: 16_384,
-            },
-        },
-    );
-    OpenCodeProviderEntry {
+        };
+        if models.insert(route.id, model).is_some() {
+            return Err("duplicate provider route");
+        }
+    }
+    Ok(OpenCodeProviderEntry {
         name: "ModelRelay (Local)",
         package: "@opencode/ai/providers/openai-compatible",
         settings: ProviderSettings {
@@ -135,7 +137,7 @@ fn build_provider_entry(relay_url: &str) -> OpenCodeProviderEntry {
             reasoning_effort: "high",
         },
         models,
-    }
+    })
 }
 
 fn relay_origin(url: &str) -> &str {
@@ -183,7 +185,7 @@ impl ProviderPlugin for OpenCodeProvider {
     }
 
     fn capabilities(&self) -> &'static [&'static str] {
-        &["provider", "mcp_config", "skills_layout"]
+        &["provider", "provider_routes", "mcp_config", "skills_layout"]
     }
 
     fn skills_layout(&self) -> Result<SkillsLayoutReply, &'static str> {
@@ -206,7 +208,7 @@ impl ProviderPlugin for OpenCodeProvider {
             return Err("relay_url must be a loopback http:// URL");
         }
         let mut providers = BTreeMap::new();
-        providers.insert("modelrelay", build_provider_entry(url));
+        providers.insert("modelrelay", build_provider_entry(url, params.routes)?);
         serde_json::to_value(ProviderFragmentDocument { providers }).map_err(|_| "serialize")
     }
 
@@ -270,8 +272,8 @@ impl ProviderPlugin for OpenCodeProvider {
                 if !valid_loopback_url(url) {
                     return Err("relay_url must be a loopback http:// URL");
                 }
-                let entry_val =
-                    serde_json::to_value(build_provider_entry(url)).map_err(|_| "serialize")?;
+                let entry_val = serde_json::to_value(build_provider_entry(url, req.routes)?)
+                    .map_err(|_| "serialize")?;
                 let providers = root
                     .entry("providers")
                     .or_insert_with(|| Value::Object(Map::new()));
@@ -343,6 +345,56 @@ fn main() {
 mod tests {
     use super::*;
 
+    fn routes() -> Vec<ProviderRouteSpec> {
+        vec![
+            ProviderRouteSpec {
+                id: "architect".into(),
+                context: 524_288,
+                input_limit: None,
+                output_cap: 32_768,
+            },
+            ProviderRouteSpec {
+                id: "developer".into(),
+                context: 131_072,
+                input_limit: Some(114_688),
+                output_cap: 16_384,
+            },
+        ]
+    }
+
+    #[test]
+    fn rejects_missing_duplicate_and_invalid_routes() {
+        let build = |routes| build_provider_entry(DEFAULT_RELAY_URL, routes);
+        assert!(build(None).is_err());
+        assert!(build(Some(vec![])).is_err());
+        let route = routes().remove(0);
+        assert!(build(Some(vec![route.clone(), route.clone()])).is_err());
+        for bad in [
+            ProviderRouteSpec {
+                id: "bad/id".into(),
+                ..route.clone()
+            },
+            ProviderRouteSpec {
+                input_limit: Some(0),
+                ..route.clone()
+            },
+            ProviderRouteSpec {
+                input_limit: Some(route.context + 1),
+                ..route.clone()
+            },
+            ProviderRouteSpec {
+                output_cap: 0,
+                ..route.clone()
+            },
+            ProviderRouteSpec {
+                output_cap: route.context + 1,
+                ..route
+            },
+        ] {
+            assert!(build(Some(vec![bad])).is_err());
+        }
+    }
+
     #[test]
     fn surgical_merge_preserves_unrelated_providers_and_mcp_servers() {
         let existing = r#"{
@@ -359,6 +411,7 @@ mod tests {
 
         let installed = OpenCodeProvider
             .apply_config(ApplyConfigParams {
+                routes: Some(routes()),
                 current_json: Some(existing.to_owned()),
                 mode: ConfigMode::Install,
                 target: ConfigTarget::All,
@@ -391,6 +444,7 @@ mod tests {
         assert!(
             OpenCodeProvider
                 .apply_config(ApplyConfigParams {
+                    routes: Some(routes()),
                     current_json: Some(installed.desired_json.clone()),
                     mode: ConfigMode::Install,
                     target: ConfigTarget::All,
@@ -404,6 +458,7 @@ mod tests {
         // Uninstalling removes ONLY ModelRelay entries and preserves everything else.
         let removed = OpenCodeProvider
             .apply_config(ApplyConfigParams {
+                routes: Some(routes()),
                 current_json: Some(installed.desired_json),
                 mode: ConfigMode::Uninstall,
                 target: ConfigTarget::All,
@@ -422,7 +477,10 @@ mod tests {
     #[test]
     fn provider_update_adds_only_developer_input_to_previous_preset() {
         let mut previous = OpenCodeProvider
-            .provider_fragment(ProviderFragmentParams::default())
+            .provider_fragment(ProviderFragmentParams {
+                routes: Some(routes()),
+                relay_url: None,
+            })
             .unwrap();
         previous["compaction"] = serde_json::json!({"buffer": "20%"});
         let expected = previous.clone();
@@ -436,6 +494,7 @@ mod tests {
 
         let updated = OpenCodeProvider
             .apply_config(ApplyConfigParams {
+                routes: Some(routes()),
                 current_json: Some(previous.to_string()),
                 mode: ConfigMode::Update,
                 target: ConfigTarget::Provider,
@@ -455,6 +514,7 @@ mod tests {
         assert!(
             OpenCodeProvider
                 .apply_config(ApplyConfigParams {
+                    routes: Some(routes()),
                     current_json: None,
                     mode: ConfigMode::Install,
                     target: ConfigTarget::Provider,

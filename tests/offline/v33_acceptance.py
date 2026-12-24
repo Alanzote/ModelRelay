@@ -628,6 +628,91 @@ class Pillar3OpenCodeProviderPlugin(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.cli = skills_cli.package(self.root / "portable")
         self.cfg = self.root / "isolated-config/opencode/opencode.json"
+        plugins = self.cli.parent / "plugins"
+        pins = json.loads((plugins / "pins.json").read_bytes())
+        backend = skills_cli.stage_plugin(plugins, "lmstudio", Path("plugins/lmstudio-backend/plugin.json"), LM_BACKEND)
+        pins["plugins"]["lmstudio"] = backend
+        (plugins / "pins.json").write_text(json.dumps(pins), encoding="utf-8")
+        self.relay = self.cli.parent / "config/relay.json"
+        self.relay.parent.mkdir()
+        self.preset = {
+            "schema": 1,
+            "backends": [{"id": "local", "plugin": "lmstudio", "endpoint": "127.0.0.1:1234",
+                          "sha256": backend["executable_sha256"]}],
+            "models": [{"id": "sample", "key": "private-model-key"}],
+            "profiles": [
+                {"id": "large", "model": "sample", "backend": "local", "context": 524288, "settings": {}},
+                {"id": "small", "model": "sample", "backend": "local", "context": 131072, "settings": {}},
+            ],
+            "routes": [
+                {"id": "architect", "profile": "large", "output_cap": 32768},
+                {"id": "developer", "profile": "small", "input_limit": 114688, "output_cap": 16384},
+            ],
+            "roles": [{"id": "writer", "route": "developer"}],
+        }
+        self.pin_preset()
+
+    def pin_preset(self):
+        self.relay.write_text(json.dumps(self.preset), encoding="utf-8")
+        self.relay.with_name("pins.json").write_text(
+            json.dumps({"relay_sha256": skills_cli.sha256_file(self.relay)}), encoding="utf-8"
+        )
+
+    def test_provider_refreshes_aliases_and_limits_from_pinned_config(self):
+        self.run_provider("install", answer="APPLY\n")
+        original = self.cfg.read_bytes()
+        self.preset["profiles"][1]["context"] = 65536
+        self.preset["routes"] = [
+            {"id": "developer", "profile": "small", "output_cap": 8192},
+            {"id": "custom-route", "profile": "small", "input_limit": 50000, "output_cap": 2048},
+        ]
+        self.pin_preset()
+        plan = self.run_provider("plan", "--target", "provider")
+        self.assertIn("custom-route", plan)
+        self.assertNotIn("private-model-key", plan)
+        self.assertEqual(self.cfg.read_bytes(), original)
+        self.run_provider("update", "--target", "provider", answer="APPLY\n")
+        updated = json.loads(self.cfg.read_bytes())
+        self.assertEqual(updated["mcp"], json.loads(original)["mcp"])
+        models = updated["providers"]["modelrelay"]["models"]
+        self.assertEqual(set(models), {"developer", "custom-route"})
+        self.assertEqual(models["developer"]["limit"], {"context": 65536, "output": 8192})
+        self.assertEqual(models["custom-route"]["limit"], {"context": 65536, "input": 50000, "output": 2048})
+        self.assertNotIn("private-model-key", self.cfg.read_text(encoding="utf-8"))
+        self.relay.unlink()
+        self.run_provider("rollback", answer="APPLY\n")
+        self.assertEqual(self.cfg.read_bytes(), original)
+        self.run_provider("uninstall", answer="APPLY\n")
+
+    def test_preset_changed_during_consent_is_rejected(self):
+        with subprocess.Popen(
+            [self.cli, "provider", "install", "opencode", "--config", self.cfg],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as proc:
+            try:
+                self.assertTrue(any("Type APPLY" in line for line in proc.stdout))
+                self.preset["routes"][1]["input_limit"] = 90000
+                self.pin_preset()
+                _, err = proc.communicate("APPLY\n", timeout=15)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("preset changed", err)
+                self.assertFalse(self.cfg.exists())
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+    def test_invalid_preset_blocks_provider_but_not_mcp(self):
+        self.relay.write_bytes(self.relay.read_bytes() + b" ")
+        self.run_provider("install", answer="APPLY\n", ok=False)
+        self.assertFalse(self.cfg.exists())
+        for invalid in (0, 131073):
+            self.preset["routes"][1]["input_limit"] = invalid
+            self.pin_preset()
+            self.run_provider("install", answer="APPLY\n", ok=False)
+            self.assertFalse(self.cfg.exists())
+        self.relay.unlink()
+        self.run_provider("install", "--target", "mcp", answer="APPLY\n")
+        self.assertEqual(set(json.loads(self.cfg.read_bytes())), {"mcp"})
 
     def run_provider(self, action: str, *extra, answer: str = "", ok: bool = True):
         args = [self.cli, "provider", action, "opencode", "--config", str(self.cfg), *extra]

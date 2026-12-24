@@ -1,5 +1,11 @@
 # Architecture decisions
 
+## Operator preset owns provider route limits | 2026-12-24
+
+Supersedes the fixed Developer preset below and the proposed v3.4 fallback. Provider rendering requires the negotiated `provider_routes` capability. The CLI reads the verified operator preset and rechecks its digest after consent. The public SDK carries route aliases, resolved profile contexts, optional route `input_limit` and route `output_cap`. The plugin maps these to its platform schema. Missing or invalid route lists fail closed during rendering. Removal and recovery stay available without a valid preset.
+
+An omitted `input_limit` leaves the client input limit unset. The Developer value 114,688 is an explicit operator choice. It does not change proxy admission or backend allocation. See [model limits](docs/platforms.md#model-limits).
+
 ## Earlier Developer compaction in the OpenCode provider | 2026-12-24
 
 Both S31 Developer summary failures ended at 131,071 tokens with backend truncation. Set the OpenCode Developer preset's `limit.input` to 114,688 while retaining 131,072 context and 16,384 output. With OpenCode 2.6.7's default 15% buffer, the calculated trigger moves from 111,412 to 97,485 tokens. Large tool results can still overshoot it. Keep Architect, shared compaction settings, relay limits and backend allocation unchanged. The preset lives in the provider plugin and applies through provider install or update.
