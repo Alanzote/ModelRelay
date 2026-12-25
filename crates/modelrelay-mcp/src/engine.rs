@@ -148,6 +148,7 @@ impl ValidationIssue {
     }
 }
 
+#[derive(Debug)]
 pub struct AgentError {
     pub code: &'static str,
     pub detail: Option<String>,
@@ -1300,7 +1301,7 @@ fn inline_brief(s: &State, i: usize, main_repo: &Path) -> String {
     let reference = s.assignment(i);
     let route = s.expected_route(i);
     let is_wt = s.records[i].is_worktree();
-    let sync_req = is_wt && needs_worktree_sync(s);
+    let sync_req = is_wt && s.records[i].worktree_sync_required;
     let main_display = main_repo.to_string_lossy();
     let main_display = main_display.strip_prefix(r"\\?\").unwrap_or(&main_display);
     let ops = t
@@ -1906,7 +1907,7 @@ fn build_dispatch_brief(s: &State, i: usize, main_repo: &Path) -> DispatchBrief 
         route: s.expected_route(i),
         isolation: if is_wt { "worktree" } else { "shared" },
         route_override: s.plan.tasks[i].route_override.clone(),
-        sync_worktree_required: is_wt && needs_worktree_sync(s),
+        sync_worktree_required: is_wt && s.records[i].worktree_sync_required,
         brief: inline_brief(s, i, main_repo),
     }
 }
@@ -1994,6 +1995,7 @@ fn reserve_one(
         worktree_path: None,
         worktree_base: None,
         worktree_main_base: None,
+        worktree_sync_required: assign_worktree && needs_worktree_sync(s),
         worktree_synced: false,
     });
     if let Some(ref p) = prepared_permit {
@@ -2778,7 +2780,7 @@ pub fn progress(
                 },
             )?;
         }
-        if needs_worktree_sync(&s) && !s.records[i].worktree_synced {
+        if s.records[i].worktree_sync_required && !s.records[i].worktree_synced {
             return Err(AgentError::with_hint(
                 "worktree_sync_required",
                 "main checkout has uncommitted settled edits from an earlier wave",
@@ -2907,7 +2909,7 @@ pub fn submit(
                 },
             )?;
         }
-        if needs_worktree_sync(&s) && !s.records[i].worktree_synced {
+        if s.records[i].worktree_sync_required && !s.records[i].worktree_synced {
             return Err(AgentError::with_hint(
                 "worktree_sync_required",
                 "main checkout has uncommitted settled edits from an earlier wave",
@@ -4169,4 +4171,323 @@ pub fn close(
         summary: summary(&s),
         amendment: recorded_amendment,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::process::Command;
+
+    #[test]
+    fn parallel_worktree_wave1_settle_t1_does_not_block_t2_and_wave2_syncs_both() {
+        let _env_guard = crate::store::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let base_dir = std::env::temp_dir().join(format!(
+            "mr-e2e-wt-wave-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let repo = base_dir.join("main");
+        let wt1 = base_dir.join("wt1");
+        let wt2 = base_dir.join("wt2");
+        let wt3 = base_dir.join("wt3");
+        fs::create_dir_all(&repo).unwrap();
+
+        let git = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+
+        git(&repo, &["init", "-q"]);
+        fs::write(repo.join("base.txt"), "base\r\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+        let head = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+
+        for wt in [&wt1, &wt2, &wt3] {
+            git(
+                &repo,
+                &["worktree", "add", "--detach", wt.to_str().unwrap(), &head],
+            );
+        }
+
+        // Tiny loopback relay status mock reporting developer max_parallel=2.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let body = r#"{"blocked":false,"draining":false,"capacity":{"max_resident_profiles":1,"routes":{"developer":{"profile":"developer","context":131072,"max_parallel":2,"unified_kv_cache":true,"switch_grace_ms":1500,"output_cap":16384}}}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            for mut s in listener.incoming().take(8).flatten() {
+                let mut req = Vec::new();
+                let mut buf = [0u8; 256];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+                let _ = s.shutdown(std::net::Shutdown::Write);
+            }
+        });
+
+        let relay_url = format!("http://{addr}");
+        let ctx = Context::new(repo.clone(), Some(relay_url));
+        let skill_hash = "a".repeat(64);
+        let mk_task = |id: &str, path: &str, deps: Vec<(String, String)>| Task {
+            read_only: false,
+            id: id.into(),
+            objective: format!("create {path}"),
+            operations: vec![scope::Grant {
+                path: path.into(),
+                op: "create".into(),
+                predicate: None,
+            }],
+            needs: vec![],
+            checks: vec!["chk".into()],
+            deliverables: vec![path.into()],
+            dependencies: deps,
+            workspaces: vec![],
+            estimate: 1,
+            attempts: 1,
+            facts: vec![],
+            milestones: vec![],
+            preview_paths: vec![],
+            route_override: None,
+        };
+        let p = Plan {
+            schema: SCHEMA.into(),
+            batch: "W1".into(),
+            baseline: head.clone(),
+            protected: vec!["base.txt".into()],
+            tasks: vec![
+                mk_task("T1", "a.txt", vec![]),
+                mk_task("T2", "b.txt", vec![]),
+                mk_task(
+                    "T3",
+                    "c.txt",
+                    vec![
+                        ("T1".into(), "completed".into()),
+                        ("T2".into(), "completed".into()),
+                    ],
+                ),
+            ],
+        };
+        plan(&ctx, p, false, false).unwrap();
+
+        // 1. Activate Wave 1 -> reserves BOTH T1 and T2 concurrently under worktree isolation,
+        //    with sync_worktree_required == false on both.
+        let wave1 = activate_wave(
+            &ctx,
+            "W1",
+            ActivateOpts {
+                slots: None,
+                permit_dir: None,
+                skill_hash: Some(&skill_hash),
+                isolation: None,
+                route: None,
+            },
+        )
+        .unwrap();
+        assert!(wave1.capacity_verified, "mock relay status not verified");
+        assert_eq!(
+            wave1.wave_size, 2,
+            "max_slots={} isolation={}",
+            wave1.max_slots, wave1.assignments[0].dispatch.isolation
+        );
+        assert_eq!(wave1.assignments[0].dispatch.isolation, "worktree");
+        assert_eq!(wave1.assignments[1].dispatch.isolation, "worktree");
+        assert!(!wave1.assignments[0].dispatch.sync_worktree_required);
+        assert!(!wave1.assignments[1].dispatch.sync_worktree_required);
+        let permit1 = wave1.assignments[0].permit.clone().unwrap();
+        let permit2 = wave1.assignments[1].permit.clone().unwrap();
+
+        // 2. Both T1 and T2 write their disjoint deliverables in their own worktrees.
+        fs::write(wt1.join("a.txt"), "from t1\n").unwrap();
+        fs::write(wt2.join("b.txt"), "from t2\n").unwrap();
+
+        // 3. T1 submits AND settles onto main BEFORE T2 submits.
+        let sub1 = submit(
+            &ctx,
+            "W1.T1",
+            Submission {
+                assignment: "W1.T1".into(),
+                outcome: "done".into(),
+                checks: BTreeMap::from([("chk".into(), 0)]),
+                delivered: BTreeMap::from([("a.txt".into(), "created".into())]),
+                predicates: BTreeMap::new(),
+                unchanged: BTreeMap::new(),
+            },
+            Some(wt1.to_str().unwrap()),
+        )
+        .unwrap();
+        assert!(matches!(sub1, SubmitResponse::Accepted(_)));
+
+        let set1 = settle(
+            &ctx,
+            "W1.T1",
+            Receipt {
+                assignment: "W1.T1".into(),
+                native_id: "n1".into(),
+                child_id: "c1".into(),
+                settled: true,
+                pending: 0,
+                permit: permit1,
+                route: "modelrelay/developer".into(),
+                hash: skill_hash.clone(),
+                events: vec!["HASH".into(), "READY".into(), "WORK".into(), "DONE".into()],
+            },
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(set1.ok, "T1 settle failed: {:?}", set1.findings);
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "from t1\n");
+
+        // 4. T2 (same Wave 1!) MUST submit and settle cleanly without false worktree_sync_required!
+        let sub2 = submit(
+            &ctx,
+            "W1.T2",
+            Submission {
+                assignment: "W1.T2".into(),
+                outcome: "done".into(),
+                checks: BTreeMap::from([("chk".into(), 0)]),
+                delivered: BTreeMap::from([("b.txt".into(), "created".into())]),
+                predicates: BTreeMap::new(),
+                unchanged: BTreeMap::new(),
+            },
+            Some(wt2.to_str().unwrap()),
+        )
+        .unwrap();
+        assert!(matches!(sub2, SubmitResponse::Accepted(_)));
+
+        let set2 = settle(
+            &ctx,
+            "W1.T2",
+            Receipt {
+                assignment: "W1.T2".into(),
+                native_id: "n2".into(),
+                child_id: "c2".into(),
+                settled: true,
+                pending: 0,
+                permit: permit2,
+                route: "modelrelay/developer".into(),
+                hash: skill_hash.clone(),
+                events: vec!["HASH".into(), "READY".into(), "WORK".into(), "DONE".into()],
+            },
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(set2.ok, "T2 settle failed: {:?}", set2.findings);
+        assert_eq!(fs::read_to_string(repo.join("b.txt")).unwrap(), "from t2\n");
+
+        // 5. Wave 2 (T3 under explicit worktree isolation): MUST require sync_worktree,
+        //    and sync_worktree copies both a.txt & b.txt into wt3!
+        let wave2 = activate_wave(
+            &ctx,
+            "W1",
+            ActivateOpts {
+                slots: None,
+                permit_dir: None,
+                skill_hash: Some(&skill_hash),
+                isolation: Some("worktree"),
+                route: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(wave2.wave_size, 1);
+        assert!(wave2.assignments[0].dispatch.sync_worktree_required);
+        let permit3 = wave2.assignments[0].permit.clone().unwrap();
+
+        let synced = sync_worktree(&ctx, "W1.T3", Some(wt3.to_str().unwrap())).unwrap();
+        assert!(synced.ok);
+        assert_eq!(fs::read_to_string(wt3.join("a.txt")).unwrap(), "from t1\n");
+        assert_eq!(fs::read_to_string(wt3.join("b.txt")).unwrap(), "from t2\n");
+
+        fs::write(wt3.join("c.txt"), "combined\n").unwrap();
+        let sub3 = submit(
+            &ctx,
+            "W1.T3",
+            Submission {
+                assignment: "W1.T3".into(),
+                outcome: "done".into(),
+                checks: BTreeMap::from([("chk".into(), 0)]),
+                delivered: BTreeMap::from([("c.txt".into(), "created".into())]),
+                predicates: BTreeMap::new(),
+                unchanged: BTreeMap::new(),
+            },
+            Some(wt3.to_str().unwrap()),
+        )
+        .unwrap();
+        assert!(matches!(sub3, SubmitResponse::Accepted(_)));
+
+        let set3 = settle(
+            &ctx,
+            "W1.T3",
+            Receipt {
+                assignment: "W1.T3".into(),
+                native_id: "n3".into(),
+                child_id: "c3".into(),
+                settled: true,
+                pending: 0,
+                permit: permit3,
+                route: "modelrelay/developer".into(),
+                hash: skill_hash,
+                events: vec!["HASH".into(), "READY".into(), "WORK".into(), "DONE".into()],
+            },
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(set3.ok, "T3 settle failed: {:?}", set3.findings);
+        assert_eq!(
+            fs::read_to_string(repo.join("c.txt")).unwrap(),
+            "combined\n"
+        );
+
+        drop(server);
+        for wt in [&wt1, &wt2, &wt3] {
+            let _ = Command::new("git")
+                .current_dir(&repo)
+                .args(["worktree", "remove", "--force", wt.to_str().unwrap()])
+                .status();
+        }
+        let _ = fs::remove_dir_all(&base_dir);
+    }
 }

@@ -295,15 +295,16 @@ impl Store {
 }
 
 #[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         contract::{Plan, Task},
         scope::Grant,
     };
-    use std::{collections::BTreeMap, process::Command, sync::Mutex};
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    use std::{collections::BTreeMap, process::Command};
 
     fn temp_dir(label: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
@@ -407,7 +408,7 @@ mod tests {
 
     #[test]
     fn inspect_active_batch_handles_non_git_active_closed_corrupt_pending_and_worktree() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = temp_dir("guard");
         let agent_home = root.join("agent-home");
         fs::create_dir_all(&agent_home).unwrap();
