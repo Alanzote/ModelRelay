@@ -176,7 +176,7 @@ fn render_capture_and_report(
 
     // Offline Report Card
     widgets::card(ui, pal, |ui| {
-        ui.horizontal(|ui| {
+        widgets::header_row(ui, |ui| {
             ui.label(
                 RichText::new("Capture Summary Report")
                     .color(pal.text_primary)

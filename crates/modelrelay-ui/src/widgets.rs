@@ -664,6 +664,20 @@ pub fn table_frame(ui: &mut Ui, pal: &Palette, body: impl FnOnce(&mut Ui, f32)) 
         });
 }
 
+/// Fixed-height horizontal header row (`28px`) so left labels and right-aligned
+/// multi-button groups stay on the exact same vertical centerline.
+pub fn header_row(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    let full_w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        vec2(full_w, 28.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_min_height(28.0);
+            body(ui);
+        },
+    );
+}
+
 /// Full-width header or striped data row inside `table_frame` with symmetric inner margins.
 pub fn table_row_frame(
     ui: &mut Ui,
@@ -688,10 +702,14 @@ pub fn table_row_frame(
         .show(ui, |ui| {
             let inner_w = (full_w - f32::from(h_pad) * 2.0).max(80.0);
             ui.set_width(inner_w);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                body(ui, inner_w);
-            });
+            ui.allocate_ui_with_layout(
+                vec2(inner_w, if is_header { 20.0 } else { 28.0 }),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    body(ui, inner_w);
+                },
+            );
         });
     if is_header {
         let (sep_rect, _) = ui.allocate_exact_size(vec2(full_w, 1.0), Sense::hover());
@@ -709,14 +727,29 @@ pub fn table_cell(ui: &mut Ui, col_w: f32, body: impl FnOnce(&mut Ui)) {
     });
 }
 
+/// Bounded vertically centered cell of exact width `col_w` and `28px` height for aligned form controls.
+pub fn table_cell_center(ui: &mut Ui, col_w: f32, body: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        vec2(col_w, 28.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_min_width(col_w);
+            ui.set_max_width(col_w);
+            ui.set_min_height(28.0);
+            body(ui);
+        },
+    );
+}
+
 /// Bounded right-aligned cell of exact width `col_w` (ideal for action buttons and delete icons).
 pub fn table_cell_right(ui: &mut Ui, col_w: f32, body: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(
-        vec2(col_w, 0.0),
+        vec2(col_w, 28.0),
         Layout::right_to_left(Align::Center),
         |ui| {
             ui.set_min_width(col_w);
             ui.set_max_width(col_w);
+            ui.set_min_height(28.0);
             body(ui);
         },
     );

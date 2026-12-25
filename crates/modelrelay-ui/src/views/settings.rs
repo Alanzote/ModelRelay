@@ -43,8 +43,8 @@ pub fn render_settings(
         port_changed: None,
     };
 
-    // Header row: single-line title + right-aligned actions, full-width subtitle below.
-    ui.horizontal(|ui| {
+    // Header row: fixed-height single-line title + right-aligned actions, full-width subtitle below.
+    widgets::header_row(ui, |ui| {
         ui.label(
             RichText::new("Settings")
                 .color(pal.text_primary)
@@ -154,7 +154,7 @@ fn render_relay_profiles(
             });
             cols[1].vertical(|ui| {
                 widgets::field_label(ui, "LOCAL LISTENER", pal);
-                ui.horizontal(|ui| {
+                widgets::header_row(ui, |ui| {
                     ui.label(
                         RichText::new("http://127.0.0.1:")
                             .monospace()
@@ -162,9 +162,10 @@ fn render_relay_profiles(
                             .size(12.5),
                     );
                     if ui
-                        .add(
+                        .add_sized(
+                            [110.0, 26.0],
                             egui::TextEdit::singleline(&mut state.settings.port_text)
-                                .desired_width(110.0)
+                                .vertical_align(Align::Center)
                                 .hint_text("1236"),
                         )
                         .changed()
@@ -181,7 +182,7 @@ fn render_relay_profiles(
 
     // 2. Models (full-width proportional table)
     widgets::card(ui, pal, |ui| {
-        ui.horizontal(|ui| {
+        widgets::header_row(ui, |ui| {
             ui.label(
                 RichText::new("Models")
                     .color(pal.text_primary)
@@ -253,22 +254,24 @@ fn render_relay_profiles(
                         pal,
                         |ui, inner_w| {
                             let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
-                            widgets::table_cell(ui, cols[0], |ui| {
+                            widgets::table_cell_center(ui, cols[0], |ui| {
                                 if ui
-                                    .add(
+                                    .add_sized(
+                                        [cols[0], 26.0],
                                         egui::TextEdit::singleline(&mut m.id)
-                                            .desired_width(f32::INFINITY),
+                                            .vertical_align(Align::Center),
                                     )
                                     .changed()
                                 {
                                     state.settings.dirty = true;
                                 }
                             });
-                            widgets::table_cell(ui, cols[1], |ui| {
+                            widgets::table_cell_center(ui, cols[1], |ui| {
                                 if ui
-                                    .add(
+                                    .add_sized(
+                                        [cols[1], 26.0],
                                         egui::TextEdit::singleline(&mut m.key)
-                                            .desired_width(f32::INFINITY)
+                                            .vertical_align(Align::Center)
                                             .hint_text("backend model identifier"),
                                     )
                                     .changed()
@@ -306,7 +309,7 @@ fn render_relay_profiles(
     // 3. Hardware Profiles (chip selector + spacious inset form panel)
     let model_ids: Vec<String> = state.settings.models.iter().map(|m| m.id.clone()).collect();
     widgets::card(ui, pal, |ui| {
-        ui.horizontal(|ui| {
+        widgets::header_row(ui, |ui| {
             ui.label(
                 RichText::new("Hardware Profiles")
                     .color(pal.text_primary)
@@ -592,7 +595,7 @@ fn render_relay_profiles(
         .map(|p| p.id.clone())
         .collect();
     widgets::card(ui, pal, |ui| {
-        ui.horizontal(|ui| {
+        widgets::header_row(ui, |ui| {
             ui.label(
                 RichText::new("Routes")
                     .color(pal.text_primary)
@@ -666,18 +669,19 @@ fn render_relay_profiles(
                         pal,
                         |ui, inner_w| {
                             let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
-                            widgets::table_cell(ui, cols[0], |ui| {
+                            widgets::table_cell_center(ui, cols[0], |ui| {
                                 if ui
-                                    .add(
+                                    .add_sized(
+                                        [cols[0], 26.0],
                                         egui::TextEdit::singleline(&mut r.id)
-                                            .desired_width(f32::INFINITY),
+                                            .vertical_align(Align::Center),
                                     )
                                     .changed()
                                 {
                                     state.settings.dirty = true;
                                 }
                             });
-                            widgets::table_cell(ui, cols[1], |ui| {
+                            widgets::table_cell_center(ui, cols[1], |ui| {
                                 let mut sel_prof = r.profile.clone();
                                 egui::ComboBox::from_id_salt(format!("route_prof_{idx}"))
                                     .selected_text(if sel_prof.is_empty() {
@@ -696,36 +700,32 @@ fn render_relay_profiles(
                                     state.settings.dirty = true;
                                 }
                             });
-                            widgets::table_cell(ui, cols[2], |ui| {
-                                ui.horizontal(|ui| {
-                                    let mut has_input_limit = r.input_limit.is_some();
-                                    if ui.checkbox(&mut has_input_limit, "").changed() {
-                                        r.input_limit = has_input_limit.then_some(32_768);
+                            widgets::table_cell_center(ui, cols[2], |ui| {
+                                let mut has_input_limit = r.input_limit.is_some();
+                                if ui.checkbox(&mut has_input_limit, "").changed() {
+                                    r.input_limit = has_input_limit.then_some(32_768);
+                                    state.settings.dirty = true;
+                                }
+                                if let Some(ref mut lim) = r.input_limit {
+                                    if ui
+                                        .add_sized(
+                                            [ui.available_width().max(72.0), 26.0],
+                                            egui::DragValue::new(lim).range(512..=1_048_576),
+                                        )
+                                        .changed()
+                                    {
                                         state.settings.dirty = true;
                                     }
-                                    if let Some(ref mut lim) = r.input_limit {
-                                        if ui
-                                            .add_sized(
-                                                [ui.available_width().max(72.0), 24.0],
-                                                egui::DragValue::new(lim).range(512..=1_048_576),
-                                            )
-                                            .changed()
-                                        {
-                                            state.settings.dirty = true;
-                                        }
-                                    } else {
-                                        ui.label(
-                                            RichText::new("default")
-                                                .color(pal.text_muted)
-                                                .size(12.0),
-                                        );
-                                    }
-                                });
+                                } else {
+                                    ui.label(
+                                        RichText::new("default").color(pal.text_muted).size(12.0),
+                                    );
+                                }
                             });
-                            widgets::table_cell(ui, cols[3], |ui| {
+                            widgets::table_cell_center(ui, cols[3], |ui| {
                                 if ui
                                     .add_sized(
-                                        [cols[3], 24.0],
+                                        [cols[3], 26.0],
                                         egui::DragValue::new(&mut r.output_cap)
                                             .range(256..=131_072),
                                     )
@@ -764,7 +764,7 @@ fn render_relay_profiles(
     // 5. Agent Roles (dedicated card, full-width proportional table)
     let route_ids: Vec<String> = state.settings.routes.iter().map(|r| r.id.clone()).collect();
     widgets::card(ui, pal, |ui| {
-        ui.horizontal(|ui| {
+        widgets::header_row(ui, |ui| {
             ui.label(
                 RichText::new("Agent Roles")
                     .color(pal.text_primary)
@@ -837,18 +837,19 @@ fn render_relay_profiles(
                         pal,
                         |ui, inner_w| {
                             let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
-                            widgets::table_cell(ui, cols[0], |ui| {
+                            widgets::table_cell_center(ui, cols[0], |ui| {
                                 if ui
-                                    .add(
+                                    .add_sized(
+                                        [cols[0], 26.0],
                                         egui::TextEdit::singleline(&mut role.id)
-                                            .desired_width(f32::INFINITY),
+                                            .vertical_align(Align::Center),
                                     )
                                     .changed()
                                 {
                                     state.settings.dirty = true;
                                 }
                             });
-                            widgets::table_cell(ui, cols[1], |ui| {
+                            widgets::table_cell_center(ui, cols[1], |ui| {
                                 let mut sel_route = role.route.clone();
                                 egui::ComboBox::from_id_salt(format!("role_route_{idx}"))
                                     .selected_text(if sel_route.is_empty() {
@@ -1970,7 +1971,7 @@ fn render_config_apply_footer(
     actions: &mut Vec<UiAction>,
 ) {
     widgets::card(ui, pal, |ui| {
-        ui.horizontal(|ui| {
+        widgets::header_row(ui, |ui| {
             ui.label(
                 RichText::new("Save & Rollback")
                     .color(pal.text_primary)

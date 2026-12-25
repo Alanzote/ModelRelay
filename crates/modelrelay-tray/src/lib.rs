@@ -117,15 +117,16 @@ pub fn apply_windows_rounded_corners(_window: &Window) {}
 pub fn bring_to_foreground(window: &Window, restore: bool) {
     use windows_sys::Win32::{
         Foundation::HWND,
-        UI::WindowsAndMessaging::{SW_RESTORE, SetForegroundWindow, ShowWindow},
+        UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow},
     };
     if let Ok(handle) = window.window_handle()
         && let RawWindowHandle::Win32(win32) = handle.as_raw()
     {
         let hwnd = win32.hwnd.get() as HWND;
         // SAFETY: hwnd is a valid live window owned by this process on the UI thread.
+        // Only call SW_RESTORE when minimized (IsIconic) so maximized windows keep their maximized state.
         unsafe {
-            if restore {
+            if restore && IsIconic(hwnd) != 0 {
                 ShowWindow(hwnd, SW_RESTORE);
             }
             SetForegroundWindow(hwnd);
@@ -701,7 +702,9 @@ impl<T: PlatformTray, P: FilePicker> TrayHostApp<T, P> {
             } else if let Some(ref win) = self.main_win {
                 if self.pending_focus_main {
                     self.pending_focus_main = false;
-                    win.window.set_minimized(false);
+                    if win.window.is_minimized() == Some(true) {
+                        win.window.set_minimized(false);
+                    }
                     bring_to_foreground(&win.window, true);
                     win.window.focus_window();
                 }

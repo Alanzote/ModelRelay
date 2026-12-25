@@ -8,6 +8,105 @@ use modelrelay_plugin_sdk::settings::{FieldKind, SettingField, SettingValue, Set
 use serde_json::{Map, Value};
 use std::net::SocketAddr;
 
+/// Read a key from either a `<section_id>.fields` key/value array (unwrapping
+/// `{ "checked": bool, "value": inner }` objects) or a nested dot-separated path.
+pub fn get_section_field_value<'a>(
+    root: &'a Map<String, Value>,
+    section_id: &str,
+    field_key: &str,
+) -> Option<&'a Value> {
+    if let Some(fields) = root
+        .get(section_id)
+        .and_then(Value::as_object)
+        .and_then(|sec| sec.get("fields"))
+        .and_then(Value::as_array)
+    {
+        for entry in fields {
+            if entry.get("key").and_then(Value::as_str) == Some(field_key) {
+                let raw = entry.get("value")?;
+                return Some(unwrap_checked_value(raw));
+            }
+        }
+        return None;
+    }
+    get_dot_value(root, field_key)
+}
+
+/// Write a key into either an existing `<section_id>.fields` key/value array
+/// (preserving `{ "checked": true, "value": ... }` wrappers when present) or a
+/// nested dot-separated path.
+pub fn set_section_field_value(
+    root: &mut Map<String, Value>,
+    section_id: &str,
+    field_key: &str,
+    value: Value,
+) {
+    if let Some(fields) = root
+        .get_mut(section_id)
+        .and_then(Value::as_object_mut)
+        .and_then(|sec| sec.get_mut("fields"))
+        .and_then(Value::as_array_mut)
+    {
+        for entry in fields.iter_mut() {
+            if entry.get("key").and_then(Value::as_str) == Some(field_key)
+                && let Some(obj) = entry.as_object_mut()
+            {
+                if let Some(slot) = obj.get_mut("value")
+                    && is_checked_wrapper(slot)
+                    && let Some(wrapper) = slot.as_object_mut()
+                {
+                    wrapper.insert("checked".to_owned(), Value::Bool(true));
+                    wrapper.insert("value".to_owned(), value);
+                } else {
+                    obj.insert("value".to_owned(), value);
+                }
+                return;
+            }
+        }
+        let mut entry = Map::new();
+        entry.insert("key".to_owned(), Value::String(field_key.to_owned()));
+        entry.insert("value".to_owned(), value);
+        fields.push(Value::Object(entry));
+        return;
+    }
+    set_dot_value(root, field_key, value);
+}
+
+/// Remove a key from either a `<section_id>.fields` key/value array or a dot path.
+pub fn remove_section_field_value(
+    root: &mut Map<String, Value>,
+    section_id: &str,
+    field_key: &str,
+) {
+    if let Some(fields) = root
+        .get_mut(section_id)
+        .and_then(Value::as_object_mut)
+        .and_then(|sec| sec.get_mut("fields"))
+        .and_then(Value::as_array_mut)
+    {
+        fields.retain(|entry| entry.get("key").and_then(Value::as_str) != Some(field_key));
+        return;
+    }
+    remove_dot_value(root, field_key);
+}
+
+fn is_checked_wrapper(val: &Value) -> bool {
+    val.as_object().is_some_and(|obj| {
+        obj.len() == 2
+            && obj.get("checked").is_some_and(Value::is_boolean)
+            && obj.contains_key("value")
+    })
+}
+
+fn unwrap_checked_value(val: &Value) -> &Value {
+    if is_checked_wrapper(val)
+        && let Some(inner) = val.as_object().and_then(|obj| obj.get("value"))
+    {
+        return inner;
+    }
+    val
+}
+
 /// Read a dot-separated key (e.g. `a.b.c`) from a JSON object.
 pub fn get_dot_value<'a>(root: &'a Map<String, Value>, dotted_key: &str) -> Option<&'a Value> {
     let mut parts = dotted_key.split('.').peekable();
@@ -81,7 +180,7 @@ pub fn validate_schema_object(
     let mut errors = Vec::new();
     for section in &schema.sections {
         for field in &section.fields {
-            let val = get_dot_value(root, &field.key);
+            let val = get_section_field_value(root, &section.id, &field.key);
             if val.is_none() {
                 if field.required {
                     errors.push(format!("{}: required field is missing", field.label));
@@ -192,7 +291,7 @@ pub fn render_schema_form(
                 }
                 ui.add_space(4.0);
                 for field in visible_fields {
-                    if render_field(ui, id_salt, field, root, muted) {
+                    if render_field(ui, id_salt, &section.id, field, root, muted) {
                         changed = true;
                     }
                     ui.add_space(4.0);
@@ -206,12 +305,13 @@ pub fn render_schema_form(
 fn render_field(
     ui: &mut Ui,
     id_salt: &str,
+    section_id: &str,
     field: &SettingField,
     root: &mut Map<String, Value>,
     muted: egui::Color32,
 ) -> bool {
     let mut changed = false;
-    let existing = get_dot_value(root, &field.key).cloned();
+    let existing = get_section_field_value(root, section_id, &field.key).cloned();
     let fallback = field.default_value.as_ref().map(default_json);
     let current = existing.as_ref().or(fallback.as_ref());
 
@@ -229,7 +329,7 @@ fn render_field(
         FieldKind::Boolean => {
             let mut val = current.and_then(Value::as_bool).unwrap_or(false);
             if ui.checkbox(&mut val, "Enabled").changed() {
-                set_dot_value(root, &field.key, Value::Bool(val));
+                set_section_field_value(root, section_id, &field.key, Value::Bool(val));
                 changed = true;
             }
         }
@@ -248,7 +348,12 @@ fn render_field(
                     drag = drag.speed((*s).max(1) as f64);
                 }
                 if ui.add(drag).changed() {
-                    set_dot_value(root, &field.key, Value::Number(val.into()));
+                    set_section_field_value(
+                        root,
+                        section_id,
+                        &field.key,
+                        Value::Number(val.into()),
+                    );
                     changed = true;
                 }
                 if let Some(u) = unit {
@@ -277,7 +382,7 @@ fn render_field(
                 if ui.add(drag).changed()
                     && let Some(num) = serde_json::Number::from_f64(val)
                 {
-                    set_dot_value(root, &field.key, Value::Number(num));
+                    set_section_field_value(root, section_id, &field.key, Value::Number(num));
                     changed = true;
                 }
                 if let Some(u) = unit {
@@ -303,7 +408,7 @@ fn render_field(
                     }
                 });
             if next != selected {
-                set_dot_value(root, &field.key, Value::String(next));
+                set_section_field_value(root, section_id, &field.key, Value::String(next));
                 changed = true;
             }
         }
@@ -323,9 +428,9 @@ fn render_field(
                     text.truncate(*limit);
                 }
                 if text.is_empty() && !field.required {
-                    remove_dot_value(root, &field.key);
+                    remove_section_field_value(root, section_id, &field.key);
                 } else {
-                    set_dot_value(root, &field.key, Value::String(text));
+                    set_section_field_value(root, section_id, &field.key, Value::String(text));
                 }
                 changed = true;
             }
@@ -334,9 +439,9 @@ fn render_field(
             let mut text = current.and_then(Value::as_str).unwrap_or("").to_owned();
             if ui.text_edit_singleline(&mut text).changed() {
                 if text.is_empty() && !field.required {
-                    remove_dot_value(root, &field.key);
+                    remove_section_field_value(root, section_id, &field.key);
                 } else {
-                    set_dot_value(root, &field.key, Value::String(text));
+                    set_section_field_value(root, section_id, &field.key, Value::String(text));
                 }
                 changed = true;
             }
@@ -451,5 +556,94 @@ mod tests {
         remove_dot_value(&mut map, "engine.endpoint");
         assert!(get_dot_value(&map, "engine.endpoint").is_none());
         assert!(validate_schema_object(&schema, &map).is_empty());
+    }
+
+    #[test]
+    fn section_fields_array_and_checked_wrapper_round_trip_and_validate() {
+        let schema = SettingsSchemaReply {
+            default_endpoint: None,
+            supports_local_desktop: false,
+            desktop_preset: None,
+            sections: vec![
+                SettingsSection {
+                    id: "load".into(),
+                    title: "Load".into(),
+                    description: None,
+                    fields: vec![SettingField {
+                        key: "engine.load.contextLength".into(),
+                        label: "Context length".into(),
+                        help: None,
+                        advanced: false,
+                        required: true,
+                        kind: FieldKind::Integer {
+                            min: Some(1),
+                            max: Some(524_288),
+                            step: Some(1),
+                            unit: None,
+                        },
+                        default_value: None,
+                    }],
+                },
+                SettingsSection {
+                    id: "prediction".into(),
+                    title: "Prediction".into(),
+                    description: None,
+                    fields: vec![SettingField {
+                        key: "engine.prediction.topP".into(),
+                        label: "Top P".into(),
+                        help: None,
+                        advanced: false,
+                        required: true,
+                        kind: FieldKind::Float {
+                            min: Some(0.0),
+                            max: Some(1.0),
+                            step: None,
+                            unit: None,
+                        },
+                        default_value: None,
+                    }],
+                },
+            ],
+        };
+
+        let mut root: Map<String, Value> = serde_json::from_str(
+            r#"{
+                "load": {
+                    "fields": [
+                        { "key": "engine.load.contextLength", "value": 131072 }
+                    ]
+                },
+                "prediction": {
+                    "fields": [
+                        { "key": "engine.prediction.topP", "value": { "checked": true, "value": 0.95 } }
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+
+        assert!(validate_schema_object(&schema, &root).is_empty());
+        assert_eq!(
+            get_section_field_value(&root, "load", "engine.load.contextLength")
+                .and_then(Value::as_i64),
+            Some(131_072)
+        );
+        assert_eq!(
+            get_section_field_value(&root, "prediction", "engine.prediction.topP")
+                .and_then(Value::as_f64),
+            Some(0.95)
+        );
+
+        // Updating a checked-wrapper entry preserves the wrapper shape.
+        set_section_field_value(
+            &mut root,
+            "prediction",
+            "engine.prediction.topP",
+            Value::Number(serde_json::Number::from_f64(0.85).unwrap()),
+        );
+        let raw_entry = &root["prediction"]["fields"][0]["value"];
+        assert_eq!(raw_entry["checked"], Value::Bool(true));
+        assert_eq!(raw_entry["value"].as_f64(), Some(0.85));
+        assert!(validate_schema_object(&schema, &root).is_empty());
     }
 }

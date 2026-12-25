@@ -46,8 +46,8 @@ pub fn render_projects(
         .map(|p| p.id.clone())
         .collect();
 
-    // Header row: single-line title + actions, full-width subtitle below (never overlaps).
-    ui.horizontal(|ui| {
+    // Header row: fixed-height single-line title + actions, full-width subtitle below (never overlaps).
+    widgets::header_row(ui, |ui| {
         ui.label(
             RichText::new("Projects")
                 .color(pal.text_primary)

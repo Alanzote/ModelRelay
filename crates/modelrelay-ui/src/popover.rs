@@ -9,7 +9,7 @@ use egui::{
     Align, CornerRadius, Frame, Id, LayerId, Layout, Margin, Order, ProgressBar, RichText, Stroke,
     StrokeKind, Ui,
 };
-use modelrelay_core::control::{self, Diagnostics as DiagOp};
+use modelrelay_core::control;
 
 pub const POPOVER_WIDTH: f32 = 300.0;
 pub const POPOVER_ESTIMATED_HEIGHT: f32 = 340.0;
@@ -149,57 +149,6 @@ pub fn render_popover(ctx: &egui::Context, state: &AppState, dark: bool) -> Popo
                         action = Some(UiAction::Restart);
                     }
                 });
-
-                // Contextual Diagnostics Strip (running & not draining only)
-                if let RelaySnapshot::Running(ref s) = state.snapshot
-                    && !s.draining
-                    && !s.diagnostics.is_empty()
-                {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("Capture: {}", s.diagnostics))
-                                .color(pal.text_muted)
-                                .size(11.0),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if state.can_export_diagnostics()
-                                && widgets::icon_button(
-                                    ui,
-                                    Icon::Export,
-                                    "Export capture",
-                                    true,
-                                    22.0,
-                                    &pal,
-                                )
-                                .clicked()
-                            {
-                                action = Some(UiAction::Diagnostics(DiagOp::Export));
-                            }
-                            if state.can_stop_diagnostics()
-                                && widgets::icon_button(
-                                    ui,
-                                    Icon::Stop,
-                                    "Stop capture",
-                                    true,
-                                    22.0,
-                                    &pal,
-                                )
-                                .clicked()
-                            {
-                                action = Some(UiAction::Diagnostics(DiagOp::Stop));
-                            }
-                            if state.can_start_diagnostics() {
-                                if ui.small_button("Detailed").clicked() {
-                                    action = Some(UiAction::Diagnostics(DiagOp::Detailed));
-                                }
-                                if ui.small_button("Std").clicked() {
-                                    action = Some(UiAction::Diagnostics(DiagOp::Standard));
-                                }
-                            }
-                        });
-                    });
-                }
 
                 ui.separator();
 
