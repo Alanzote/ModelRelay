@@ -1,5 +1,29 @@
 # ModelRelay status
 
+## ModelRelay `v3.4` Tray Polish, Parallel Worktree E2E & Performance Pass | 2026-12-25
+
+Completed live-driven tray polish fixes, all three Windows linked-worktree fixes, Git/skill turn-batching performance optimizations, a full live 2-writer parallel worktree E2E verification, and a clean production `local/operator/` refresh to `3c2c709` (`a44ed95`..`3c2c709`), leaving `<pilot-project>` and `~/.config/opencode/opencode.json` untouched:
+
+- **Tray polish (`a44ed95`):** Added `CREATE_NO_WINDOW` to `PluginClient::spawn` and `modelrelay-mcp` Git subprocesses to eliminate console flashes on tray open/popover clicks, added dynamic vertical auto-sizing (`PopoverOutput.desired_height` + `apply_popover_geometry`) so starting the relay never clips bottom tabs, enabled `PointingHand` hover cursors globally and on enabled custom widgets, and removed redundant `SW_SHOW`/`SW_RESTORE` calls on borderless popover reveal.
+- **Windows linked-worktree fixes (`455098b`, `df41205`, `3c2c709`):** Added `reconcile_worktree_base` in `modelrelay-mcp::scope` (verifying clean `git diff` plus CRLF→LF text equivalence against `HEAD:<p>` while rejecting binary files and real edits) and split `apply_tracked_deltas` onto `Record.worktree_main_base`; passed `Main repo:` in worktree `dispatch.brief` and updated `plugins/t3-code` so linked worktree workers hash main-checkout `SKILL.md`; pinned `Record.worktree_sync_required` once at wave activation (`reserve_one`) so Wave 1 Writer #1 settling never deadlocks an active same-wave sibling while Wave 2+ still requires `sync_worktree`.
+- **Performance optimizations (`5ae5b00`):** Replaced per-file `git cat-file blob` loops in `reconcile_worktree_base` with a single batched `git cat-file --batch` call (`O(1)` subprocesses for large repos) and updated `architect`/`coordinator`/`t3-code` templates to batch independent preflight/capability checks and freeze via single-call `mr_plan(validate_only: false)`.
+
+**Directly measured offline & live tray harnesses on Windows (at `3c2c709`):**
+- `cargo fmt --check`, strict `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`, `cargo test --offline --locked --workspace` (including `7/7` `modelrelay-mcp` tests with the new 3-worktree same-wave settle + Wave 2 sync regression test, `tray_harness`, and real-Win32 `tray_win32_e2e`), `./tests/offline/windows_resources.ps1`, and `git diff --check` passed cleanly.
+
+**Directly measured live 2-writer parallel worktree E2E on Windows (`3c2c709`, disposable CRLF repo `pilot-wt-v34-5`, zero production mutations):**
+- Completed batch `W1` on the first attempt: Wave 1 reserved and ran 2 concurrent worktree writers (`W1-T1` `pkg/math_ops.py` + `W1-T2` `pkg/text_ops.py`, `maxConcurrentWriters: 2`), both settled cleanly onto CRLF `main` (`0` findings, `0` CRLF drift, `0` skill hash mismatches, `0` mid-wave `worktree_sync_required` deadlocks); Wave 2 (`W1-T3` `pkg/summary.py`) synced and settled cleanly (`driftFreeAfterSettled: true`, all 3 private permit files consumed, `mr_close(accept)` preceded commit `16aa2ec`, clean `git worktree list` & `git status`).
+- Independent `python -B -m unittest discover -s tests -v` passed `41/41 OK` (`0.002s`).
+- **Sealed diagnostics (`session-2.jsonl` spanning diagnostic runs on `Run 28404-01dd948a0aec05c7`):** `387` requests (`383` ok, `4` canceled from intentional earlier smoke interrupts with clean `cancellation_settled` entries in `operator-20261225T160730Z-28404.jsonl`, `0` incomplete, `0` dropped, `0` reloads, `0` short switches; queue causes `kv_budget=14`, `profile_drain=8`, `slot_busy=1`).
+
+**Directly measured production `local/operator/` refresh to `3c2c709` (2026-12-25):**
+- Cleanly stopped `Run 28404-01dd948a0aec05c7` (`Verified empty at shutdown. Owned desktop or listener shutdown verified.`, ports `127.0.0.1:1234` and `127.0.0.1:1236` verified closed) and closed running `modelrelay-tray.exe` via `WM_CLOSE`.
+- Backed up replaced files to ignored `local/backup-before-3c2c709-20261225/`, deployed release `modelrelay.exe` (`99fc1309...`), `modelrelay-tray.exe` (`57786a7d...`), and `plugins/t3-code/t3-code.exe` (`2cc8230b...`), updated `t3-code.executable_sha256` in `local/operator/plugins/pins.json`, and preserved `config/{relay,pins}.json` intact.
+- Verified `.\local\operator\modelrelay.exe doctor` (exit `0`), `provider status opencode` (`State: managed`, exit `0`), `provider status t3-code` (exit `0`), and `./tests/offline/windows_resources.ps1 -Directory local/operator`; deleted disposable T3 project `pilot-wt-v34-5` and cleaned disposable pilot files.
+
+**NOT RUN:**
+- Job-free isolated desktop suites (`./tools/test.ps1 -Desktop -Tray -Lifetime`, blocked in nested agent shell job) and opt-in OpenCode `2.5.1` suite (`-OpenCode`).
+
 ## ModelRelay `v3.4` Terminal OLED UI, Backend Auto-Detect, Automated Tray Harnesses & Live Benchmark | 2026-12-25
 
 Completed the `v3.4` companion UI redesign, backend-driven desktop Auto-Detect, sibling CLI/tray IPC and Win32 popover focus fixes, automated real-OpenGL / real-Win32 tray harnesses, and a full live end-to-end `v3.4` Taskboard benchmark on a disposable T3 Code project (`ab6b01f`..`784c2d0`), without modifying production `local/operator/`, `~/.config/opencode/opencode.json`, or pilot project:
