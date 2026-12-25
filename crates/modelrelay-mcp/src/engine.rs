@@ -991,12 +991,19 @@ fn head_in(project: &Path) -> Result<String> {
 }
 
 fn is_ancestor_in(project: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
-    use std::process::Command;
-    let status = Command::new("git")
-        .current_dir(project)
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("git");
+    cmd.current_dir(project)
         .args(["merge-base", "--is-ancestor", ancestor, descendant])
-        .status()
-        .map_err(|_| "git")?;
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let status = cmd.status().map_err(|_| "git")?;
     Ok(status.success())
 }
 

@@ -175,41 +175,85 @@ impl HarnessHook<MockTray, MockPicker> for ScriptedHarness {
                     );
                     return;
                 }
+                // Verify dynamic vertical auto-sizing: Stopped -> Running + Capture + Loading
+                // must grow desired_height so nothing is clipped, and keep all 4 borders painted.
+                let mut stopped_h = 0.0_f32;
+                let mut running_h = 0.0_f32;
+                let saved_snap =
+                    std::mem::replace(&mut host.state.snapshot, RelaySnapshot::Stopped);
+                if let Some(ref mut win) = host.popover_win {
+                    win.render(|ctx, dark| {
+                        stopped_h = modelrelay_ui::popover::render_popover(ctx, &host.state, dark)
+                            .desired_height;
+                    });
+                }
+                host.state.snapshot = saved_snap;
+                host.state.last_notice = Some("Relay started on 127.0.0.1:1236".into());
+                if let RelaySnapshot::Running(ref mut s) = host.state.snapshot {
+                    s.phase = Phase::Loading;
+                    s.load_progress = Some(42);
+                }
                 // Verify rendered OpenGL framebuffer has non-black border pixels on ALL 4 edges!
-                if let Some(ref mut win) = host.popover_win
-                    && let Some((w, h, rgba)) = win.render_and_read_rgba(|ctx, dark| {
-                        let _ = modelrelay_ui::popover::render_popover(ctx, &host.state, dark);
-                    })
-                {
-                    let row_has_border = |y: u32| -> bool {
-                        let start = (y as usize) * (w as usize) * 4;
-                        let mid = (w as usize / 4)..(w as usize * 3 / 4);
-                        mid.into_iter().any(|x| {
-                            let i = start + x * 4;
-                            rgba[i] > 15 || rgba[i + 1] > 15 || rgba[i + 2] > 15
-                        })
-                    };
-                    let col_has_border = |x: u32| -> bool {
-                        let mid = (h as usize / 4)..(h as usize * 3 / 4);
-                        mid.into_iter().any(|y| {
-                            let i = (y * (w as usize) + x as usize) * 4;
-                            rgba[i] > 15 || rgba[i + 1] > 15 || rgba[i + 2] > 15
-                        })
-                    };
-                    let top_ok = (0..4.min(h)).any(row_has_border);
-                    let bot_ok = (h.saturating_sub(4)..h).any(row_has_border);
-                    let left_ok = (0..4.min(w)).any(col_has_border);
-                    let right_ok = (w.saturating_sub(4)..w).any(col_has_border);
-                    if !(top_ok && bot_ok && left_ok && right_ok) {
+                if let Some(ref mut win) = host.popover_win {
+                    let mut out_h = 0.0_f32;
+                    win.render(|ctx, dark| {
+                        out_h = modelrelay_ui::popover::render_popover(ctx, &host.state, dark)
+                            .desired_height;
+                    });
+                    running_h = out_h;
+                    if running_h <= stopped_h + 20.0 {
                         self.fail(
                             format!(
-                                "popover missing border edge(s): top={top_ok} bot={bot_ok} left={left_ok} right={right_ok} ({w}x{h})"
+                                "expected popover desired_height to grow when Running+Loading+Notice: stopped={stopped_h} running={running_h}"
                             ),
                             event_loop,
                         );
                         return;
                     }
+                    let _ = win.window.request_inner_size(winit::dpi::LogicalSize::new(
+                        modelrelay_ui::popover::POPOVER_WIDTH,
+                        running_h,
+                    ));
+                    let scale = win.window.scale_factor() as f32;
+                    win.resize(winit::dpi::PhysicalSize::new(
+                        (modelrelay_ui::popover::POPOVER_WIDTH * scale).round() as u32,
+                        (running_h * scale).round() as u32,
+                    ));
+                    if let Some((w, h, rgba)) = win.render_and_read_rgba(|ctx, dark| {
+                        let _ = modelrelay_ui::popover::render_popover(ctx, &host.state, dark);
+                    }) {
+                        let row_has_border = |y: u32| -> bool {
+                            let start = (y as usize) * (w as usize) * 4;
+                            let mid = (w as usize / 4)..(w as usize * 3 / 4);
+                            mid.into_iter().any(|x| {
+                                let i = start + x * 4;
+                                rgba[i] > 15 || rgba[i + 1] > 15 || rgba[i + 2] > 15
+                            })
+                        };
+                        let col_has_border = |x: u32| -> bool {
+                            let mid = (h as usize / 4)..(h as usize * 3 / 4);
+                            mid.into_iter().any(|y| {
+                                let i = (y * (w as usize) + x as usize) * 4;
+                                rgba[i] > 15 || rgba[i + 1] > 15 || rgba[i + 2] > 15
+                            })
+                        };
+                        let top_ok = (0..4.min(h)).any(row_has_border);
+                        let bot_ok = (h.saturating_sub(4)..h).any(row_has_border);
+                        let left_ok = (0..4.min(w)).any(col_has_border);
+                        let right_ok = (w.saturating_sub(4)..w).any(col_has_border);
+                        if !(top_ok && bot_ok && left_ok && right_ok) {
+                            self.fail(
+                                format!(
+                                    "popover missing border edge(s): top={top_ok} bot={bot_ok} left={left_ok} right={right_ok} ({w}x{h})"
+                                ),
+                                event_loop,
+                            );
+                            return;
+                        }
+                    }
                 }
+                host.state.last_notice = None;
+                let _ = running_h;
                 self.step = 2;
                 self.step_started = Instant::now();
             }

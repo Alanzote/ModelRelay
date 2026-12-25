@@ -67,6 +67,11 @@ pub fn icon_button(
             Rect::from_center_size(rect.center(), Vec2::splat((size * 0.52).clamp(12.0, 16.0)));
         icons::paint(ui.painter(), icon_rect, icon, fg);
     }
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
     resp.on_hover_text(tooltip)
 }
 
@@ -233,7 +238,11 @@ pub fn action_button_sized(
             fg,
         );
     }
-    resp
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
 /// Bordered translucent semantic badge pill with optional status dot.
@@ -366,6 +375,7 @@ pub fn nav_rail_item(
             }
         }
     }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if collapsed {
         let tip = match badge {
             Some(b) => format!("{label} ({b})"),
@@ -435,7 +445,7 @@ pub fn underline_tab(
                 .rect_filled(bar, CornerRadius::ZERO, pal.border);
         }
     }
-    resp
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Terminal OLED surface card with crisp 1px border and generous desktop padding.
@@ -545,7 +555,7 @@ pub fn popover_nav_row(
             );
         }
     }
-    resp
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Numbered step pill for the 4-step Initial Setup horizontal stepper bar.

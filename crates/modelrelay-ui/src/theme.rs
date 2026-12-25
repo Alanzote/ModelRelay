@@ -176,6 +176,7 @@ pub fn apply_theme(ctx: &egui::Context, pref: ThemePreference, os_dark: bool) ->
     visuals.hyperlink_color = p.accent;
     visuals.warn_fg_color = p.pending;
     visuals.error_fg_color = p.error;
+    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
 
     visuals.selection.bg_fill = p.accent_soft;
     visuals.selection.stroke = Stroke::new(1.0, p.accent_border);

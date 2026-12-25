@@ -114,10 +114,10 @@ pub fn apply_windows_rounded_corners(window: &Window) {
 pub fn apply_windows_rounded_corners(_window: &Window) {}
 
 #[cfg(windows)]
-pub fn bring_to_foreground(window: &Window) {
+pub fn bring_to_foreground(window: &Window, restore: bool) {
     use windows_sys::Win32::{
         Foundation::HWND,
-        UI::WindowsAndMessaging::{SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow},
+        UI::WindowsAndMessaging::{SW_RESTORE, SetForegroundWindow, ShowWindow},
     };
     if let Ok(handle) = window.window_handle()
         && let RawWindowHandle::Win32(win32) = handle.as_raw()
@@ -125,15 +125,16 @@ pub fn bring_to_foreground(window: &Window) {
         let hwnd = win32.hwnd.get() as HWND;
         // SAFETY: hwnd is a valid live window owned by this process on the UI thread.
         unsafe {
-            ShowWindow(hwnd, SW_SHOW);
-            ShowWindow(hwnd, SW_RESTORE);
+            if restore {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
             SetForegroundWindow(hwnd);
         }
     }
 }
 
 #[cfg(not(windows))]
-pub fn bring_to_foreground(window: &Window) {
+pub fn bring_to_foreground(window: &Window, _restore: bool) {
     window.focus_window();
 }
 
@@ -307,23 +308,30 @@ impl GlEguiWindow {
         }));
     }
 
+    /// Render one frame without revealing a hidden window (used to measure exact layout height
+    /// before initial reveal so the popover opens cleanly at its fitted size with zero flicker).
+    pub fn render_measure_hidden(&mut self, build_ui: impl FnMut(&egui::Context, bool)) {
+        let _ = self.render_inner(build_ui, false, false);
+    }
+
     /// Render one frame and read back the freshly drawn back-buffer RGBA pixels (top-down)
     /// right before `swap_buffers`, which is deterministic across all Windows WGL swapchains.
     pub fn render_and_read_rgba(
         &mut self,
         build_ui: impl FnMut(&egui::Context, bool),
     ) -> Option<(u32, u32, Vec<u8>)> {
-        self.render_inner(build_ui, true)
+        self.render_inner(build_ui, true, true)
     }
 
     pub fn render(&mut self, build_ui: impl FnMut(&egui::Context, bool)) {
-        let _ = self.render_inner(build_ui, false);
+        let _ = self.render_inner(build_ui, false, true);
     }
 
     fn render_inner(
         &mut self,
         mut build_ui: impl FnMut(&egui::Context, bool),
         capture: bool,
+        allow_reveal: bool,
     ) -> Option<(u32, u32, Vec<u8>)> {
         if self.gl_ctx.make_current(&self.gl_surface).is_err() {
             return None;
@@ -385,19 +393,20 @@ impl GlEguiWindow {
         };
         let _ = self.gl_surface.swap_buffers(&self.gl_ctx);
 
-        if !self.revealed {
+        if allow_reveal && !self.revealed {
             self.revealed = true;
             self.opened_at = Instant::now();
             self.saw_focus = false;
             self.blur_reasserted = false;
             self.window.set_visible(true);
-            bring_to_foreground(&self.window);
+            bring_to_foreground(&self.window, false);
             self.window.focus_window();
             self.window.request_redraw();
-        } else if full_output
-            .viewport_output
-            .get(&egui::ViewportId::ROOT)
-            .is_some_and(|v| v.repaint_delay.is_zero())
+        } else if allow_reveal
+            && full_output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|v| v.repaint_delay.is_zero())
         {
             self.window.request_redraw();
         }
@@ -525,7 +534,7 @@ impl<T: PlatformTray, P: FilePicker> TrayHostApp<T, P> {
                 // temporarily returns focus to the previous window; re-assert foreground once.
                 if !win.blur_reasserted {
                     win.blur_reasserted = true;
-                    bring_to_foreground(&win.window);
+                    bring_to_foreground(&win.window, false);
                     win.window.focus_window();
                 }
             } else if win.saw_focus || win.opened_at.elapsed() > POPOVER_BLUR_GRACE {
@@ -534,6 +543,52 @@ impl<T: PlatformTray, P: FilePicker> TrayHostApp<T, P> {
                 self.reconcile_windows(event_loop);
             }
         }
+    }
+
+    fn default_popover_anchor(&self) -> TrayAnchor {
+        self.state.popover_anchor.unwrap_or(TrayAnchor {
+            rect: modelrelay_tray_platform::AnchorRect {
+                x: 1600.0,
+                y: 1000.0,
+                width: 24.0,
+                height: 24.0,
+            },
+            work_area: modelrelay_tray_platform::MonitorWorkArea::default(),
+        })
+    }
+
+    fn apply_popover_geometry(
+        win: &mut GlEguiWindow,
+        anchor: TrayAnchor,
+        desired_height: f32,
+    ) -> bool {
+        let win_scale = win.window.scale_factor() as f32;
+        let current_h = if win_scale > 0.25 {
+            win.window.inner_size().height as f32 / win_scale
+        } else {
+            POPOVER_ESTIMATED_HEIGHT
+        };
+        if (desired_height - current_h).abs() <= 1.5 {
+            return false;
+        }
+        let anchor_scale =
+            if anchor.work_area.scale_factor.is_finite() && anchor.work_area.scale_factor > 0.25 {
+                anchor.work_area.scale_factor
+            } else {
+                1.0
+            };
+        let [px, py] = compute_popover_pos(anchor, [POPOVER_WIDTH, desired_height]);
+        let phys_x = (px * anchor_scale).round() as i32;
+        let phys_y = (py * anchor_scale).round() as i32;
+        let _ = win
+            .window
+            .request_inner_size(LogicalSize::new(POPOVER_WIDTH, desired_height));
+        let phys_w = (POPOVER_WIDTH * win_scale.max(0.5)).round() as u32;
+        let phys_h = (desired_height * win_scale.max(0.5)).round() as u32;
+        win.resize(PhysicalSize::new(phys_w, phys_h));
+        win.window
+            .set_outer_position(PhysicalPosition::new(phys_x, phys_y));
+        true
     }
 
     pub fn reconcile_windows(&mut self, event_loop: &ActiveEventLoop) {
@@ -550,15 +605,7 @@ impl<T: PlatformTray, P: FilePicker> TrayHostApp<T, P> {
         // 1. Popover window lifecycle
         if self.state.popover_open {
             if self.popover_win.is_none() {
-                let anchor = self.state.popover_anchor.unwrap_or(TrayAnchor {
-                    rect: modelrelay_tray_platform::AnchorRect {
-                        x: 1600.0,
-                        y: 1000.0,
-                        width: 24.0,
-                        height: 24.0,
-                    },
-                    work_area: modelrelay_tray_platform::MonitorWorkArea::default(),
-                });
+                let anchor = self.default_popover_anchor();
                 let scale = if anchor.work_area.scale_factor.is_finite()
                     && anchor.work_area.scale_factor > 0.25
                 {
@@ -590,9 +637,18 @@ impl<T: PlatformTray, P: FilePicker> TrayHostApp<T, P> {
                 ) {
                     Ok(mut win) => {
                         apply_windows_rounded_corners(&win.window);
+                        // Measure natural content height while still hidden, fit height + anchor,
+                        // then render and reveal cleanly on the exact fitted surface.
+                        let mut measured_h = POPOVER_ESTIMATED_HEIGHT;
+                        win.render_measure_hidden(|ctx, dark| {
+                            let out = render_popover(ctx, &self.state, dark);
+                            measured_h = out.desired_height;
+                        });
+                        Self::apply_popover_geometry(&mut win, anchor, measured_h);
                         let mut pop_action = None;
                         win.render(|ctx, dark| {
-                            pop_action = render_popover(ctx, &self.state, dark);
+                            let out = render_popover(ctx, &self.state, dark);
+                            pop_action = out.action;
                         });
                         self.popover_win = Some(win);
                         if let Some(act) = pop_action {
@@ -646,7 +702,7 @@ impl<T: PlatformTray, P: FilePicker> TrayHostApp<T, P> {
                 if self.pending_focus_main {
                     self.pending_focus_main = false;
                     win.window.set_minimized(false);
-                    bring_to_foreground(&win.window);
+                    bring_to_foreground(&win.window, true);
                     win.window.focus_window();
                 }
                 win.window.request_redraw();
@@ -714,11 +770,20 @@ impl<T: PlatformTray, P: FilePicker> ApplicationHandler<AppEvent> for TrayHostAp
                 }
                 WindowEvent::RedrawRequested => {
                     self.drain_events();
+                    let anchor = self.default_popover_anchor();
                     let mut pop_action = None;
+                    let mut desired_h = None;
                     if let Some(ref mut win) = self.popover_win {
                         win.render(|ctx, dark| {
-                            pop_action = render_popover(ctx, &self.state, dark);
+                            let out = render_popover(ctx, &self.state, dark);
+                            pop_action = out.action;
+                            desired_h = Some(out.desired_height);
                         });
+                        if let Some(h) = desired_h
+                            && Self::apply_popover_geometry(win, anchor, h)
+                        {
+                            win.window.request_redraw();
+                        }
                     }
                     if let Some(act) = pop_action {
                         self.dispatch_action(act);

@@ -28,13 +28,20 @@ pub fn safe(p: &str) -> bool {
         })
 }
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 pub fn git_in(project: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
-        .current_dir(project)
+    let mut cmd = Command::new("git");
+    cmd.current_dir(project)
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
-        .args(args)
-        .output()
-        .map_err(|_| "git")?;
+        .args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().map_err(|_| "git")?;
     require(out.status.success(), "git")?;
     String::from_utf8(out.stdout).map_err(|_| "encoding")
 }
@@ -42,14 +49,18 @@ pub fn git_in(project: &Path, args: &[&str]) -> Result<String> {
 // Drain stdout concurrently with the path list to avoid filling either pipe.
 pub fn git_input_in(project: &Path, args: &[&str], input: &[u8], no_match: bool) -> Result<String> {
     use std::process::Stdio;
-    let mut child = Command::new("git")
-        .current_dir(project)
+    let mut cmd = Command::new("git");
+    cmd.current_dir(project)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "git")?;
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|_| "git")?;
     let mut stdin = child.stdin.take().ok_or("pipe")?;
     let out = std::thread::scope(|scope| {
         let writer = scope.spawn(move || stdin.write_all(input));

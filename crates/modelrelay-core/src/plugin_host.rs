@@ -288,13 +288,17 @@ impl PluginClient {
             return Err(Error::Path);
         }
         let _guard = pin_image(&exe_path, &pin.executable_sha256)?;
-        let mut child = Command::new(&exe_path)
-            .current_dir(&dir)
+        let mut cmd = Command::new(&exe_path);
+        cmd.current_dir(&dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| Error::Launch)?;
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        let mut child = cmd.spawn().map_err(|_| Error::Launch)?;
         drop(_guard);
         let stdin = child.stdin.take().ok_or(Error::Launch)?;
         let stdout = child.stdout.take().ok_or(Error::Launch)?;
