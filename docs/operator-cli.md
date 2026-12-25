@@ -26,7 +26,7 @@ The operator checks the original process and listener, client connections, two e
 
 ## Windows tray & desktop companion (`modelrelay-tray.exe`)
 
-Windows builds with application resources show a white and cyan M on a blue tile in File Explorer. Both files use the same artwork. **Properties > Details** distinguishes the `ModelRelay command-line interface` (`modelrelay.exe`, strictly headless with zero GUI dependencies) from the `ModelRelay tray companion` (`modelrelay-tray.exe`, standalone `eframe` + `glow` host embedding all 5 tray state icon palettes). Product and file versions follow the application package. Use `modelrelay skills status PROJECT` to check the separate skills release.
+Windows builds with application resources show a white and cyan M on a blue tile in File Explorer. Both files use the same artwork. **Properties > Details** distinguishes the `ModelRelay command-line interface` (`modelrelay.exe`, strictly headless with zero GUI dependencies) from the `ModelRelay tray companion` (`modelrelay-tray.exe`, standalone lazy `winit` + `egui_glow` host embedding all 5 tray state icon palettes). Product and file versions follow the application package. Use `modelrelay skills status PROJECT` to check the separate skills release.
 
 In the notification area the M stays white and cyan. The tile behind it changes with relay state. Left-click or right-click opens the borderless `egui` tray popover; double-click (or launching a second instance) focuses the tabbed main companion window (`Overview`, `Projects`, `Settings`, `Diagnostics`, plus the guided 4-step `Initial Setup` wizard when unconfigured). Closing the main window (`X`) hides it back to the tray without stopping the relay or exiting the tray.
 
