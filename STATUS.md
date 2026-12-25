@@ -18,8 +18,14 @@ Completed the `v3.4` companion UI redesign, backend-driven desktop Auto-Detect, 
 - **Sealed diagnostics (`session-1.jsonl`):** `167/167` requests completed (`0` canceled, `0` incomplete, `0` dropped, `blocked: false`), `2561.51 s` total, `startup: 1`, `transitions: 4` (`2` per batch across `B1` + `B2`), `reloads: 0`, `reuse: 162`, `short_residency_switches: 0` (Architect `524K`: `38/38` ok, `1276.4 ms` med TTFT, `45.7 tok/s`; Developer `128K`: `129/129` ok, `811.1 ms` med TTFT, `63.6 tok/s`).
 - **Independent verification:** `python -B -m unittest discover -s tests -v` passed `27/27 OK` (`0.032s`), clean `git status`, zero leaked worktrees; structured operator JSONL log (`local/v34-stage/logs/operator-20261225T145514Z-776.jsonl`) recorded `startup` → `outside_launcher_jobs` → `ready` → `stop_requested` → `drain_complete` → `exit_ok` with zero warnings/errors; `modelrelay.exe stop` exited `0` (`Verified empty at shutdown. Owned desktop or listener shutdown verified.`) and port `127.0.0.1:1234` verified closed.
 
+**Directly measured live production `local/operator/` `v3.4` rollout (at `784c2d0`, 2026-12-25):**
+- Cleaned up disposable pilot T3 project `pilot-taskboard-v34` and directories `local/{v34-stage,pilot-taskboard-v34,pilot-permits-v34}`.
+- Built locked offline release binaries (`modelrelay.exe` `c4475422...`, `modelrelay-tray.exe` `33891071...`, `lmstudio-backend.exe` `e3c5c340...`, `opencode-provider.exe` `e983fa6f...`, `t3-code.exe` `8cf441b5...`) and verified `./tests/offline/windows_resources.ps1 -Directory target/release` and `-Directory local/operator`.
+- Backed up pre-rollout `local/operator/` (`11` files + `manifest.json`) to ignored `local/backup-before-v34-rollout-20261225/`, deployed release `v3.4` binaries & plugins (`lmstudio`, `opencode`, `t3-code`, retiring `t3-opencode`), updated `plugins/pins.json`, `backends[0].sha256` in `config/relay.json` (`78455d05...`), and `relay_sha256` in `config/pins.json` (`ad17eb16...`) while preserving all existing profiles, `input_limit: 114688`, routes, and LM Studio `desktop` + `close` + `service` policy intact.
+- Verified `.\local\operator\modelrelay.exe doctor` (exit `0`) and `.\local\operator\modelrelay.exe provider status opencode` (`State: managed`, Tx `2`, exit `0`). `<pilot-project>` was left untouched (`v3.3` `t3-opencode` skills remain ready to upgrade to `v3.4` `t3-code` from the Projects tab or `modelrelay skills update` between batches).
+
 **NOT RUN (held for separate explicit approval):**
-- Job-free isolated desktop suites (`./tools/test.ps1 -Desktop -Tray -Lifetime`, blocked in nested agent shell job), opt-in OpenCode `2.5.1` suite (`-OpenCode`), and production `local/operator/` `v3.4` rollout.
+- Job-free isolated desktop suites (`./tools/test.ps1 -Desktop -Tray -Lifetime`, blocked in nested agent shell job) and opt-in OpenCode `2.5.1` suite (`-OpenCode`).
 
 ## ModelRelay `v3.4` offline implementation & acceptance (CPs 1–7) | 2026-12-24
 
