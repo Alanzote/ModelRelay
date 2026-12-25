@@ -117,7 +117,7 @@ class Tray(unittest.TestCase):
         if not self.tray_exe.exists():
             shutil.copyfile("target/debug/modelrelay-tray.exe", self.tray_exe)
         if gui:
-            subprocess.run([self.tray_exe, "--port", "0"], check=True, timeout=12)
+            self.tray_proc = subprocess.Popen([self.tray_exe, "--port", "0"])
         else:
             invoke(self.cli, "tray", "--port", "0", success=True)
         h = wait(lambda: find(CLASS))
@@ -140,13 +140,17 @@ class Tray(unittest.TestCase):
             self.cli = cli
             self.h = None
             self.owner = None
+            self.tray_proc = None
             try:
-                # 1. Tray-first startup: zero visible UI windows, single-instance lock enforced.
+                # 1. Tray-first startup: zero visible UI windows, single-instance lock focuses main window.
                 self.open_tray(gui=False)
                 self.assertIsNone(find_by_title(POPOVER_TITLE, self.owner, require_visible=True))
                 self.assertIsNone(find_by_title(MAIN_TITLE, self.owner, require_visible=True))
                 invoke(cli, "tray", "--port", "0", success=True)
                 self.assertEqual(pid(find(CLASS)), self.owner)
+                focused_w = wait(lambda: find_by_title(MAIN_TITLE, self.owner, require_visible=True))
+                post(focused_w, 0x10, 0, 0)  # Hide main window back to tray
+                wait(lambda: not exists(focused_w))
                 post(self.h, register("TaskbarCreated"), 0, 0)
                 query(self.h, 0)
                 self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
@@ -202,6 +206,9 @@ class Tray(unittest.TestCase):
                     self.assertEqual(stopper.wait(timeout=12), 0)
                 post(self.h, 0x10, 0, 0)
                 wait(lambda: not exists(self.h))
+                if self.tray_proc is not None:
+                    self.assertEqual(self.tray_proc.wait(timeout=6), 0)
+                    self.tray_proc = None
                 self.assertEqual(peer.calls.count("unloadModel"), 1)
                 self.assertIsNone(peer.info)
             finally:
@@ -213,6 +220,10 @@ class Tray(unittest.TestCase):
                         post(self.h, 0x10, 0, 0)
                         return False
                     wait(closed, 12)
+                if self.tray_proc is not None:
+                    if self.tray_proc.poll() is None:
+                        self.tray_proc.wait(timeout=6)
+                    self.tray_proc = None
                 listing = subprocess.run([cli, "status", "--json"], capture_output=True, timeout=6)
                 if listing.returncode == 0 and listing.stdout.strip().startswith(b"{"):
                     run = json.loads(listing.stdout)

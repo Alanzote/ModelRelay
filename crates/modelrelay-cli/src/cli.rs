@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
+    name = "modelrelay",
     version,
     bin_name = "modelrelay",
     about = "ModelRelay - local Windows proxy",
