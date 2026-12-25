@@ -154,6 +154,9 @@ class McpClient:
         return structured, bool(res["isError"])
 
     def close(self) -> bytes:
+        if getattr(self, "_closed", False):
+            return b""
+        self._closed = True
         try:
             self.proc.stdin.close()
         except Exception:
@@ -412,7 +415,7 @@ class Pillar1McpAndAgentFallback(unittest.TestCase):
             self.assertFalse(is_err)
             self.assertEqual(wave["waveSize"], 2)
             self.assertEqual(wave["maxSlots"], 2)
-            self.assertEqual(wave["maxConcurrentWriters"], 1)
+            self.assertEqual(wave["maxConcurrentWriters"], 2)
             self.assertEqual(wave["capacityVerified"], True)
             self.assertNotIn("capacity", wave)
             a1, a2 = wave["assignments"]

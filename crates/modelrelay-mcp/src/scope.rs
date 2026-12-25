@@ -61,6 +61,161 @@ pub fn tracked_only(files: &Snapshot) -> Snapshot {
         .collect()
 }
 
+/// Returns true iff two writer tasks have strictly disjoint file scopes so they may safely run
+/// concurrently in isolated linked worktrees:
+/// - zero grant-path overlap or parent/child path-prefix collision between `a.operations` and `b.operations`;
+/// - zero grant-vs-workspace collision between one task's `operations` and the other's `workspaces`.
+///
+/// Two worktree writers MAY share the same gitignored `kind: "generated"` workspace path
+/// (e.g. `build/` or `target/`) because each runs in its own linked worktree and `generated`
+/// files are never integrated onto the main checkout.
+pub fn tasks_disjoint(a: &Task, b: &Task) -> bool {
+    for ga in &a.operations {
+        for gb in &b.operations {
+            if under(&ga.path, &gb.path) || under(&gb.path, &ga.path) {
+                return false;
+            }
+        }
+        for wb in &b.workspaces {
+            if under(&ga.path, &wb.path) || under(&wb.path, &ga.path) {
+                return false;
+            }
+        }
+    }
+    for gb in &b.operations {
+        for wa in &a.workspaces {
+            if under(&gb.path, &wa.path) || under(&wa.path, &gb.path) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Atomically copy tracked deltas (`base -> target`, optionally filtered to `allowed_paths`)
+/// from `src_root` into `dst_root`.
+/// Pre-validates every destination path (no symlinks/reparse points, strict hash parity against
+/// `base` -> fails closed with `"integration_conflict"` before ANY write) and rolls back on I/O error.
+pub fn apply_tracked_deltas(
+    src_root: &Path,
+    dst_root: &Path,
+    base: &Snapshot,
+    target: &Snapshot,
+    allowed_paths: Option<&BTreeSet<String>>,
+) -> Result<Vec<String>> {
+    use std::io::Write;
+
+    let mut ops: Vec<(String, &'static str)> = Vec::new();
+    for p in base.keys().chain(target.keys()).collect::<BTreeSet<_>>() {
+        if let Some(filter) = allowed_paths
+            && !filter.contains(p)
+        {
+            continue;
+        }
+        let b = base.get(p);
+        let t = target.get(p);
+        if b == t {
+            continue;
+        }
+        if b.is_some_and(|e| e.ignored || e.is_link())
+            || t.is_some_and(|e| e.ignored || e.is_link())
+        {
+            return Err("integration_conflict");
+        }
+        require(safe(p), "integration_conflict")?;
+        let op_kind = match (b, t) {
+            (None, Some(_)) => "create",
+            (Some(_), None) => "delete",
+            (Some(_), Some(_)) => "modify",
+            (None, None) => continue,
+        };
+        ops.push((p.clone(), op_kind));
+    }
+    if ops.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Strict pre-validation pass BEFORE mutating a single file.
+    let dst_snap = snapshot_in(dst_root)?;
+    let mut backups: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+    let mut payloads: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+
+    for (p, op_kind) in &ops {
+        regular_in(dst_root, p)?;
+        if dst_snap.get(p) != base.get(p) {
+            return Err("integration_conflict");
+        }
+        let dst_full = dst_root.join(p);
+        let prior_bytes = if dst_full.exists() {
+            Some(fs::read(&dst_full).map_err(|_| "storage")?)
+        } else {
+            None
+        };
+        backups.push((p.clone(), prior_bytes));
+
+        if *op_kind == "delete" {
+            payloads.push((p.clone(), None));
+        } else {
+            regular_in(src_root, p)?;
+            let src_bytes = fs::read(src_root.join(p)).map_err(|_| "storage")?;
+            payloads.push((p.clone(), Some(src_bytes)));
+        }
+    }
+
+    // Atomic apply via temp + sync + rename, with full rollback on any I/O failure.
+    let mut applied: Vec<usize> = Vec::new();
+    let apply_res = (|| -> Result<()> {
+        for (idx, (p, bytes_opt)) in payloads.iter().enumerate() {
+            let dst_full = dst_root.join(p);
+            if let Some(bytes) = bytes_opt {
+                if let Some(parent) = dst_full.parent() {
+                    fs::create_dir_all(parent).map_err(|_| "storage")?;
+                }
+                regular_in(dst_root, p)?;
+                let stage_name = format!(".mr-wt-stage-{}-{}", std::process::id(), idx);
+                let temp = dst_full.parent().ok_or("storage")?.join(stage_name);
+                let mut f = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp)
+                    .map_err(|_| "storage")?;
+                let wr = f.write_all(bytes).and_then(|()| f.sync_all());
+                drop(f);
+                if wr.is_err() {
+                    let _ = fs::remove_file(&temp);
+                    return Err("storage");
+                }
+                if fs::rename(&temp, &dst_full).is_err() {
+                    let _ = fs::remove_file(&temp);
+                    return Err("storage");
+                }
+            } else if dst_full.exists() {
+                fs::remove_file(&dst_full).map_err(|_| "storage")?;
+            }
+            applied.push(idx);
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = apply_res {
+        for idx in applied.into_iter().rev() {
+            let (ref p, ref prior) = backups[idx];
+            let dst_full = dst_root.join(p);
+            match prior {
+                Some(bytes) => {
+                    let _ = fs::write(&dst_full, bytes);
+                }
+                None => {
+                    let _ = fs::remove_file(&dst_full);
+                }
+            }
+        }
+        return Err(err);
+    }
+
+    Ok(ops.into_iter().map(|(p, _)| p).collect())
+}
+
 /// Build the effective `Task` view for assignment `i`, combining the immutable frozen plan task
 /// with any Architect-authorized `ScopeAmendment` workspaces for `task_id`.
 pub fn effective_task(s: &State, i: usize) -> Task {

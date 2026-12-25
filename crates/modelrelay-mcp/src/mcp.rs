@@ -481,6 +481,7 @@ impl Server {
                     batch: Option<String>,
                     assignment: Option<String>,
                     max_slots: Option<usize>,
+                    isolation: Option<String>,
                     permit_dir: Option<String>,
                     skill_hash: Option<String>,
                     route: Option<String>,
@@ -507,6 +508,7 @@ impl Server {
                         "batch",
                         "assignment",
                         "max_slots",
+                        "isolation",
                         "permit_dir",
                         "skill_hash",
                         "route",
@@ -545,6 +547,7 @@ impl Server {
                                 permit_dir: permit_dir.as_deref(),
                                 skill_hash: a.skill_hash.as_deref(),
                                 route: a.route.as_deref(),
+                                isolation: a.isolation.as_deref(),
                             },
                         )
                         .map(|r| ToolOutput::Wave(Box::new(r)))
@@ -653,6 +656,7 @@ impl Server {
                     #[serde(default = "default_submit_action")]
                     action: String,
                     assignment: String,
+                    worktree: Option<String>,
                     outcome: Option<String>,
                     #[serde(default)]
                     checks: BTreeMap<String, i32>,
@@ -675,6 +679,7 @@ impl Server {
                         "project",
                         "action",
                         "assignment",
+                        "worktree",
                         "outcome",
                         "checks",
                         "deliverables",
@@ -690,6 +695,10 @@ impl Server {
                 match a.action.as_str() {
                     "task" | "resume" => engine::task_or_resume(&ctx, &a.assignment)
                         .map(|r| ToolOutput::TaskInfo(Box::new(r))),
+                    "sync_worktree" => {
+                        engine::sync_worktree(&ctx, &a.assignment, a.worktree.as_deref())
+                            .map(|r| ToolOutput::SyncWorktree(Box::new(r)))
+                    }
                     "progress" => {
                         let ms = a.milestone.ok_or_else(|| {
                             AgentError::from_issues(vec![
@@ -700,7 +709,7 @@ impl Server {
                                 .with_field("milestone"),
                             ])
                         })?;
-                        engine::progress(&ctx, &a.assignment, &ms)
+                        engine::progress(&ctx, &a.assignment, &ms, a.worktree.as_deref())
                             .map(|r| ToolOutput::Progress(Box::new(r)))
                     }
                     "submit" => {
@@ -718,12 +727,13 @@ impl Server {
                             predicates: a.predicates,
                             unchanged: a.unchanged,
                         };
-                        engine::submit(&ctx, &a.assignment, sub).map(ToolOutput::Submit)
+                        engine::submit(&ctx, &a.assignment, sub, a.worktree.as_deref())
+                            .map(ToolOutput::Submit)
                     }
                     _ => Err(AgentError::from_issues(vec![
                         ValidationIssue::error(
                             "schema",
-                            "action must be one of: submit, task, resume, progress",
+                            "action must be one of: submit, task, resume, progress, sync_worktree",
                         )
                         .with_field("action"),
                     ])),
@@ -748,6 +758,8 @@ impl Server {
                     pending: u32,
                     #[serde(default)]
                     next: bool,
+                    #[serde(default)]
+                    cleanup_worktree: bool,
                 }
                 fn default_true() -> bool {
                     true
@@ -769,6 +781,7 @@ impl Server {
                         "settled",
                         "pending",
                         "next",
+                        "cleanup_worktree",
                     ],
                 )?;
                 let mut issues = Vec::new();
@@ -820,6 +833,7 @@ impl Server {
                     receipt,
                     a.permit_file.as_deref(),
                     a.next,
+                    a.cleanup_worktree,
                 )
                 .map(|r| ToolOutput::Settle(Box::new(r)))
             }
@@ -1291,6 +1305,10 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                     ),
                     ("max_slots", PropertySchema::of("integer").int_enum(&[1, 2])),
                     (
+                        "isolation",
+                        PropertySchema::of("string").str_enum(&["auto", "shared", "worktree"]),
+                    ),
+                    (
                         "permit_dir",
                         PropertySchema::of("string").desc(
                             "Private absolute directory outside repo/store for one-use permit files (recommended)",
@@ -1322,9 +1340,15 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                     (
                         "action",
                         PropertySchema::of("string")
-                            .str_enum(&["submit", "task", "resume", "progress"]),
+                            .str_enum(&["submit", "task", "resume", "progress", "sync_worktree"]),
                     ),
                     ("assignment", PropertySchema::of("string")),
+                    (
+                        "worktree",
+                        PropertySchema::of("string").desc(
+                            "Absolute path of the linked Git worktree for worktree-isolated assignments",
+                        ),
+                    ),
                     ("outcome", PropertySchema::of("string")),
                     (
                         "checks",
@@ -1391,6 +1415,12 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                         "next",
                         PropertySchema::of("boolean").desc(
                             "If true, reserve the next eligible task immediately and write its permit into the same permit_dir (default: false)",
+                        ),
+                    ),
+                    (
+                        "cleanup_worktree",
+                        PropertySchema::of("boolean").desc(
+                            "If true, run `git worktree remove --force` after verified worktree settlement (default: false, leaving host-owned worktrees intact)",
                         ),
                     ),
                 ]),

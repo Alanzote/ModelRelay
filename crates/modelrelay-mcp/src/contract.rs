@@ -357,6 +357,20 @@ pub struct Record {
     pub last_submitted_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_attempts: Vec<FailedAttempt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_base: Option<Snapshot>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree_synced: bool,
+}
+
+impl Record {
+    pub fn is_worktree(&self) -> bool {
+        self.isolation.as_deref() == Some("worktree")
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -429,6 +443,14 @@ impl State {
 
     // Plans are topologically ordered. Cloud-override tasks consume 0 local GPU slots.
     pub fn eligible(&self, slots: usize) -> bool {
+        self.eligible_for(slots, false)
+    }
+
+    /// Check whether the next unactivated task can join the current wave.
+    /// Under `allow_worktree`, up to 2 disjoint writers may execute concurrently when every
+    /// active writer uses worktree isolation (`maxConcurrentWriters = 2`); under `shared`,
+    /// `maxConcurrentWriters = 1` is enforced strictly.
+    pub fn eligible_for(&self, local_slots: usize, allow_worktree: bool) -> bool {
         let Some(next) = self.plan.tasks.get(self.records.len()) else {
             return false;
         };
@@ -441,9 +463,18 @@ impl State {
         !self.closed
             && !self.blocked
             && active_count < 2
-            && (next_local == 0 || active_local + next_local <= slots)
+            && (next_local == 0 || active_local + next_local <= local_slots)
             && self.active().all(|i| {
-                self.records[i].allow_pair && (next.read_only || self.plan.tasks[i].read_only)
+                if !self.records[i].allow_pair {
+                    return false;
+                }
+                let active_task = &self.plan.tasks[i];
+                if next.read_only || active_task.read_only {
+                    return true;
+                }
+                allow_worktree
+                    && self.records[i].is_worktree()
+                    && crate::scope::tasks_disjoint(active_task, next)
             })
             && next.dependencies.iter().all(|(id, kind)| {
                 let Some(i) = self.plan.tasks.iter().position(|t| t.id == *id) else {
@@ -733,6 +764,10 @@ mod tests {
             last_submission: None,
             last_submitted_at: None,
             failed_attempts: vec![],
+            isolation: None,
+            worktree_path: None,
+            worktree_base: None,
+            worktree_synced: false,
         });
         let mut r = Receipt {
             assignment: "B.T".into(),

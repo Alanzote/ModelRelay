@@ -484,6 +484,17 @@ pub enum SubmitResponse {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SyncWorktreeResponse {
+    pub ok: bool,
+    pub schema: &'static str,
+    pub assignment: String,
+    pub worktree: String,
+    pub synced_paths: Vec<String>,
+    pub next: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SettleResponse {
     pub ok: bool,
     pub schema: &'static str,
@@ -500,6 +511,8 @@ pub struct SettleResponse {
     pub assignments: Option<Vec<ActivatedAssignment>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permit_file_deleted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_cleaned: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -554,6 +567,10 @@ pub struct ReviewRecord {
     pub skill_hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<String>,
+    #[serde(rename = "worktreePath", skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub allow_pair: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -584,6 +601,8 @@ impl ReviewRecord {
         Self {
             skill_hash: r.skill_hash.clone(),
             route,
+            isolation: r.isolation.clone(),
+            worktree_path: r.worktree_path.clone(),
             allow_pair: r.allow_pair,
             reader_seal: r.reader_seal.clone(),
             activated: r.activated,
@@ -658,6 +677,7 @@ pub enum ToolOutput {
     Wave(Box<WaveActivationResponse>),
     TaskInfo(Box<TaskInfoResponse>),
     Progress(Box<ProgressResponse>),
+    SyncWorktree(Box<SyncWorktreeResponse>),
     Submit(SubmitResponse),
     Settle(Box<SettleResponse>),
     Review(Box<ReviewResponse>),
@@ -671,6 +691,7 @@ impl ToolOutput {
             | Self::Plan(_)
             | Self::Wave(_)
             | Self::TaskInfo(_)
+            | Self::SyncWorktree(_)
             | Self::Close(_) => true,
             Self::Progress(r) => r.ok,
             Self::Submit(SubmitResponse::Accepted(r)) => r.ok,
@@ -1230,11 +1251,49 @@ pub fn read_permit_file(
     Ok((path, permit))
 }
 
+fn needs_worktree_sync(s: &State) -> bool {
+    s.head_base
+        .as_ref()
+        .is_some_and(|hb| scope::tracked_only(&s.base) != *hb)
+}
+
+fn resolve_worktree_root(
+    main_repo: &Path,
+    ctx_project: &Path,
+    explicit_worktree: Option<&str>,
+) -> AgentResult<PathBuf> {
+    if let Some(raw) = explicit_worktree {
+        if raw.trim().is_empty() {
+            return Err(AgentError::with_hint(
+                "worktree_required",
+                "worktree path must not be empty",
+                "pass the linked worktree path in 'worktree'",
+            ));
+        }
+        return store::verify_linked_worktree(main_repo, Path::new(raw)).map_err(|code| {
+            AgentError::with_hint(
+                code,
+                "worktree must be a registered linked Git worktree distinct from the main repo",
+                "pass the linked worktree path created by the host (never the main checkout)",
+            )
+        });
+    }
+    store::verify_linked_worktree(main_repo, ctx_project).map_err(|_| {
+        AgentError::with_hint(
+            "worktree_required",
+            "worktree-isolated assignment requires a linked Git worktree path",
+            "pass your linked worktree path in 'worktree' or call mr_submit with 'project' set to your worktree",
+        )
+    })
+}
+
 fn inline_brief(s: &State, i: usize) -> String {
     let t = scope::effective_task(s, i);
     let hash = s.skill(i);
     let reference = s.assignment(i);
     let route = s.expected_route(i);
+    let is_wt = s.records[i].is_worktree();
+    let sync_req = is_wt && needs_worktree_sync(s);
     let ops = t
         .operations
         .iter()
@@ -1264,6 +1323,17 @@ fn inline_brief(s: &State, i: usize) -> String {
     if t.read_only {
         lines.push(
             "readOnly: true. No edits, including generated, ignored and untracked files."
+                .to_owned(),
+        );
+    } else if is_wt {
+        if sync_req {
+            lines.push(
+                "isolation: worktree. Call mr_submit (action \"sync_worktree\", passing your worktree path) once immediately after READY before reading or editing files."
+                    .to_owned(),
+            );
+        }
+        lines.push(
+            "isolation: worktree. Edit and run checks strictly inside your linked worktree and pass your worktree path on mr_submit. Never edit the main checkout."
                 .to_owned(),
         );
     } else {
@@ -1542,9 +1612,12 @@ pub fn plan(
             .with_hint("provide a valid typed plan object to mr_plan"),
         );
     }
-    let binding = digest_in(&ctx.project, &plan)?;
+    let main_for_plan = store::resolve_git_roots(&ctx.project)
+        .map(|(m, _)| m)
+        .unwrap_or_else(|_| ctx.project.clone());
+    let binding = digest_in(&main_for_plan, &plan)?;
     if validate_only {
-        let (dir, old) = store::peek_in(&ctx.project)?;
+        let (dir, old) = store::peek_in(&main_for_plan)?;
         if let Some(ref s) = old
             && s.binding != binding
             && s.plan.batch == plan.batch
@@ -1572,22 +1645,22 @@ pub fn plan(
                 .with_hint("use a fresh batch ID (e.g., bump batch number)"),
             );
         }
-        if !clean_in(&ctx.project)? {
+        if !clean_in(&main_for_plan)? {
             issues.push(
                 ValidationIssue::error("baseline", "working tree has uncommitted changes")
                     .with_field("baseline")
                     .with_hint("commit or restore working tree before planning a new batch"),
             );
         }
-        if head_in(&ctx.project)? != plan.baseline {
+        if head_in(&main_for_plan)? != plan.baseline {
             issues.push(
                 ValidationIssue::error("baseline", "HEAD does not match plan.baseline")
                     .with_field("baseline")
                     .with_hint("set plan.baseline to the full 40-char git rev-parse HEAD SHA"),
             );
         }
-        let base = snapshot_in(&ctx.project)?;
-        issues.extend(scope::collect_plan_issues(&ctx.project, &plan, &base));
+        let base = snapshot_in(&main_for_plan)?;
+        issues.extend(scope::collect_plan_issues(&main_for_plan, &plan, &base));
         if !issues.is_empty() {
             return Err(AgentError::from_issues(issues));
         }
@@ -1669,22 +1742,22 @@ pub fn plan(
             .with_hint("use a fresh batch ID (e.g., bump batch number)"),
         );
     }
-    if !clean_in(&ctx.project)? {
+    if !clean_in(&db.project)? {
         issues.push(
             ValidationIssue::error("baseline", "working tree has uncommitted changes")
                 .with_field("baseline")
                 .with_hint("commit or restore working tree before planning a new batch"),
         );
     }
-    if head_in(&ctx.project)? != plan.baseline {
+    if head_in(&db.project)? != plan.baseline {
         issues.push(
             ValidationIssue::error("baseline", "HEAD does not match plan.baseline")
                 .with_field("baseline")
                 .with_hint("set plan.baseline to the full 40-char git rev-parse HEAD SHA"),
         );
     }
-    let base = snapshot_in(&ctx.project)?;
-    issues.extend(scope::collect_plan_issues(&ctx.project, &plan, &base));
+    let base = snapshot_in(&db.project)?;
+    issues.extend(scope::collect_plan_issues(&db.project, &plan, &base));
     if !issues.is_empty() {
         return Err(AgentError::from_issues(issues));
     }
@@ -1724,6 +1797,7 @@ pub struct ActivateOpts<'a> {
     pub permit_dir: Option<&'a Path>,
     pub skill_hash: Option<&'a str>,
     pub route: Option<&'a str>,
+    pub isolation: Option<&'a str>,
 }
 
 pub struct ReplacePreReadyRequest<'a> {
@@ -1749,6 +1823,7 @@ struct ReserveArgs<'a> {
     slots: usize,
     permit_file: Option<&'a str>,
     skill_hash: &'a str,
+    use_worktree: bool,
 }
 
 fn validate_worker_skill_hash(
@@ -1815,20 +1890,20 @@ fn validate_worker_skill_hash(
 }
 
 fn build_dispatch_brief(s: &State, i: usize) -> DispatchBrief {
+    let is_wt = s.records[i].is_worktree();
     DispatchBrief {
         role: "developer",
         skill: "modelrelay-developer",
         skill_hash: s.skill(i).to_owned(),
         route: s.expected_route(i),
-        isolation: "shared",
+        isolation: if is_wt { "worktree" } else { "shared" },
         route_override: s.plan.tasks[i].route_override.clone(),
-        sync_worktree_required: false,
+        sync_worktree_required: is_wt && needs_worktree_sync(s),
         brief: inline_brief(s, i),
     }
 }
 
 fn reserve_one(
-    ctx: &Context,
     s: &mut State,
     db: &store::Store,
     args: ReserveArgs<'_>,
@@ -1841,9 +1916,10 @@ fn reserve_one(
         slots,
         permit_file,
         skill_hash,
+        use_worktree,
     } = args;
     let i = s.records.len();
-    require(s.eligible(slots), "pending_work")?;
+    require(s.eligible_for(slots, use_worktree), "pending_work")?;
     let generated_scope_end = (i + 1).min(s.plan.tasks.len());
     let eff_scope = scope::effective_tasks(s, generated_scope_end);
     let drift_ok = files.is_none_or(|f| {
@@ -1863,7 +1939,7 @@ fn reserve_one(
         )?;
     }
     let prepared_permit = permit_file
-        .map(|raw| prepare_permit_write(&ctx.project, raw, &db.dir))
+        .map(|raw| prepare_permit_write(&db.project, raw, &db.dir))
         .transpose()?;
     let scratch = db.dir.join(format!("scratch-{}", s.assignment(i)));
     if let Err(e) = fs::create_dir(&scratch) {
@@ -1880,15 +1956,16 @@ fn reserve_one(
         )?;
     }
     let permit = issue_permit()?;
+    let assign_worktree = use_worktree && !t.read_only;
     s.records.push(Record {
         v31: false,
         skill_hash: skill_hash.to_owned(),
-        allow_pair: slots == 2,
+        allow_pair: slots == 2 || t.route_override.is_some(),
         reader_seal: t
             .read_only
-            .then(|| reader_seal_in(&ctx.project))
+            .then(|| reader_seal_in(&db.project))
             .transpose()?,
-        permit_digest: pin_in(&ctx.project, permit.as_bytes())?,
+        permit_digest: pin_in(&db.project, permit.as_bytes())?,
         submitted_at: None,
         settled_at: None,
         activated: now,
@@ -1896,7 +1973,7 @@ fn reserve_one(
         progress: vec![],
         submitted: None,
         seal: None,
-        before: preview::capture_in(&ctx.project, t),
+        before: preview::capture_in(&db.project, t),
         after: preview::Images::new(),
         receipt: None,
         changes: vec![],
@@ -1905,6 +1982,10 @@ fn reserve_one(
         last_submission: None,
         last_submitted_at: None,
         failed_attempts: vec![],
+        isolation: assign_worktree.then(|| "worktree".to_owned()),
+        worktree_path: None,
+        worktree_base: None,
+        worktree_synced: false,
     });
     if let Some(ref p) = prepared_permit {
         let mut f = fs::OpenOptions::new()
@@ -1930,6 +2011,43 @@ fn reserve_one(
     Ok((item, prepared_permit))
 }
 
+fn should_use_worktree_for_wave(s: &State, max_slots: usize, isolation: Option<&str>) -> bool {
+    match isolation {
+        Some("shared") => false,
+        Some("worktree") => true,
+        _ => {
+            let i = s.records.len();
+            let j = i + 1;
+            if s.active().count() > 0 || j >= s.plan.tasks.len() {
+                return false;
+            }
+            let ti = &s.plan.tasks[i];
+            let tj = &s.plan.tasks[j];
+            if ti.read_only || tj.read_only || !scope::tasks_disjoint(ti, tj) {
+                return false;
+            }
+            let local_needed =
+                usize::from(ti.route_override.is_none()) + usize::from(tj.route_override.is_none());
+            if local_needed > max_slots {
+                return false;
+            }
+            tj.dependencies.iter().all(|(id, kind)| {
+                if id == &ti.id {
+                    return false;
+                }
+                let Some(dep_idx) = s.plan.tasks.iter().position(|t| t.id == *id) else {
+                    return false;
+                };
+                s.records.get(dep_idx).is_some_and(|r| {
+                    r.settled_at.is_some()
+                        && (matches!(kind.as_str(), "completed" | "verified")
+                            || r.approved.contains_key(&tj.id))
+                })
+            })
+        }
+    }
+}
+
 pub fn activate_wave(
     ctx: &Context,
     batch: &str,
@@ -1945,11 +2063,25 @@ pub fn activate_wave(
                 .with_hint("max_slots must be 1 or 2"),
         );
     }
+    if let Some(iso) = opts.isolation
+        && !matches!(iso, "auto" | "shared" | "worktree")
+    {
+        issues.push(
+            ValidationIssue::error("schema", "isolation must be one of: auto, shared, worktree")
+                .with_field("isolation"),
+        );
+    }
     let (recommended, cap) = capacity::recommended_slots(&ctx.relay_url);
     let max_to_reserve = opts.slots.unwrap_or(recommended).clamp(1, 2);
-    let resolved_hash = validate_worker_skill_hash(ctx, opts.skill_hash, &mut issues);
 
     let db = store::open_in(&ctx.project)?;
+    let main_ctx = Context {
+        project: db.project.clone(),
+        relay_url: ctx.relay_url.clone(),
+        exe_dir: ctx.exe_dir.clone(),
+    };
+    let resolved_hash = validate_worker_skill_hash(&main_ctx, opts.skill_hash, &mut issues);
+
     let mut s = match db.load()? {
         Some(state) => state,
         None => {
@@ -2009,7 +2141,7 @@ pub fn activate_wave(
         && let Some(next_t) = s.plan.tasks.get(s.records.len())
     {
         let probe = dir.join(format!("{}.{}.permit", s.plan.batch, next_t.id));
-        if let Err(err) = permit_path_outside(&ctx.project, &probe, &db.dir) {
+        if let Err(err) = permit_path_outside(&db.project, &probe, &db.dir) {
             issues.push(
                 ValidationIssue::error(
                     err.code,
@@ -2024,19 +2156,35 @@ pub fn activate_wave(
     }
     let skill_hash = resolved_hash.expect("validated skill_hash");
 
-    let current = head_in(&ctx.project)?;
+    let current = head_in(&db.project)?;
     let staged = !git_in(
-        &ctx.project,
+        &db.project,
         &["diff", "--cached", "--name-only", "HEAD", "--"],
     )?
     .is_empty();
-    let files = snapshot_in(&ctx.project)?;
+    let files = snapshot_in(&db.project)?;
     let now = now_secs()?;
+
+    let use_worktree = should_use_worktree_for_wave(&s, max_to_reserve, opts.isolation);
+    let max_wave_items = if max_to_reserve == 2
+        || s.plan
+            .tasks
+            .get(s.records.len())
+            .is_some_and(|t| t.route_override.is_some())
+        || s.plan
+            .tasks
+            .get(s.records.len() + 1)
+            .is_some_and(|t| t.route_override.is_some())
+    {
+        2
+    } else {
+        1
+    };
 
     let mut reserved = Vec::new();
     let mut created_permits = Vec::new();
-    for idx in 0..max_to_reserve {
-        if idx > 0 && !s.eligible(max_to_reserve) {
+    for idx in 0..max_wave_items {
+        if idx > 0 && !s.eligible_for(max_to_reserve, use_worktree) {
             break;
         }
         let next_ref = s
@@ -2054,7 +2202,6 @@ pub fn activate_wave(
         };
         let check_files = if idx == 0 { Some(&files) } else { None };
         match reserve_one(
-            ctx,
             &mut s,
             &db,
             ReserveArgs {
@@ -2065,6 +2212,7 @@ pub fn activate_wave(
                 slots: max_to_reserve,
                 permit_file: pf_owned.as_deref(),
                 skill_hash: &skill_hash,
+                use_worktree,
             },
         ) {
             Ok((item, pf)) => {
@@ -2089,13 +2237,21 @@ pub fn activate_wave(
     }
     let mut sum = summary(&s);
     sum.next = "delegate";
+    let max_writers = if opts.isolation == Some("shared") {
+        1
+    } else if use_worktree {
+        cap.max_concurrent_writers
+            .max(reserved.iter().filter(|a| !a.read_only).count() as u32)
+    } else {
+        cap.max_concurrent_writers
+    };
     Ok(WaveActivationResponse {
         ok: true,
         schema: SCHEMA,
         summary: sum,
         wave_size: reserved.len(),
         max_slots: max_to_reserve,
-        max_concurrent_writers: 1,
+        max_concurrent_writers: max_writers,
         capacity_verified: cap.verified,
         assignments: reserved,
         permit_file_deleted: None,
@@ -2209,7 +2365,7 @@ pub fn replace_pre_ready(
             None
         }
         (Some(p), None) => Some(p.to_owned()),
-        (None, Some(pf)) => match read_permit_file(&ctx.project, pf, &db.dir) {
+        (None, Some(pf)) => match read_permit_file(&db.project, pf, &db.dir) {
             Ok((path, val)) => {
                 old_permit_path = Some(path);
                 Some(val)
@@ -2251,7 +2407,7 @@ pub fn replace_pre_ready(
             }
             if let Some(ref p) = supplied_permit {
                 let ok_permit = p.len() == 32
-                    && pin_in(&ctx.project, p.as_bytes()).is_ok_and(|d| d == rec.permit_digest);
+                    && pin_in(&db.project, p.as_bytes()).is_ok_and(|d| d == rec.permit_digest);
                 if !ok_permit {
                     issues.push(
                         ValidationIssue::error(
@@ -2278,7 +2434,7 @@ pub fn replace_pre_ready(
                 }
             }
             // Resolve verified Developer skill hash (preferring verified receipt if installed).
-            let installed = detect_installed_skills(&ctx.project, ctx.exe_dir.as_deref());
+            let installed = detect_installed_skills(&db.project, ctx.exe_dir.as_deref());
             match (req.skill_hash, installed) {
                 (Some(h), Some(skills)) => {
                     if !is_hex64(h) {
@@ -2319,13 +2475,13 @@ pub fn replace_pre_ready(
     }
 
     // Verify checkout & protected files are completely unchanged (preserving sibling work).
-    let current = head_in(&ctx.project)?;
+    let current = head_in(&db.project)?;
     let staged = !git_in(
-        &ctx.project,
+        &db.project,
         &["diff", "--cached", "--name-only", "HEAD", "--"],
     )?
     .is_empty();
-    let files = snapshot_in(&ctx.project)?;
+    let files = snapshot_in(&db.project)?;
     if staged || current != s.head {
         issues.push(ValidationIssue::critical(
             "git_drift",
@@ -2343,7 +2499,7 @@ pub fn replace_pre_ready(
         ));
     }
     if s.active().any(|j| s.plan.tasks[j].read_only) {
-        let seal = reader_seal_in(&ctx.project)?;
+        let seal = reader_seal_in(&db.project)?;
         if s.active()
             .any(|j| s.plan.tasks[j].read_only && s.records[j].reader_seal.as_ref() != Some(&seal))
         {
@@ -2368,7 +2524,7 @@ pub fn replace_pre_ready(
             "{}.attempt{next_attempt_num}.permit",
             req.assignment
         ));
-        match prepare_permit_write(&ctx.project, &candidate.to_string_lossy(), &db.dir) {
+        match prepare_permit_write(&db.project, &candidate.to_string_lossy(), &db.dir) {
             Ok(p) => Some(p),
             Err(err) => {
                 issues.push(
@@ -2392,7 +2548,7 @@ pub fn replace_pre_ready(
     let i = idx_opt.expect("validated assignment");
     let now = now_secs()?;
     let fresh_permit = issue_permit()?;
-    let fresh_digest = pin_in(&ctx.project, fresh_permit.as_bytes())?;
+    let fresh_digest = pin_in(&db.project, fresh_permit.as_bytes())?;
     let old_digest = s.records[i].permit_digest.clone();
     let failed_attempt_idx = (s.records[i].failed_attempts.len() as u32) + 1;
 
@@ -2423,7 +2579,7 @@ pub fn replace_pre_ready(
         s.records[i].skill_hash = hash;
     }
     if s.plan.tasks[i].read_only {
-        s.records[i].reader_seal = Some(reader_seal_in(&ctx.project)?);
+        s.records[i].reader_seal = Some(reader_seal_in(&db.project)?);
     }
 
     if let Err(e) = db.save(&s) {
@@ -2471,7 +2627,101 @@ pub fn task_or_resume(ctx: &Context, target: &str) -> AgentResult<TaskInfoRespon
     Ok(info(&s, i))
 }
 
-pub fn progress(ctx: &Context, target: &str, milestone: &str) -> AgentResult<ProgressResponse> {
+pub fn sync_worktree(
+    ctx: &Context,
+    target: &str,
+    explicit_worktree: Option<&str>,
+) -> AgentResult<SyncWorktreeResponse> {
+    let db = store::open_in(&ctx.project)?;
+    let mut s = db.load()?.ok_or("no_plan")?;
+    let assignment = resolve_target(&db, &s, target)?;
+    require(!s.closed, "closed")?;
+    require(!s.blocked, "blocked")?;
+    let i = assignment
+        .filter(|j| s.active().any(|k| k == *j))
+        .ok_or("inactive")?;
+    require(s.assignment_phase(i) == "active", "state_or_command")?;
+    require_err(s.records[i].is_worktree(), || {
+        AgentError::with_hint(
+            "state_or_command",
+            "sync_worktree is only valid for worktree-isolated assignments",
+            "shared assignments operate directly on the main checkout",
+        )
+    })?;
+    require_err(!s.records[i].worktree_synced, || {
+        AgentError::detail("state_or_command", "worktree has already been synced")
+    })?;
+
+    let wt = resolve_worktree_root(&db.project, &ctx.project, explicit_worktree)?;
+    let wt_head = head_in(&wt)?;
+    let wt_staged = !git_in(&wt, &["diff", "--cached", "--name-only", "HEAD", "--"])?.is_empty();
+    require_err(!wt_staged && wt_head == s.head, || {
+        AgentError::detail(
+            "git_drift",
+            "linked worktree HEAD or index does not match batch baseline",
+        )
+    })?;
+
+    let main_head = head_in(&db.project)?;
+    let main_staged = !git_in(
+        &db.project,
+        &["diff", "--cached", "--name-only", "HEAD", "--"],
+    )?
+    .is_empty();
+    let main_files = snapshot_in(&db.project)?;
+    let settled_scope = scope::effective_tasks(&s, s.cursor);
+    let main_ok = !main_staged
+        && main_head == s.head
+        && (main_files == s.base
+            || (!settled_scope.is_empty()
+                && scope::only_generated_drift(&s.plan, &settled_scope, &s.base, &main_files)));
+    require_err(main_ok, || {
+        AgentError::detail(
+            "drift",
+            "main checkout drifted from verified batch base before sync_worktree",
+        )
+    })?;
+
+    let head_base = s
+        .head_base
+        .clone()
+        .unwrap_or_else(|| scope::tracked_only(&s.base));
+    let wt_files = snapshot_in(&wt)?;
+    require_err(scope::tracked_only(&wt_files) == head_base, || {
+        AgentError::detail(
+            "drift",
+            "linked worktree already has local edits before sync_worktree",
+        )
+    })?;
+
+    let target_tracked = scope::tracked_only(&s.base);
+    let synced_paths =
+        scope::apply_tracked_deltas(&db.project, &wt, &head_base, &target_tracked, None)?;
+    let wt_after = snapshot_in(&wt)?;
+    let eff = scope::effective_task(&s, i);
+    let wt_str = wt.to_string_lossy().into_owned();
+    s.records[i].worktree_path = Some(wt_str.clone());
+    s.records[i].worktree_base = Some(wt_after);
+    s.records[i].worktree_synced = true;
+    s.records[i].before = preview::capture_in(&wt, &eff);
+    db.save(&s)?;
+
+    Ok(SyncWorktreeResponse {
+        ok: true,
+        schema: SCHEMA,
+        assignment: target.to_owned(),
+        worktree: wt_str,
+        synced_paths,
+        next: "implement",
+    })
+}
+
+pub fn progress(
+    ctx: &Context,
+    target: &str,
+    milestone: &str,
+    explicit_worktree: Option<&str>,
+) -> AgentResult<ProgressResponse> {
     let db = store::open_in(&ctx.project)?;
     let mut s = db.load()?.ok_or("no_plan")?;
     let assignment = resolve_target(&db, &s, target)?;
@@ -2494,22 +2744,72 @@ pub fn progress(ctx: &Context, target: &str, milestone: &str) -> AgentResult<Pro
             .any(|(name, _)| name == milestone),
         "repeated_milestone",
     )?;
-    let current = head_in(&ctx.project)?;
-    let staged = !git_in(
-        &ctx.project,
-        &["diff", "--cached", "--name-only", "HEAD", "--"],
-    )?
-    .is_empty();
-    let files = snapshot_in(&ctx.project)?;
     let now = now_secs()?;
     let eff = scope::effective_task(&s, i);
-    let changes = delta(&s.plan, &eff, &s.base, &files);
-    let mut f = check_common_drift(&ctx.project, &s, &files, &current, staged)?;
-    for c in &changes {
-        if let Some(sf) = crate::contract::scope_finding(&eff, &files, c) {
-            f.push(sf);
+
+    let (changes, f) = if s.records[i].is_worktree() {
+        let wt = resolve_worktree_root(&db.project, &ctx.project, explicit_worktree)?;
+        let wt_str = wt.to_string_lossy().into_owned();
+        if let Some(ref recorded) = s.records[i].worktree_path {
+            require_err(
+                Path::new(recorded).canonicalize().ok().as_deref() == Some(wt.as_path()),
+                || {
+                    AgentError::detail(
+                        "worktree_invalid",
+                        "worktree path does not match the worktree bound to this assignment",
+                    )
+                },
+            )?;
         }
-    }
+        if needs_worktree_sync(&s) && !s.records[i].worktree_synced {
+            return Err(AgentError::with_hint(
+                "worktree_sync_required",
+                "main checkout has uncommitted settled edits from an earlier wave",
+                "call mr_submit with action 'sync_worktree' and your worktree path before editing",
+            ));
+        }
+        let wt_base = s.records[i].worktree_base.clone().unwrap_or_else(|| {
+            s.head_base
+                .clone()
+                .unwrap_or_else(|| scope::tracked_only(&s.base))
+        });
+        let wt_head = head_in(&wt)?;
+        let wt_staged =
+            !git_in(&wt, &["diff", "--cached", "--name-only", "HEAD", "--"])?.is_empty();
+        let wt_files = snapshot_in(&wt)?;
+        let changes = delta(&s.plan, &eff, &wt_base, &wt_files);
+        let mut findings = Vec::new();
+        if wt_staged || wt_head != s.head {
+            findings.push(Finding::critical("git_drift"));
+        }
+        for c in &changes {
+            if let Some(sf) = crate::contract::scope_finding(&eff, &wt_files, c) {
+                findings.push(sf);
+            }
+        }
+        if s.records[i].worktree_path.is_none() {
+            s.records[i].worktree_path = Some(wt_str);
+            s.records[i].worktree_base = Some(wt_base);
+        }
+        (changes, findings)
+    } else {
+        let current = head_in(&db.project)?;
+        let staged = !git_in(
+            &db.project,
+            &["diff", "--cached", "--name-only", "HEAD", "--"],
+        )?
+        .is_empty();
+        let files = snapshot_in(&db.project)?;
+        let changes = delta(&s.plan, &eff, &s.base, &files);
+        let mut findings = check_common_drift(&db.project, &s, &files, &current, staged)?;
+        for c in &changes {
+            if let Some(sf) = crate::contract::scope_finding(&eff, &files, c) {
+                findings.push(sf);
+            }
+        }
+        (changes, findings)
+    };
+
     if f.is_empty() {
         s.records[i].progress.push((milestone.into(), now));
     }
@@ -2552,7 +2852,12 @@ fn check_common_drift(
     Ok(f)
 }
 
-pub fn submit(ctx: &Context, target: &str, sub: Submission) -> AgentResult<SubmitResponse> {
+pub fn submit(
+    ctx: &Context,
+    target: &str,
+    sub: Submission,
+    explicit_worktree: Option<&str>,
+) -> AgentResult<SubmitResponse> {
     let db = store::open_in(&ctx.project)?;
     let mut s = db.load()?.ok_or("no_plan")?;
     let assignment = resolve_target(&db, &s, target)?;
@@ -2563,30 +2868,88 @@ pub fn submit(ctx: &Context, target: &str, sub: Submission) -> AgentResult<Submi
         .ok_or("inactive")?;
     require(s.assignment_phase(i) == "active", "state_or_command")?;
     require(sub.assignment == target, "reference")?;
-    let current = head_in(&ctx.project)?;
-    let staged = !git_in(
-        &ctx.project,
-        &["diff", "--cached", "--name-only", "HEAD", "--"],
-    )?
-    .is_empty();
-    let files = snapshot_in(&ctx.project)?;
     let now = now_secs()?;
     let eff = scope::effective_task(&s, i);
-    let changes = delta(&s.plan, &eff, &s.base, &files);
-    let mut f = check_common_drift(&ctx.project, &s, &files, &current, staged)?;
-    f.extend(inspect_task(&eff, &files, &changes, &sub));
-    let ok = f.iter().all(Finding::is_info);
-    if ok {
-        s.records[i].submitted_at = Some(now);
-        s.records[i].submitted = Some(sub);
-        s.records[i].last_submission = None;
-        s.records[i].last_submitted_at = None;
-        let sealed = scope::seal_snapshot(&s.plan, &eff, &files);
-        s.records[i].seal = Some(digest_in(&ctx.project, &sealed)?);
+
+    let (changes, f, ok) = if s.records[i].is_worktree() {
+        let wt = resolve_worktree_root(&db.project, &ctx.project, explicit_worktree)?;
+        let wt_str = wt.to_string_lossy().into_owned();
+        if let Some(ref recorded) = s.records[i].worktree_path {
+            require_err(
+                Path::new(recorded).canonicalize().ok().as_deref() == Some(wt.as_path()),
+                || {
+                    AgentError::detail(
+                        "worktree_invalid",
+                        "worktree path does not match the worktree bound to this assignment",
+                    )
+                },
+            )?;
+        }
+        if needs_worktree_sync(&s) && !s.records[i].worktree_synced {
+            return Err(AgentError::with_hint(
+                "worktree_sync_required",
+                "main checkout has uncommitted settled edits from an earlier wave",
+                "call mr_submit with action 'sync_worktree' and your worktree path before editing or submitting",
+            ));
+        }
+        let wt_base = s.records[i].worktree_base.clone().unwrap_or_else(|| {
+            s.head_base
+                .clone()
+                .unwrap_or_else(|| scope::tracked_only(&s.base))
+        });
+        let wt_head = head_in(&wt)?;
+        let wt_staged =
+            !git_in(&wt, &["diff", "--cached", "--name-only", "HEAD", "--"])?.is_empty();
+        let wt_files = snapshot_in(&wt)?;
+        let changes = delta(&s.plan, &eff, &wt_base, &wt_files);
+        let mut findings = Vec::new();
+        if wt_staged || wt_head != s.head {
+            findings.push(Finding::critical("git_drift"));
+        }
+        findings.extend(inspect_task(&eff, &wt_files, &changes, &sub));
+        let ok = findings.iter().all(Finding::is_info);
+        if s.records[i].worktree_path.is_none() {
+            s.records[i].worktree_path = Some(wt_str);
+            s.records[i].worktree_base = Some(wt_base);
+        }
+        if ok {
+            s.records[i].submitted_at = Some(now);
+            s.records[i].submitted = Some(sub);
+            s.records[i].last_submission = None;
+            s.records[i].last_submitted_at = None;
+            let sealed = scope::seal_snapshot(&s.plan, &eff, &wt_files);
+            s.records[i].seal = Some(digest_in(&wt, &sealed)?);
+        } else {
+            s.records[i].last_submission = Some(sub);
+            s.records[i].last_submitted_at = Some(now);
+        }
+        (changes, findings, ok)
     } else {
-        s.records[i].last_submission = Some(sub);
-        s.records[i].last_submitted_at = Some(now);
-    }
+        let current = head_in(&db.project)?;
+        let staged = !git_in(
+            &db.project,
+            &["diff", "--cached", "--name-only", "HEAD", "--"],
+        )?
+        .is_empty();
+        let files = snapshot_in(&db.project)?;
+        let changes = delta(&s.plan, &eff, &s.base, &files);
+        let mut findings = check_common_drift(&db.project, &s, &files, &current, staged)?;
+        findings.extend(inspect_task(&eff, &files, &changes, &sub));
+        let ok = findings.iter().all(Finding::is_info);
+        if ok {
+            s.records[i].submitted_at = Some(now);
+            s.records[i].submitted = Some(sub);
+            s.records[i].last_submission = None;
+            s.records[i].last_submitted_at = None;
+            let sealed = scope::seal_snapshot(&s.plan, &eff, &files);
+            s.records[i].seal = Some(digest_in(&db.project, &sealed)?);
+        } else {
+            s.records[i].last_submission = Some(sub);
+            s.records[i].last_submitted_at = Some(now);
+        }
+        (changes, findings, ok)
+    };
+
     s.blocked = f.iter().any(Finding::is_critical);
     s.records[i].changes = changes;
     s.records[i].findings = f.clone();
@@ -2625,6 +2988,7 @@ pub fn settle(
     mut receipt: Receipt,
     permit_file: Option<&str>,
     chain_next: bool,
+    cleanup_worktree: bool,
 ) -> AgentResult<SettleResponse> {
     let db = store::open_in(&ctx.project)?;
     let mut s = db.load()?.ok_or("no_plan")?;
@@ -2636,8 +3000,17 @@ pub fn settle(
         .ok_or("inactive")?;
     require(s.assignment_phase(i) == "submitted", "state_or_command")?;
 
+    let is_wt = s.records[i].is_worktree();
+    if is_wt && s.active().any(|j| j != i && s.plan.tasks[j].read_only) {
+        return Err(AgentError::with_hint(
+            "reader_active",
+            "cannot integrate a worktree writer onto the main checkout while a readOnly sibling is still active",
+            "settle all active readOnly siblings before calling mr_settle on this worktree writer",
+        ));
+    }
+
     let permit_path = if let Some(pf) = permit_file {
-        let (p, val) = read_permit_file(&ctx.project, pf, &db.dir)?;
+        let (p, val) = read_permit_file(&db.project, pf, &db.dir)?;
         receipt.permit = val;
         Some(p)
     } else {
@@ -2646,7 +3019,7 @@ pub fn settle(
 
     // Never leak permit hashes or store secrets on dispatcher_required failure.
     let permit_ok = receipt.permit.len() == 32
-        && pin_in(&ctx.project, receipt.permit.as_bytes())? == s.records[i].permit_digest;
+        && pin_in(&db.project, receipt.permit.as_bytes())? == s.records[i].permit_digest;
     receipt.permit.clear();
     if !permit_ok {
         let mut issues = vec![
@@ -2672,62 +3045,171 @@ pub fn settle(
     }
     require(receipt.assignment == target, "reference")?;
 
-    let current = head_in(&ctx.project)?;
+    let current = head_in(&db.project)?;
     let staged = !git_in(
-        &ctx.project,
+        &db.project,
         &["diff", "--cached", "--name-only", "HEAD", "--"],
     )?
     .is_empty();
-    let files = snapshot_in(&ctx.project)?;
     let now = now_secs()?;
     let eff = scope::effective_task(&s, i);
-    let changes = delta(&s.plan, &eff, &s.base, &files);
-    let mut f = check_common_drift(&ctx.project, &s, &files, &current, staged)?;
-    let sealed = scope::seal_snapshot(&s.plan, &eff, &files);
-    let seal_matches = s.records[i].seal == Some(digest_in(&ctx.project, &sealed)?)
-        || s.records[i].seal == Some(digest_in(&ctx.project, &files)?);
-    if !seal_matches {
-        f.push(Finding::critical("post_submission_drift"));
-    }
-    f.extend(receipt_findings(&s, i, &receipt, now));
-    f.extend(inspect_task(
-        &eff,
-        &files,
-        &changes,
-        s.records[i].submitted.as_ref().ok_or("submission")?,
-    ));
-    if !receipt.settled || receipt.pending != 0 {
-        f.push(Finding::error_reason(
-            "unsettled",
-            "settled must be true and pending (in-flight child tasks/approvals, not remaining batch tasks) must be 0",
-        ))
-    }
 
-    let ok = f.iter().all(Finding::is_info);
-    let has_critical = f.iter().any(Finding::is_critical);
+    let (ok, f, worktree_cleaned) = if is_wt {
+        let wt_raw = s.records[i]
+            .worktree_path
+            .clone()
+            .ok_or("worktree_required")?;
+        let wt = store::verify_linked_worktree(&db.project, Path::new(&wt_raw))?;
+        let wt_head = head_in(&wt)?;
+        let wt_staged =
+            !git_in(&wt, &["diff", "--cached", "--name-only", "HEAD", "--"])?.is_empty();
+        let wt_files = snapshot_in(&wt)?;
+        let main_files = snapshot_in(&db.project)?;
+        let wt_base = s.records[i].worktree_base.clone().unwrap_or_else(|| {
+            s.head_base
+                .clone()
+                .unwrap_or_else(|| scope::tracked_only(&s.base))
+        });
 
-    // Recoverable receipt errors do NOT mutate receipt/settled_at and do NOT permanently block the batch.
-    if ok {
-        s.records[i].settled_at = Some(now);
-        s.records[i].receipt = Some(receipt);
-        s.records[i].changes = changes;
-        s.records[i].findings = f.clone();
-        s.records[i].after = preview::capture_in(&ctx.project, &eff);
-        while s
-            .records
-            .get(s.cursor)
-            .is_some_and(|r| r.settled_at.is_some())
-        {
-            s.cursor += 1;
+        let wt_changes = delta(&s.plan, &eff, &wt_base, &wt_files);
+        let mut f = Vec::new();
+        if staged || current != s.head || wt_staged || wt_head != s.head {
+            f.push(Finding::critical("git_drift"));
         }
-        s.base = files;
-        db.save(&s)?;
-    } else if has_critical {
-        s.blocked = true;
-        s.records[i].changes = changes;
-        s.records[i].findings = f.clone();
-        db.save(&s)?;
-    }
+        let settled_scope = scope::effective_tasks(&s, s.cursor);
+        let main_clean = main_files == s.base
+            || (!settled_scope.is_empty()
+                && scope::only_generated_drift(&s.plan, &settled_scope, &s.base, &main_files));
+        if !main_clean {
+            f.push(Finding::critical("drift"));
+        }
+        let sealed = scope::seal_snapshot(&s.plan, &eff, &wt_files);
+        let seal_matches = s.records[i].seal == Some(digest_in(&wt, &sealed)?)
+            || s.records[i].seal == Some(digest_in(&wt, &wt_files)?);
+        if !seal_matches {
+            f.push(Finding::critical("post_submission_drift"));
+        }
+        f.extend(receipt_findings(&s, i, &receipt, now));
+        f.extend(inspect_task(
+            &eff,
+            &wt_files,
+            &wt_changes,
+            s.records[i].submitted.as_ref().ok_or("submission")?,
+        ));
+        if !receipt.settled || receipt.pending != 0 {
+            f.push(Finding::error_reason(
+                "unsettled",
+                "settled must be true and pending (in-flight child tasks/approvals, not remaining batch tasks) must be 0",
+            ));
+        }
+
+        let mut ok = f.iter().all(Finding::is_info);
+        let mut has_critical = f.iter().any(Finding::is_critical);
+        let mut wt_cleaned = None;
+
+        if ok {
+            let deliverable_paths: BTreeSet<String> = wt_changes
+                .iter()
+                .filter(|c| c.class == "deliverable")
+                .map(|c| c.path.clone())
+                .collect();
+            match scope::apply_tracked_deltas(
+                &wt,
+                &db.project,
+                &wt_base,
+                &wt_files,
+                Some(&deliverable_paths),
+            ) {
+                Ok(_) => {
+                    let main_after = snapshot_in(&db.project)?;
+                    s.records[i].settled_at = Some(now);
+                    s.records[i].receipt = Some(receipt);
+                    s.records[i].changes = wt_changes.clone();
+                    s.records[i].findings = f.clone();
+                    s.records[i].after = preview::capture_in(&db.project, &eff);
+                    while s
+                        .records
+                        .get(s.cursor)
+                        .is_some_and(|r| r.settled_at.is_some())
+                    {
+                        s.cursor += 1;
+                    }
+                    s.base = main_after;
+                    db.save(&s)?;
+                    if cleanup_worktree {
+                        let wt_arg = wt_raw.strip_prefix(r"\\?\").unwrap_or(&wt_raw);
+                        let removed =
+                            git_in(&db.project, &["worktree", "remove", "--force", wt_arg]).is_ok();
+                        wt_cleaned = Some(removed);
+                    } else {
+                        wt_cleaned = Some(false);
+                    }
+                }
+                Err(code) => {
+                    f.push(Finding::critical(code));
+                    ok = false;
+                    has_critical = true;
+                }
+            }
+        }
+        if !ok && has_critical {
+            s.blocked = true;
+            s.records[i].changes = wt_changes;
+            s.records[i].findings = f.clone();
+            db.save(&s)?;
+        }
+        (ok, f, wt_cleaned)
+    } else {
+        let files = snapshot_in(&db.project)?;
+        let changes = delta(&s.plan, &eff, &s.base, &files);
+        let mut f = check_common_drift(&db.project, &s, &files, &current, staged)?;
+        let sealed = scope::seal_snapshot(&s.plan, &eff, &files);
+        let seal_matches = s.records[i].seal == Some(digest_in(&db.project, &sealed)?)
+            || s.records[i].seal == Some(digest_in(&db.project, &files)?);
+        if !seal_matches {
+            f.push(Finding::critical("post_submission_drift"));
+        }
+        f.extend(receipt_findings(&s, i, &receipt, now));
+        f.extend(inspect_task(
+            &eff,
+            &files,
+            &changes,
+            s.records[i].submitted.as_ref().ok_or("submission")?,
+        ));
+        if !receipt.settled || receipt.pending != 0 {
+            f.push(Finding::error_reason(
+                "unsettled",
+                "settled must be true and pending (in-flight child tasks/approvals, not remaining batch tasks) must be 0",
+            ))
+        }
+
+        let ok = f.iter().all(Finding::is_info);
+        let has_critical = f.iter().any(Finding::is_critical);
+
+        // Recoverable receipt errors do NOT mutate receipt/settled_at and do NOT permanently block the batch.
+        if ok {
+            s.records[i].settled_at = Some(now);
+            s.records[i].receipt = Some(receipt);
+            s.records[i].changes = changes;
+            s.records[i].findings = f.clone();
+            s.records[i].after = preview::capture_in(&db.project, &eff);
+            while s
+                .records
+                .get(s.cursor)
+                .is_some_and(|r| r.settled_at.is_some())
+            {
+                s.cursor += 1;
+            }
+            s.base = files;
+            db.save(&s)?;
+        } else if has_critical {
+            s.blocked = true;
+            s.records[i].changes = changes;
+            s.records[i].findings = f.clone();
+            db.save(&s)?;
+        }
+        (ok, f, None)
+    };
 
     let permit_deleted = if ok {
         permit_path.as_ref().map(|p| fs::remove_file(p).is_ok())
@@ -2747,7 +3229,6 @@ pub fn settle(
                 })
             });
         let (item, created_pf) = reserve_one(
-            ctx,
             &mut s,
             &db,
             ReserveArgs {
@@ -2758,6 +3239,7 @@ pub fn settle(
                 slots: 1,
                 permit_file: next_permit_file.as_deref(),
                 skill_hash: &next_skill,
+                use_worktree: false,
             },
         )?;
         if let Err(e) = db.save(&s) {
@@ -2778,6 +3260,7 @@ pub fn settle(
             wave_size: Some(1),
             assignments: Some(vec![item]),
             permit_file_deleted: permit_deleted,
+            worktree_cleaned,
         });
     }
     let errors: Vec<ValidationIssue> = if ok {
@@ -2798,6 +3281,7 @@ pub fn settle(
         wave_size: None,
         assignments: None,
         permit_file_deleted: permit_deleted,
+        worktree_cleaned,
     })
 }
 
@@ -2811,8 +3295,21 @@ fn diff_for_state(
     let record = s.records.get(j).ok_or("inactive")?;
     let eff = scope::effective_task(s, j);
     let live: Vec<Delta>;
+    let live_root = if record.is_worktree()
+        && let Some(ref wt_path) = record.worktree_path
+        && Path::new(wt_path).is_dir()
+    {
+        PathBuf::from(wt_path)
+    } else {
+        project.to_path_buf()
+    };
     let changes = if record.settled_at.is_none() && !s.closed {
-        live = delta(&s.plan, &eff, &s.base, &snapshot_in(project)?);
+        let base_snap = if record.is_worktree() {
+            record.worktree_base.as_ref().unwrap_or(&s.base)
+        } else {
+            &s.base
+        };
+        live = delta(&s.plan, &eff, base_snap, &snapshot_in(&live_root)?);
         &live
     } else {
         &record.changes
@@ -2829,7 +3326,7 @@ fn diff_for_state(
     let patches = if include_patches {
         let live_after;
         let after = if record.settled_at.is_none() && !s.closed {
-            live_after = preview::capture_in(project, &eff);
+            live_after = preview::capture_in(&live_root, &eff);
             &live_after
         } else {
             &record.after
@@ -2869,9 +3366,9 @@ pub fn review(
     let mut drift_out = None;
     let mut drift_free = None;
     if !s.closed {
-        let current = snapshot_in(&ctx.project)?;
+        let current = snapshot_in(&db.project)?;
         let staged = !git_in(
-            &ctx.project,
+            &db.project,
             &["diff", "--cached", "--name-only", "HEAD", "--"],
         )?
         .is_empty();
@@ -2960,7 +3457,7 @@ pub fn review(
     let diff = if let Some(diff_ref) = diff_assignment {
         let j = resolve_target(&db, &s, diff_ref)?.ok_or("assignment")?;
         Some(diff_for_state(
-            &ctx.project,
+            &db.project,
             &s,
             j,
             diff_filter,
@@ -3076,8 +3573,7 @@ pub fn close(
                 );
             }
             for w in &req.workspaces {
-                if let Err(code) =
-                    scope::validate_workspace_decl(&ctx.project, &s.plan.protected, w)
+                if let Err(code) = scope::validate_workspace_decl(&db.project, &s.plan.protected, w)
                 {
                     issues.push(
                         ValidationIssue::error(
@@ -3102,9 +3598,26 @@ pub fn close(
                 );
             }
 
-            let current = head_in(&ctx.project)?;
+            let target_root = i_opt
+                .and_then(|i| {
+                    s.records[i]
+                        .is_worktree()
+                        .then(|| s.records[i].worktree_path.as_deref())
+                        .flatten()
+                })
+                .map(PathBuf::from)
+                .unwrap_or_else(|| db.project.clone());
+            let base_snap = i_opt
+                .and_then(|i| {
+                    s.records[i]
+                        .is_worktree()
+                        .then(|| s.records[i].worktree_base.as_ref())
+                        .flatten()
+                })
+                .unwrap_or(&s.base);
+            let current = head_in(&target_root)?;
             let staged = !git_in(
-                &ctx.project,
+                &target_root,
                 &["diff", "--cached", "--name-only", "HEAD", "--"],
             )?
             .is_empty();
@@ -3114,9 +3627,9 @@ pub fn close(
                     "HEAD or Git index changed; refusing amend_scope",
                 ));
             }
-            let files = snapshot_in(&ctx.project)?;
+            let files = snapshot_in(&target_root)?;
             if s.active().any(|j| s.plan.tasks[j].read_only) {
-                let seal = reader_seal_in(&ctx.project)?;
+                let seal = reader_seal_in(&db.project)?;
                 if s.active().any(|j| {
                     s.plan.tasks[j].read_only && s.records[j].reader_seal.as_ref() != Some(&seal)
                 }) {
@@ -3206,7 +3719,7 @@ pub fn close(
                             .with_path(path),
                         );
                     } else {
-                        match sha256_regular_file(&ctx.project, path) {
+                        match sha256_regular_file(&target_root, path) {
                             Ok(actual) if actual == *expected_hash => (),
                             Ok(_) => issues.push(
                                 ValidationIssue::critical(
@@ -3230,8 +3743,8 @@ pub fn close(
 
                 let prev_eff = scope::effective_task(&s, i);
                 let eff_candidate = scope::effective_task_with(&s, i, &req.workspaces);
-                let prev_changes = delta(&s.plan, &prev_eff, &s.base, &files);
-                let changes = delta(&s.plan, &eff_candidate, &s.base, &files);
+                let prev_changes = delta(&s.plan, &prev_eff, base_snap, &files);
+                let changes = delta(&s.plan, &eff_candidate, base_snap, &files);
 
                 // If assignment was already sealed prior to this amendment, verify zero drift outside
                 // the newly amended workspaces (preventing post-submission tampering of deliverables).
@@ -3239,12 +3752,12 @@ pub fn close(
                     let mut pre_amend_view = files.clone();
                     for path in files
                         .keys()
-                        .chain(s.base.keys())
+                        .chain(base_snap.keys())
                         .cloned()
                         .collect::<BTreeSet<_>>()
                     {
                         if req.workspaces.iter().any(|w| scope::under(&path, &w.path)) {
-                            match s.base.get(&path) {
+                            match base_snap.get(&path) {
                                 Some(entry) => {
                                     pre_amend_view.insert(path, entry.clone());
                                 }
@@ -3255,9 +3768,9 @@ pub fn close(
                         }
                     }
                     let sealed_pre = scope::seal_snapshot(&s.plan, &prev_eff, &pre_amend_view);
-                    let seal_ok = digest_in(&ctx.project, &sealed_pre).ok().as_ref()
+                    let seal_ok = digest_in(&target_root, &sealed_pre).ok().as_ref()
                         == Some(existing_seal)
-                        || digest_in(&ctx.project, &pre_amend_view).ok().as_ref()
+                        || digest_in(&target_root, &pre_amend_view).ok().as_ref()
                             == Some(existing_seal);
                     if !seal_ok {
                         issues.push(ValidationIssue::critical(
@@ -3340,7 +3853,7 @@ pub fn close(
                         s.records[i].last_submission = None;
                         s.records[i].last_submitted_at = None;
                         let sealed = scope::seal_snapshot(&s.plan, &eff_after, &files);
-                        s.records[i].seal = Some(digest_in(&ctx.project, &sealed)?);
+                        s.records[i].seal = Some(digest_in(&target_root, &sealed)?);
                         s.records[i].changes = changes;
                         s.records[i].findings = reval_findings;
                         s.blocked = false;
@@ -3451,13 +3964,13 @@ pub fn close(
                     .with_hint("complete independent review and pass native_settled, scope_reviewed, checks_passed, and reason"),
                 );
             }
-            let current = head_in(&ctx.project)?;
+            let current = head_in(&db.project)?;
             let staged = !git_in(
-                &ctx.project,
+                &db.project,
                 &["diff", "--cached", "--name-only", "HEAD", "--"],
             )?
             .is_empty();
-            let files = snapshot_in(&ctx.project)?;
+            let files = snapshot_in(&db.project)?;
             let settled_scope = scope::effective_tasks(&s, s.cursor);
             let generated_only = files == s.base
                 || scope::only_generated_drift(&s.plan, &settled_scope, &s.base, &files);
@@ -3471,7 +3984,7 @@ pub fn close(
                 );
             }
             let head_ok = current == s.head
-                || (clean_in(&ctx.project)? && is_ancestor_in(&ctx.project, &s.head, &current)?);
+                || (clean_in(&db.project)? && is_ancestor_in(&db.project, &s.head, &current)?);
             if !head_ok {
                 issues.push(ValidationIssue::error(
                     "acceptance",
@@ -3511,13 +4024,13 @@ pub fn close(
             if s.blocked {
                 issues.push(ValidationIssue::critical("blocked", "batch is blocked"));
             }
-            let current = head_in(&ctx.project)?;
+            let current = head_in(&db.project)?;
             let staged = !git_in(
-                &ctx.project,
+                &db.project,
                 &["diff", "--cached", "--name-only", "HEAD", "--"],
             )?
             .is_empty();
-            let files = snapshot_in(&ctx.project)?;
+            let files = snapshot_in(&db.project)?;
             let a = approval.ok_or("schema")?;
             collect_approval_issues(&a, &s, &mut issues);
             let settled_scope = scope::effective_tasks(&s, s.cursor);
@@ -3563,8 +4076,8 @@ pub fn close(
                                 .any(|(id, k)| *id == s.plan.tasks[j].id && k == "committed");
                             if committed {
                                 if !(current != s.head
-                                    && clean_in(&ctx.project)?
-                                    && git_in(&ctx.project, &["rev-parse", "HEAD^"])?.trim()
+                                    && clean_in(&db.project)?
+                                    && git_in(&db.project, &["rev-parse", "HEAD^"])?.trim()
                                         == s.head)
                                 {
                                     issues.push(ValidationIssue::error(
@@ -3591,13 +4104,13 @@ pub fn close(
                     .any(|(id, k)| *id == s.plan.tasks[j].id && k == "committed");
                 s.base = files;
                 if committed {
+                    s.head_base = Some(scope::tracked_only(&s.base));
                     s.head = current;
                 }
                 s.records[j].approved.insert(s.plan.tasks[i].id.clone(), a);
             } else {
                 let head_ok = current == s.head
-                    || (clean_in(&ctx.project)?
-                        && is_ancestor_in(&ctx.project, &s.head, &current)?);
+                    || (clean_in(&db.project)? && is_ancestor_in(&db.project, &s.head, &current)?);
                 if !(assignment.is_none() && s.phase() == "verified" && head_ok) {
                     issues.push(ValidationIssue::error(
                         "acceptance",

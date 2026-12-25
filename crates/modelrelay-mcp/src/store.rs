@@ -42,13 +42,67 @@ pub fn outside_of(project: &Path, p: &Path) -> Result<()> {
     )
 }
 
-fn resolve_main_repo(project: &Path) -> Result<PathBuf> {
-    if let Ok(porcelain) = git_in(project, &["worktree", "list", "--porcelain"])
-        && let Some(first) = porcelain
-            .lines()
-            .find_map(|line| line.strip_prefix("worktree "))
+fn reject_reparse_or_symlink(path: &Path) -> Result<()> {
+    let meta = io(fs::symlink_metadata(path))?;
+    #[cfg(windows)]
     {
-        return io(Path::new(first.trim()).canonicalize());
+        use std::os::windows::fs::MetadataExt;
+        require(meta.file_attributes() & 0x400 == 0, "reparse")?;
+    }
+    require(
+        !meta.file_type().is_symlink() && meta.is_dir(),
+        "project_root",
+    )
+}
+
+fn registered_worktrees(project: &Path) -> Result<Vec<PathBuf>> {
+    let porcelain = git_in(project, &["worktree", "list", "--porcelain"])?;
+    let mut out = Vec::new();
+    for line in porcelain.lines() {
+        if let Some(raw) = line.strip_prefix("worktree ")
+            && let Ok(canon) = Path::new(raw.trim()).canonicalize()
+        {
+            out.push(canon);
+        }
+    }
+    require(!out.is_empty(), "project_root")?;
+    Ok(out)
+}
+
+/// Resolve `path` to `(main_repo, Option<linked_worktree>)`, verifying it is a registered
+/// Git worktree root with no symlinks or reparse points.
+pub fn resolve_git_roots(path: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
+    reject_reparse_or_symlink(path)?;
+    require(
+        git_in(path, &["rev-parse", "--show-prefix"])?
+            .trim()
+            .is_empty()
+            && git_in(path, &["rev-parse", "--is-inside-work-tree"])?.trim() == "true",
+        "project_root",
+    )?;
+    let canon = io(path.canonicalize())?;
+    let worktrees = registered_worktrees(&canon)?;
+    require(worktrees.iter().any(|w| w == &canon), "worktree_invalid")?;
+    let main_repo = worktrees[0].clone();
+    if canon == main_repo {
+        Ok((main_repo, None))
+    } else {
+        Ok((main_repo, Some(canon)))
+    }
+}
+
+/// Verify `candidate` is a valid, registered linked Git worktree belonging to `main_repo`
+/// and strictly distinct from `main_repo`.
+pub fn verify_linked_worktree(main_repo: &Path, candidate: &Path) -> Result<PathBuf> {
+    let main_canon = io(main_repo.canonicalize())?;
+    let (resolved_main, linked) = resolve_git_roots(candidate)?;
+    require(resolved_main == main_canon, "worktree_invalid")?;
+    linked.ok_or("worktree_required")
+}
+
+fn resolve_main_repo(project: &Path) -> Result<PathBuf> {
+    if let Ok(worktrees) = registered_worktrees(project) {
+        return Ok(worktrees[0].clone());
     }
     let top = git_in(project, &["rev-parse", "--show-toplevel"])?;
     io(Path::new(top.trim()).canonicalize())
@@ -74,17 +128,10 @@ fn store_dir_for_root(root: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn store_dir_in(project: &Path) -> Result<PathBuf> {
-    require(project.is_dir(), "project_root")?;
-    require(
-        git_in(project, &["rev-parse", "--show-prefix"])?
-            .trim()
-            .is_empty()
-            && git_in(project, &["rev-parse", "--is-inside-work-tree"])?.trim() == "true",
-        "project_root",
-    )?;
-    let root = io(project.canonicalize())?;
-    store_dir_for_root(&root)
+fn store_dir_in(project: &Path) -> Result<(PathBuf, PathBuf)> {
+    let (main_repo, _) = resolve_git_roots(project)?;
+    let dir = store_dir_for_root(&main_repo)?;
+    Ok((main_repo, dir))
 }
 
 /// Inspect the target project's external `agent-v3` store without mutating it.
@@ -180,9 +227,9 @@ fn load_from(project: &Path, dir: &Path) -> Result<Option<State>> {
 }
 
 pub fn peek_in(project: &Path) -> Result<(PathBuf, Option<State>)> {
-    let dir = store_dir_in(project)?;
+    let (main_repo, dir) = store_dir_in(project)?;
     let state = if dir.exists() {
-        load_from(project, &dir)?
+        load_from(&main_repo, &dir)?
     } else {
         None
     };
@@ -190,10 +237,9 @@ pub fn peek_in(project: &Path) -> Result<(PathBuf, Option<State>)> {
 }
 
 pub fn open_in(project: &Path) -> Result<Store> {
-    let root = io(project.canonicalize())?;
-    let dir = store_dir_in(&root)?;
+    let (main_repo, dir) = store_dir_in(project)?;
     io(fs::create_dir_all(&dir))?;
-    outside_of(&root, &dir)?;
+    outside_of(&main_repo, &dir)?;
     let lock = io(OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -214,7 +260,7 @@ pub fn open_in(project: &Path) -> Result<Store> {
     }
     Ok(Store {
         dir,
-        project: root,
+        project: main_repo,
         _lock: lock,
     })
 }

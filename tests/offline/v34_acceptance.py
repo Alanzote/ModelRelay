@@ -740,5 +740,436 @@ class V34Phase3aAcceptance(unittest.TestCase):
         self.assertEqual(closed["state"], "accepted")
 
 
+class V34Phase3bWorktreeAcceptance(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir="local")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.cli = skills_cli.package(self.root / "portable", binary=CLI)
+        self.repo = self.root / "repo"
+        self.head = init_repo(self.repo)
+        self.env = dict(os.environ, MODELRELAY_AGENT_HOME=str(self.root / "agent-home"))
+        self.worktrees: list[Path] = []
+        self.addCleanup(self._cleanup_worktrees)
+
+    def _cleanup_worktrees(self):
+        for wt in self.worktrees:
+            if wt.exists():
+                subprocess.run(
+                    ["git", "worktree", "remove", "--force", str(wt)],
+                    cwd=self.repo,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+
+    def add_worktree(self, name: str, ref=None) -> Path:
+        wt = self.root / name
+        subprocess.run(
+            ["git", "worktree", "add", "--detach", str(wt), ref or self.head],
+            cwd=self.repo,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.worktrees.append(wt)
+        return wt
+
+    def open_mcp(self, repo=None, role=None, relay_url=None) -> McpClient:
+        target = repo or self.repo
+        mcp = McpClient(self.cli, self.env, target, role=role, relay_url=relay_url)
+        self.addCleanup(mcp.close)
+        mcp.request("initialize", {"roots": [{"uri": target.as_uri()}]})
+        return mcp
+
+    def test_parallel_worktree_writers_shared_generated_workspace_and_wave2_sync_worktree(self):
+        srv, url = start_capacity_server(max_parallel=2)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        gen_ws = [{"path": "ignored-dir", "kind": "generated", "ops": ["create", "modify", "delete"]}]
+        t1 = writer_task("T1", "src.txt", "modify")
+        t1["workspaces"] = gen_ws
+        t2 = writer_task("T2", "second.txt", "create")
+        t2["workspaces"] = gen_ws
+        t3 = writer_task("T3", "third.txt", "create", deps=[["T1", "completed"], ["T2", "completed"]])
+        t4 = writer_task("T4", "fourth.txt", "create", deps=[["T1", "completed"], ["T2", "completed"]])
+        plan = make_plan("WT1", self.head, [t1, t2, t3, t4])
+
+        arch = self.open_mcp(role="architect", relay_url=url)
+        coord = self.open_mcp(role="coordinator", relay_url=url)
+
+        _, is_err = arch.call_tool("mr_plan", {"plan": plan})
+        self.assertFalse(is_err)
+
+        # Wave 1: 2 disjoint writers sharing gitignored generated workspace -> auto worktree isolation!
+        wave1, is_err = coord.call_tool("mr_activate_wave", {"batch": "WT1", "skill_hash": TEST_SKILL_HASH})
+        self.assertFalse(is_err, wave1)
+        self.assertEqual(wave1["waveSize"], 2)
+        self.assertEqual(wave1["maxConcurrentWriters"], 2)
+        a1, a2 = wave1["assignments"]
+        self.assertEqual(a1["dispatch"]["isolation"], "worktree")
+        self.assertEqual(a2["dispatch"]["isolation"], "worktree")
+        self.assertNotIn("syncWorktreeRequired", a1["dispatch"])
+        self.assertNotIn("syncWorktreeRequired", a2["dispatch"])
+
+        # Main checkout submit MUST fail closed with worktree_required!
+        dev_main = self.open_mcp(repo=self.repo, role="developer", relay_url=url)
+        bad_main, is_err = dev_main.call_tool(
+            "mr_submit",
+            {"assignment": "WT1.T1", "outcome": "bad", "checks": {"unit": 0}, "deliverables": {"code": "src.txt"}},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(bad_main["code"], "worktree_required")
+
+        # Create real linked worktrees W1 & W2 at baseline HEAD.
+        w1 = self.add_worktree("wt-t1")
+        w2 = self.add_worktree("wt-t2")
+        dev1 = self.open_mcp(repo=w1, role="developer", relay_url=url)
+        dev2 = self.open_mcp(repo=w2, role="developer", relay_url=url)
+
+        # Both developers write deliverables AND churn shared gitignored generated workspace ignored-dir/!
+        (w1 / "src.txt").write_text("from-w1\n", encoding="utf-8")
+        (w1 / "ignored-dir").mkdir()
+        (w1 / "ignored-dir/build.o").write_text("w1-obj-v1\n", encoding="utf-8")
+        # 6426346 preservation: stray regular create inside worktree is recoverable error (not blocked!).
+        (w1 / "stray.tmp").write_text("oops\n", encoding="utf-8")
+
+        rej1, is_err = dev1.call_tool(
+            "mr_submit",
+            {"assignment": "WT1.T1", "outcome": "w1", "checks": {"unit": 0}, "deliverables": {"code": "src.txt"}},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(rej1["state"], "active")
+        self.assertEqual(rej1["next"], "correct_submission")
+        (w1 / "stray.tmp").unlink()
+
+        sub1, is_err = dev1.call_tool(
+            "mr_submit",
+            {"assignment": "WT1.T1", "outcome": "w1", "checks": {"unit": 0}, "deliverables": {"code": "src.txt"}},
+        )
+        self.assertFalse(is_err, sub1)
+        self.assertEqual(sub1["state"], "submitted")
+
+        # 42a4f72 preservation: post-submit rebuild inside generated workspace MUST NOT trigger post_submission_drift!
+        (w1 / "ignored-dir/build.o").write_text("w1-obj-v2-post-submit\n", encoding="utf-8")
+
+        (w2 / "second.txt").write_text("from-w2\n", encoding="utf-8")
+        (w2 / "ignored-dir").mkdir()
+        (w2 / "ignored-dir/build.o").write_text("w2-obj-v1\n", encoding="utf-8")
+        sub2, is_err = dev2.call_tool(
+            "mr_submit",
+            {"assignment": "WT1.T2", "outcome": "w2", "checks": {"unit": 0}, "deliverables": {"code": "second.txt"}},
+        )
+        self.assertFalse(is_err, sub2)
+        (w2 / "ignored-dir/build.o").write_text("w2-obj-v2-post-submit\n", encoding="utf-8")
+
+        # Settle T1 with default cleanup_worktree (false) -> deliverables integrated, W1 preserved, generated NOT copied!
+        s1, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "WT1.T1",
+                "permit": a1["permit"],
+                "native_id": "n-w1",
+                "child_id": "c-w1",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertFalse(is_err, s1)
+        self.assertEqual(s1["worktreeCleaned"], False)
+        self.assertTrue(w1.exists())
+        self.assertEqual((self.repo / "src.txt").read_text(encoding="utf-8"), "from-w1\n")
+        self.assertFalse((self.repo / "ignored-dir/build.o").exists())
+
+        # Child T2 exits before Coordinator settles with opt-in cleanup_worktree: true!
+        dev2.close()
+        s2, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "WT1.T2",
+                "permit": a2["permit"],
+                "native_id": "n-w2",
+                "child_id": "c-w2",
+                "skill_hash": TEST_SKILL_HASH,
+                "cleanup_worktree": True,
+            },
+        )
+        self.assertFalse(is_err, s2)
+        self.assertEqual(s2["worktreeCleaned"], True)
+        self.assertFalse(w2.exists())
+        self.assertEqual((self.repo / "second.txt").read_text(encoding="utf-8"), "from-w2\n")
+        self.assertEqual(s2["state"], "eligible")
+
+        # Wave 2: main checkout now has uncommitted settled edits from Wave 1 -> syncWorktreeRequired == True!
+        wave2, is_err = coord.call_tool("mr_activate_wave", {"batch": "WT1", "skill_hash": TEST_SKILL_HASH})
+        self.assertFalse(is_err, wave2)
+        self.assertEqual(wave2["waveSize"], 2)
+        a3, a4 = wave2["assignments"]
+        self.assertEqual(a3["dispatch"]["isolation"], "worktree")
+        self.assertEqual(a3["dispatch"]["syncWorktreeRequired"], True)
+        self.assertIn("sync_worktree", a3["dispatch"]["brief"])
+
+        w3 = self.add_worktree("wt-t3")
+        w4 = self.add_worktree("wt-t4")
+        dev3 = self.open_mcp(repo=w3, role="developer", relay_url=url)
+        dev4 = self.open_mcp(repo=w4, role="developer", relay_url=url)
+
+        # Attempting submit before sync_worktree fails closed with worktree_sync_required!
+        (w3 / "third.txt").write_text("from-w3\n", encoding="utf-8")
+        unsynced, is_err = dev3.call_tool(
+            "mr_submit",
+            {"assignment": "WT1.T3", "outcome": "w3", "checks": {"unit": 0}, "deliverables": {"code": "third.txt"}},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(unsynced["code"], "worktree_sync_required")
+        (w3 / "third.txt").unlink()
+
+        # Sync Wave 1 settled deltas cleanly into W3 & W4.
+        sync3, is_err = dev3.call_tool("mr_submit", {"action": "sync_worktree", "assignment": "WT1.T3", "worktree": str(w3)})
+        self.assertFalse(is_err, sync3)
+        self.assertEqual(sorted(sync3["syncedPaths"]), ["second.txt", "src.txt"])
+        self.assertEqual((w3 / "src.txt").read_text(encoding="utf-8"), "from-w1\n")
+        self.assertEqual((w3 / "second.txt").read_text(encoding="utf-8"), "from-w2\n")
+
+        sync4, is_err = dev4.call_tool("mr_submit", {"action": "sync_worktree", "assignment": "WT1.T4", "worktree": str(w4)})
+        self.assertFalse(is_err, sync4)
+
+        (w3 / "third.txt").write_text("from-w3\n", encoding="utf-8")
+        (w4 / "fourth.txt").write_text("from-w4\n", encoding="utf-8")
+        _, is_err = dev3.call_tool(
+            "mr_submit",
+            {"assignment": "WT1.T3", "outcome": "w3", "checks": {"unit": 0}, "deliverables": {"code": "third.txt"}},
+        )
+        self.assertFalse(is_err)
+        _, is_err = dev4.call_tool(
+            "mr_submit",
+            {"assignment": "WT1.T4", "outcome": "w4", "checks": {"unit": 0}, "deliverables": {"code": "fourth.txt"}},
+        )
+        self.assertFalse(is_err)
+
+        _, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "WT1.T3",
+                "permit": a3["permit"],
+                "native_id": "n-w3",
+                "child_id": "c-w3",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertFalse(is_err)
+        s4, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "WT1.T4",
+                "permit": a4["permit"],
+                "native_id": "n-w4",
+                "child_id": "c-w4",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertFalse(is_err, s4)
+        self.assertEqual(s4["state"], "verified")
+        self.assertEqual((self.repo / "third.txt").read_text(encoding="utf-8"), "from-w3\n")
+        self.assertEqual((self.repo / "fourth.txt").read_text(encoding="utf-8"), "from-w4\n")
+
+        rev, is_err = arch.call_tool("mr_review", {"batch": "WT1"})
+        self.assertFalse(is_err, rev)
+        self.assertEqual(rev["records"][0]["isolation"], "worktree")
+        self.assertTrue(rev["records"][0]["worktreePath"])
+
+        closed, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "accept",
+                "batch": "WT1",
+                "native_settled": True,
+                "scope_reviewed": True,
+                "checks_passed": True,
+                "reason": "all 4 parallel worktree tasks verified",
+            },
+        )
+        self.assertFalse(is_err, closed)
+        self.assertEqual(closed["state"], "accepted")
+
+    def test_worktree_negative_gates_overlap_reader_active_amend_and_post_drift(self):
+        srv, url = start_capacity_server(max_parallel=2)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        arch = self.open_mcp(role="architect", relay_url=url)
+        coord = self.open_mcp(role="coordinator", relay_url=url)
+
+        # 1a. Overlapping grants without dependency edge are rejected fail-closed at plan time.
+        overlap_plan = make_plan(
+            "WT_OV",
+            self.head,
+            [writer_task("T1", "src.txt", "modify"), writer_task("T2", "src.txt", "modify")],
+        )
+        ov_err, is_err = arch.call_tool("mr_plan", {"plan": overlap_plan})
+        self.assertTrue(is_err)
+        self.assertIn("undeclared_overlap", {e["code"] for e in ov_err["errors"]})
+
+        # 1b. Grant-vs-workspace overlap serializes to waveSize == 1 even when max_parallel == 2.
+        t1_sub = writer_task("T1", "sub/a.txt", "create")
+        t2_ws = writer_task("T2", "second.txt", "create")
+        t2_ws["workspaces"] = [{"path": "sub", "kind": "research", "ops": ["create"]}]
+        ws_ov_plan = make_plan("WT_WSOV", self.head, [t1_sub, t2_ws])
+        _, is_err = arch.call_tool("mr_plan", {"plan": ws_ov_plan})
+        self.assertFalse(is_err)
+        ov_wave, is_err = coord.call_tool("mr_activate_wave", {"batch": "WT_WSOV", "skill_hash": TEST_SKILL_HASH})
+        self.assertFalse(is_err, ov_wave)
+        self.assertEqual(ov_wave["waveSize"], 1)
+        self.assertEqual(ov_wave["assignments"][0]["dispatch"]["isolation"], "shared")
+        _, _ = arch.call_tool("mr_close", {"action": "block", "batch": "WT_WSOV"})
+        _, _ = arch.call_tool("mr_close", {"action": "abandon", "batch": "WT_WSOV", "native_settled": True, "reason": "reset"})
+
+        # 2. Mixed readOnly + explicit worktree writer: reader_active non-destructive refusal + amend_scope in worktree!
+        mix_plan = make_plan(
+            "WT_MIX",
+            self.head,
+            [writer_task("T1", "src.txt", "modify"), reader_task("T2")],
+        )
+        frozen, is_err = arch.call_tool("mr_plan", {"plan": mix_plan})
+        self.assertFalse(is_err, frozen)
+        binding = frozen["binding"]
+        mix_wave, is_err = coord.call_tool(
+            "mr_activate_wave",
+            {"batch": "WT_MIX", "skill_hash": TEST_SKILL_HASH, "isolation": "worktree"},
+        )
+        self.assertFalse(is_err, mix_wave)
+        self.assertEqual(mix_wave["waveSize"], 2)
+        wa1, wa2 = mix_wave["assignments"]
+        self.assertEqual(wa1["dispatch"]["isolation"], "worktree")
+        self.assertEqual(wa2["dispatch"]["isolation"], "shared")
+
+        wt = self.add_worktree("wt-mix")
+        dev_wt = self.open_mcp(repo=wt, role="developer", relay_url=url)
+        dev_ro = self.open_mcp(repo=self.repo, role="developer", relay_url=url)
+
+        # Writer modifies src.txt AND creates an omitted ignored-dir cache file -> triggers blocked + amend_scope in wt!
+        (wt / "src.txt").write_text("mix-v1\n", encoding="utf-8")
+        (wt / "ignored-dir").mkdir()
+        (wt / "ignored-dir/cache.bin").write_text("wt-cache\n", encoding="utf-8")
+        # Force critical unexpected by touching a non-ignored nested subdir? Wait: ignored-dir is gitignored and regular
+        # create is recoverable; let's create ignored-dir/cache.bin then amend_scope cleanly!
+        rej_wt, is_err = dev_wt.call_tool(
+            "mr_submit",
+            {"assignment": "WT_MIX.T1", "outcome": "mix", "checks": {"unit": 0}, "deliverables": {"code": "src.txt"}},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(rej_wt["state"], "active")
+        wt_cache_hash = sha256_file(wt / "ignored-dir/cache.bin")
+
+        # Architect amends scope directly against worktree artifact without redispatching Developer!
+        amended, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "WT_MIX.T1",
+                "plan_hash": binding,
+                "revision": 1,
+                "scope_reviewed": True,
+                "reason": "allow generated ignored-dir artifact in worktree",
+                "workspaces": [{"path": "ignored-dir", "kind": "generated", "ops": ["create"]}],
+                "file_hashes": {"ignored-dir/cache.bin": wt_cache_hash},
+            },
+        )
+        self.assertFalse(is_err, amended)
+        self.assertEqual(amended["state"], "submitted")
+
+        # Settling worktree writer while reader T2 is still active refuses non-destructively with reader_active!
+        ro_block, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "WT_MIX.T1",
+                "permit": wa1["permit"],
+                "native_id": "n-mix1",
+                "child_id": "c-mix1",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(ro_block["code"], "reader_active")
+
+        # Settle reader T2 first, then worktree writer T1 settles cleanly!
+        _, is_err = dev_ro.call_tool(
+            "mr_submit",
+            {"assignment": "WT_MIX.T2", "outcome": "read", "checks": {"inspect": 0}, "deliverables": {"report": "ok"}},
+        )
+        self.assertFalse(is_err)
+        _, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "WT_MIX.T2",
+                "permit": wa2["permit"],
+                "native_id": "n-mix2",
+                "child_id": "c-mix2",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertFalse(is_err)
+
+        ok_mix, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "WT_MIX.T1",
+                "permit": wa1["permit"],
+                "native_id": "n-mix1",
+                "child_id": "c-mix1",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertFalse(is_err, ok_mix)
+        self.assertEqual(ok_mix["state"], "verified")
+        self.assertEqual((self.repo / "src.txt").read_text(encoding="utf-8"), "mix-v1\n")
+        _, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "accept",
+                "batch": "WT_MIX",
+                "native_settled": True,
+                "scope_reviewed": True,
+                "checks_passed": True,
+                "reason": "verified",
+            },
+        )
+        self.assertFalse(is_err)
+
+        # 3. Post-submission drift inside worktree fails closed to blocked without modifying main checkout!
+        subprocess.run(["git", "checkout", "--", "src.txt"], cwd=self.repo, check=True)
+        drift_plan = make_plan("WT_DRIFT", self.head, [writer_task("T1", "src.txt", "modify")])
+        _, is_err = arch.call_tool("mr_plan", {"plan": drift_plan})
+        self.assertFalse(is_err)
+        dw, is_err = coord.call_tool(
+            "mr_activate_wave",
+            {"batch": "WT_DRIFT", "skill_hash": TEST_SKILL_HASH, "isolation": "worktree"},
+        )
+        self.assertFalse(is_err, dw)
+        w_drift = self.add_worktree("wt-drift")
+        dev_drift = self.open_mcp(repo=w_drift, role="developer", relay_url=url)
+        (w_drift / "src.txt").write_text("submitted-v1\n", encoding="utf-8")
+        _, is_err = dev_drift.call_tool(
+            "mr_submit",
+            {"assignment": "WT_DRIFT.T1", "outcome": "ok", "checks": {"unit": 0}, "deliverables": {"code": "src.txt"}},
+        )
+        self.assertFalse(is_err)
+        # Tamper with granted deliverable AFTER submit!
+        (w_drift / "src.txt").write_text("tampered-v2\n", encoding="utf-8")
+        drifted, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "WT_DRIFT.T1",
+                "permit": dw["assignments"][0]["permit"],
+                "native_id": "n-dr1",
+                "child_id": "c-dr1",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(drifted["state"], "blocked")
+        self.assertIn("post_submission_drift", [f["code"] for f in drifted["findings"]])
+        # Main checkout untouched!
+        self.assertEqual((self.repo / "src.txt").read_text(encoding="utf-8"), "v0\n")
+
+
 if __name__ == "__main__":
     unittest.main()

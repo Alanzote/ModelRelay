@@ -140,7 +140,7 @@ fn verified(status: RelayStatus) -> Option<CapacitySnapshot> {
         verified: true,
         max_resident_profiles: 1,
         max_concurrent_inference: route.max_parallel,
-        max_concurrent_writers: 1,
+        max_concurrent_writers: route.max_parallel.min(2),
         recommended_parallel_tasks: route.max_parallel.min(2),
         shared_context_tokens: Some(route.context),
         unified_kv_cache: route.unified_kv_cache,
