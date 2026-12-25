@@ -338,6 +338,7 @@ mod tests {
                 facts: vec![],
                 milestones: vec![],
                 preview_paths: vec![],
+                route_override: None,
             }],
         };
         let binding = digest_in(repo, &plan).unwrap();
@@ -353,6 +354,8 @@ mod tests {
             partial_acceptance: false,
             acceptance: None,
             head: head.into(),
+            head_base: None,
+            amendments: vec![],
         }
     }
 

@@ -5,8 +5,8 @@ use crate::{
     contract::*,
     git_in, pin_in, preview, require,
     scope::{
-        self, Delta, Entry, Snapshot, delta, reader_seal_in, snapshot_in, undeclared_ignored_dirs,
-        validate_in,
+        self, Delta, Entry, Snapshot, Workspace, delta, reader_seal_in, snapshot_in,
+        undeclared_ignored_dirs,
     },
     store::{self, SCHEMA},
 };
@@ -14,7 +14,7 @@ use modelrelay_skills::RoleRoutes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     path::{Component, Path, PathBuf},
@@ -40,10 +40,119 @@ impl Context {
     }
 }
 
+/// Content-free structured blocker emitted during validate-all-before-mutate checks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidationIssue {
+    pub code: &'static str,
+    pub severity: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<&'static str>,
+    pub recoverable: bool,
+}
+
+impl ValidationIssue {
+    pub fn error(code: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            severity: "error",
+            field: None,
+            task: None,
+            path: None,
+            detail: Some(detail.into()),
+            hint: None,
+            recoverable: true,
+        }
+    }
+
+    pub fn critical(code: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            severity: "critical",
+            field: None,
+            task: None,
+            path: None,
+            detail: Some(detail.into()),
+            hint: None,
+            recoverable: false,
+        }
+    }
+
+    pub fn with_field(mut self, field: impl Into<String>) -> Self {
+        self.field = Some(field.into());
+        self
+    }
+
+    pub fn with_task(mut self, task: impl Into<String>) -> Self {
+        self.task = Some(task.into());
+        self
+    }
+
+    pub fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+
+    pub fn with_hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
+        self
+    }
+
+    pub fn non_recoverable(mut self) -> Self {
+        self.recoverable = false;
+        self
+    }
+
+    pub fn from_finding(f: &Finding) -> Self {
+        let code: &'static str = match f.code.as_str() {
+            "git_drift" => "git_drift",
+            "read_only_drift" => "read_only_drift",
+            "post_submission_drift" => "post_submission_drift",
+            "protected" => "protected",
+            "unexpected" => "unexpected",
+            "predicate" => "predicate",
+            "missing_change" => "missing_change",
+            "check" => "check",
+            "deliverable" => "deliverable",
+            "outcome" => "outcome",
+            "skill_hash" => "skill_hash",
+            "receipt" => "receipt",
+            "native_identity" => "native_identity",
+            "unsettled" => "unsettled",
+            "missing_submission" => "missing_submission",
+            "clock" => "clock",
+            "unchanged_reason" => "unchanged_reason",
+            "unchanged_outside_scope" => "unchanged_outside_scope",
+            "changed_but_claimed_unchanged" => "changed_but_claimed_unchanged",
+            _ => "finding",
+        };
+        let critical = f.is_critical();
+        Self {
+            code,
+            severity: if critical { "critical" } else { "error" },
+            field: f.name.clone(),
+            task: None,
+            path: f.path.clone(),
+            detail: f.reason.clone().or_else(|| Some(f.code.clone())),
+            hint: None,
+            recoverable: !critical,
+        }
+    }
+}
+
 pub struct AgentError {
     pub code: &'static str,
     pub detail: Option<String>,
     pub hint: Option<&'static str>,
+    pub errors: Vec<ValidationIssue>,
 }
 
 pub type AgentResult<T> = std::result::Result<T, AgentError>;
@@ -59,6 +168,8 @@ pub struct ErrorPayload<'a> {
     pub detail: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub errors: &'a Vec<ValidationIssue>,
 }
 
 impl AgentError {
@@ -67,6 +178,7 @@ impl AgentError {
             code,
             detail: Some(detail.into()),
             hint: None,
+            errors: Vec::new(),
         }
     }
     pub fn with_hint(code: &'static str, detail: impl Into<String>, hint: &'static str) -> Self {
@@ -74,6 +186,7 @@ impl AgentError {
             code,
             detail: Some(detail.into()),
             hint: Some(hint),
+            errors: Vec::new(),
         }
     }
     pub fn hint(code: &'static str, hint: &'static str) -> Self {
@@ -81,6 +194,18 @@ impl AgentError {
             code,
             detail: None,
             hint: Some(hint),
+            errors: Vec::new(),
+        }
+    }
+    pub fn from_issues(issues: Vec<ValidationIssue>) -> Self {
+        let Some(first) = issues.first() else {
+            return Self::from("validation");
+        };
+        Self {
+            code: first.code,
+            detail: first.detail.clone(),
+            hint: first.hint,
+            errors: issues,
         }
     }
     pub fn to_payload(&self) -> ErrorPayload<'_> {
@@ -92,6 +217,7 @@ impl AgentError {
             unevaluated: ["remaining_checks"],
             detail: self.detail.as_deref(),
             hint: self.hint,
+            errors: &self.errors,
         }
     }
 }
@@ -102,6 +228,7 @@ impl From<&'static str> for AgentError {
             code,
             detail: None,
             hint: None,
+            errors: Vec::new(),
         }
     }
 }
@@ -140,6 +267,49 @@ pub struct BatchSummary {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ResearchRouting {
+    pub mode: &'static str,
+    pub role: &'static str,
+    pub skill: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_hash: Option<String>,
+    pub route: String,
+    #[serde(rename = "override", skip_serializing_if = "Option::is_none")]
+    pub route_override: Option<RouteOverride>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leaf_skill: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leaf_skill_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leaf_route: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leaf_override: Option<RouteOverride>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ready_line: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowPlan {
+    pub mode: &'static str,
+    pub role: &'static str,
+    pub skill: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_hash: Option<String>,
+    pub route: String,
+    pub isolation: &'static str,
+    #[serde(rename = "override", skip_serializing_if = "Option::is_none")]
+    pub route_override: Option<RouteOverride>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ready_line: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EmptyStatusResponse {
     pub ok: bool,
     pub schema: &'static str,
@@ -149,6 +319,8 @@ pub struct EmptyStatusResponse {
     pub next: &'static str,
     pub capacity: CapacitySnapshot,
     pub role_routes: RoleRoutes,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub research_routing: Option<ResearchRouting>,
 }
 
 #[derive(Serialize)]
@@ -160,6 +332,8 @@ pub struct ActiveStatusResponse {
     pub summary: BatchSummary,
     pub capacity: CapacitySnapshot,
     pub role_routes: RoleRoutes,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub research_routing: Option<ResearchRouting>,
 }
 
 #[derive(Serialize)]
@@ -181,6 +355,7 @@ pub struct PlanValidationResponse {
     pub store_clear: bool,
     pub active_batch: Option<String>,
     pub warnings: Vec<String>,
+    pub workflow: WorkflowPlan,
     pub next: &'static str,
 }
 
@@ -191,6 +366,7 @@ pub struct PlanFrozenResponse {
     pub schema: &'static str,
     #[serde(flatten)]
     pub summary: BatchSummary,
+    pub workflow: WorkflowPlan,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -206,6 +382,14 @@ pub enum PlanResponse {
 #[serde(rename_all = "camelCase")]
 pub struct DispatchBrief {
     pub role: &'static str,
+    pub skill: &'static str,
+    pub skill_hash: String,
+    pub route: String,
+    pub isolation: &'static str,
+    #[serde(rename = "override", skip_serializing_if = "Option::is_none")]
+    pub route_override: Option<RouteOverride>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sync_worktree_required: bool,
     pub brief: String,
 }
 
@@ -236,6 +420,8 @@ pub struct WaveActivationResponse {
     pub max_concurrent_writers: u32,
     pub capacity_verified: bool,
     pub assignments: Vec<ActivatedAssignment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permit_file_deleted: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -248,7 +434,7 @@ pub struct TaskInfoResponse {
     pub activated: u64,
     pub scratch: String,
     pub skill_hash: String,
-    pub route: &'static str,
+    pub route: String,
     pub task: Task,
     pub progress: Vec<(String, u64)>,
     pub protected: Vec<String>,
@@ -285,6 +471,8 @@ pub struct SubmitRejectedResponse {
     #[serde(flatten)]
     pub summary: BatchSummary,
     pub findings: Vec<Finding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ValidationIssue>,
 }
 
 #[derive(Serialize)]
@@ -302,6 +490,8 @@ pub struct SettleResponse {
     #[serde(flatten)]
     pub summary: BatchSummary,
     pub findings: Vec<Finding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ValidationIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settled: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -330,11 +520,40 @@ pub struct SettledSummary {
     pub can_accept_settled: bool,
 }
 
+/// Compile-time redacted view of `FailedAttempt` omitting `permit_digest`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewFailedAttempt {
+    pub attempt: u32,
+    pub native_id: String,
+    pub child_id: String,
+    pub events: Vec<String>,
+    pub reason: String,
+    pub timestamp: u64,
+    pub revoked_at: u64,
+}
+
+impl From<&FailedAttempt> for ReviewFailedAttempt {
+    fn from(f: &FailedAttempt) -> Self {
+        Self {
+            attempt: f.attempt,
+            native_id: f.native_id.clone(),
+            child_id: f.child_id.clone(),
+            events: f.events.clone(),
+            reason: f.reason.clone(),
+            timestamp: f.timestamp,
+            revoked_at: f.revoked_at,
+        }
+    }
+}
+
 /// Redacted view of `Record` for `mr_review`.
-/// Omits `permit_digest`, `before`, and `after` at compile time.
+/// Omits `permit_digest`, `before`, `after`, and `failed_attempts[].permit_digest` at compile time.
 #[derive(Serialize)]
 pub struct ReviewRecord {
     pub skill_hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub allow_pair: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -350,12 +569,21 @@ pub struct ReviewRecord {
     pub findings: Vec<Finding>,
     pub approved: BTreeMap<String, Approval>,
     pub scratch: String,
+    #[serde(rename = "failedAttempts", skip_serializing_if = "Vec::is_empty")]
+    pub failed_attempts: Vec<ReviewFailedAttempt>,
 }
 
-impl From<&Record> for ReviewRecord {
-    fn from(r: &Record) -> Self {
+impl ReviewRecord {
+    fn from_state(s: &State, i: usize, r: &Record) -> Self {
+        let route = s
+            .plan
+            .tasks
+            .get(i)
+            .and_then(|t| t.route_override.as_ref())
+            .map(RouteOverride::canonical_route);
         Self {
             skill_hash: r.skill_hash.clone(),
+            route,
             allow_pair: r.allow_pair,
             reader_seal: r.reader_seal.clone(),
             activated: r.activated,
@@ -369,6 +597,11 @@ impl From<&Record> for ReviewRecord {
             findings: r.findings.clone(),
             approved: r.approved.clone(),
             scratch: r.scratch.clone(),
+            failed_attempts: r
+                .failed_attempts
+                .iter()
+                .map(ReviewFailedAttempt::from)
+                .collect(),
         }
     }
 }
@@ -400,6 +633,8 @@ pub struct ReviewResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settled_summary: Option<SettledSummary>,
     pub records: ReviewRecords,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub amendments: Vec<ScopeAmendment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<DiffResponse>,
 }
@@ -411,6 +646,8 @@ pub struct CloseResponse {
     pub schema: &'static str,
     #[serde(flatten)]
     pub summary: BatchSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amendment: Option<ScopeAmendment>,
 }
 
 #[derive(Serialize)]
@@ -465,23 +702,29 @@ pub fn diagnose_json_schema(raw: &[u8], err: &serde_json::Error, expected: &str)
     if expected == "plan"
         && let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(raw)
     {
+        let mut issues = Vec::new();
         const PLAN_REQUIRED: &[&str] = &["schema", "batch", "baseline", "protected", "tasks"];
         for &req in PLAN_REQUIRED {
             if !map.contains_key(req) {
-                return AgentError::with_hint(
-                    "schema",
-                    format!("plan: missing required field '{req}'"),
-                    "plan requires schema, batch, baseline, protected, and tasks",
+                issues.push(
+                    ValidationIssue::error(
+                        "schema",
+                        format!("plan: missing required field '{req}'"),
+                    )
+                    .with_field(req)
+                    .with_hint("plan requires schema, batch, baseline, protected, and tasks"),
                 );
             }
         }
         for key in map.keys() {
             if !PLAN_REQUIRED.contains(&key.as_str()) {
                 let shown = safe_schema_ident(key).unwrap_or("<invalid>");
-                return AgentError::with_hint(
-                    "schema",
-                    format!("plan: unknown field '{shown}'"),
-                    "allowed plan fields: schema, batch, baseline, protected, tasks",
+                issues.push(
+                    ValidationIssue::error("schema", format!("plan: unknown field '{shown}'"))
+                        .with_field(shown)
+                        .with_hint(
+                            "allowed plan fields: schema, batch, baseline, protected, tasks",
+                        ),
                 );
             }
         }
@@ -510,25 +753,32 @@ pub fn diagnose_json_schema(raw: &[u8], err: &serde_json::Error, expected: &str)
                 "facts",
                 "milestones",
                 "previewPaths",
+                "override",
             ];
             for (i, task) in tasks.iter().enumerate() {
                 if let Some(tobj) = task.as_object() {
                     for &req in TASK_REQUIRED {
                         if !tobj.contains_key(req) {
-                            return AgentError::with_hint(
-                                "schema",
-                                format!("tasks[{i}]: missing required field '{req}'"),
-                                "each task requires id, objective, operations, needs, checks, deliverables, dependencies",
+                            issues.push(
+                                ValidationIssue::error(
+                                    "schema",
+                                    format!("tasks[{i}]: missing required field '{req}'"),
+                                )
+                                .with_field(format!("tasks[{i}].{req}"))
+                                .with_hint("each task requires id, objective, operations, needs, checks, deliverables, dependencies"),
                             );
                         }
                     }
                     for key in tobj.keys() {
                         if !TASK_ALLOWED.contains(&key.as_str()) {
                             let shown = safe_schema_ident(key).unwrap_or("<invalid>");
-                            return AgentError::with_hint(
-                                "schema",
-                                format!("tasks[{i}]: unknown field '{shown}'"),
-                                "check mr_plan task schema fields (camelCase)",
+                            issues.push(
+                                ValidationIssue::error(
+                                    "schema",
+                                    format!("tasks[{i}]: unknown field '{shown}'"),
+                                )
+                                .with_field(format!("tasks[{i}].{shown}"))
+                                .with_hint("check mr_plan task schema fields (camelCase)"),
                             );
                         }
                     }
@@ -540,18 +790,24 @@ pub fn diagnose_json_schema(raw: &[u8], err: &serde_json::Error, expected: &str)
                                     if items.len() == 2 && items.iter().all(Value::is_string)
                             );
                             if !pair {
-                                return AgentError::with_hint(
-                                    "schema",
-                                    format!(
-                                        "tasks[{i}].dependencies[{j}]: expected [taskId, kind] pair"
-                                    ),
-                                    "dependencies must be [taskId, kind] pairs (completed|verified|decision|accepted|committed)",
+                                issues.push(
+                                    ValidationIssue::error(
+                                        "schema",
+                                        format!(
+                                            "tasks[{i}].dependencies[{j}]: expected [taskId, kind] pair"
+                                        ),
+                                    )
+                                    .with_field(format!("tasks[{i}].dependencies[{j}]"))
+                                    .with_hint("dependencies must be [taskId, kind] pairs (completed|verified|decision|accepted|committed)"),
                                 );
                             }
                         }
                     }
                 }
             }
+        }
+        if !issues.is_empty() {
+            return AgentError::from_issues(issues);
         }
     }
     let kind = match err.classify() {
@@ -571,6 +827,14 @@ pub fn diagnose_json_schema(raw: &[u8], err: &serde_json::Error, expected: &str)
     )
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledSkills {
+    pub architect: String,
+    pub coordinator: String,
+    pub developer: String,
+    pub skills_dir: String,
+}
+
 #[derive(Deserialize)]
 struct SkillReceipt {
     current: Option<SkillReceiptCurrent>,
@@ -587,9 +851,37 @@ struct SkillReceiptFile {
     sha256: String,
 }
 
-/// Detect the installed Developer skill SHA-256 strictly via the external skill receipt written by
-/// `modelrelay skills install` (zero hardcoded provider paths such as `.opencode/skills/`).
-pub fn detect_installed_developer_hash(project: &Path, exe_dir: Option<&Path>) -> Option<String> {
+fn verify_role_skill_file(
+    canon_project: &Path,
+    skills_dir: &str,
+    role_name: &str,
+    expected_sha: &str,
+) -> Option<String> {
+    if !is_hex64(expected_sha) {
+        return None;
+    }
+    let skill_path = canon_project
+        .join(skills_dir)
+        .join(role_name)
+        .join("SKILL.md");
+    let skill_meta = fs::symlink_metadata(&skill_path).ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if skill_meta.file_attributes() & 0x400 != 0 {
+            return None;
+        }
+    }
+    if !skill_meta.is_file() || skill_meta.is_symlink() || skill_meta.len() > 2_000_000 {
+        return None;
+    }
+    let bytes = fs::read(&skill_path).ok()?;
+    (modelrelay_skills::sha256_hex(&bytes) == expected_sha).then(|| expected_sha.to_owned())
+}
+
+/// Verify all three installed role skills (architect, coordinator, developer) strictly via the
+/// external skill receipt written by `modelrelay skills install`.
+pub fn detect_installed_skills(project: &Path, exe_dir: Option<&Path>) -> Option<InstalledSkills> {
     let home = exe_dir?.canonicalize().ok()?;
     let canon_project = project.canonicalize().ok()?;
     let key = modelrelay_skills::sha256_hex(canon_project.to_str()?.as_bytes());
@@ -607,30 +899,37 @@ pub fn detect_installed_developer_hash(project: &Path, exe_dir: Option<&Path>) -
     }
     let receipt: SkillReceipt = serde_json::from_slice(&fs::read(&receipt_path).ok()?).ok()?;
     let current = receipt.current?;
-    if !crate::safe(&current.skills_dir) {
+    if !crate::safe(&current.skills_dir) || current.files.len() != 3 {
         return None;
     }
-    let dev_sha = current.files.get(2)?.sha256.as_str();
-    if !is_hex64(dev_sha) {
-        return None;
-    }
-    let skill_path = canon_project
-        .join(&current.skills_dir)
-        .join(modelrelay_skills::ROLES[2])
-        .join("SKILL.md");
-    let skill_meta = fs::symlink_metadata(&skill_path).ok()?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if skill_meta.file_attributes() & 0x400 != 0 {
-            return None;
-        }
-    }
-    if !skill_meta.is_file() || skill_meta.is_symlink() || skill_meta.len() > 2_000_000 {
-        return None;
-    }
-    let bytes = fs::read(&skill_path).ok()?;
-    (modelrelay_skills::sha256_hex(&bytes) == dev_sha).then(|| dev_sha.to_owned())
+    let architect = verify_role_skill_file(
+        &canon_project,
+        &current.skills_dir,
+        modelrelay_skills::ROLES[0],
+        &current.files[0].sha256,
+    )?;
+    let coordinator = verify_role_skill_file(
+        &canon_project,
+        &current.skills_dir,
+        modelrelay_skills::ROLES[1],
+        &current.files[1].sha256,
+    )?;
+    let developer = verify_role_skill_file(
+        &canon_project,
+        &current.skills_dir,
+        modelrelay_skills::ROLES[2],
+        &current.files[2].sha256,
+    )?;
+    Some(InstalledSkills {
+        architect,
+        coordinator,
+        developer,
+        skills_dir: current.skills_dir,
+    })
+}
+
+pub fn detect_installed_developer_hash(project: &Path, exe_dir: Option<&Path>) -> Option<String> {
+    detect_installed_skills(project, exe_dir).map(|s| s.developer)
 }
 
 // Only the activation caller sees this one-use capability. The worker receives dispatch alone.
@@ -697,8 +996,8 @@ pub fn info(s: &State, i: usize) -> TaskInfoResponse {
         activated: r.activated,
         scratch: r.scratch.clone(),
         skill_hash: s.skill(i).to_owned(),
-        route: "modelrelay/developer",
-        task: s.plan.tasks[i].clone(),
+        route: s.expected_route(i),
+        task: scope::effective_task(s, i),
         progress: r.progress.clone(),
         protected: s.plan.protected.clone(),
         binding: s.binding.clone(),
@@ -706,39 +1005,41 @@ pub fn info(s: &State, i: usize) -> TaskInfoResponse {
     }
 }
 
-pub fn approval_check(a: Approval, s: &State) -> AgentResult<Approval> {
-    require_err(a.batch == s.plan.batch, || {
-        AgentError::with_hint(
-            "approval",
-            format!(
-                "approval batch '{}' does not match '{}'",
-                a.batch, s.plan.batch
-            ),
-            "omit batch or pass the active batch ID",
-        )
-    })?;
-    require_err(a.pending == 0, || {
-        AgentError::with_hint(
-            "approval",
-            "approval requires pending == 0",
-            "wait for all native work to settle before approving",
-        )
-    })?;
-    require_err(a.native_settled, || {
-        AgentError::with_hint(
-            "approval",
-            "missing native_settled attestation",
-            "pass native_settled: true and a non-empty reason (plus scope_reviewed and checks_passed for approve/accept/accept_settled)",
-        )
-    })?;
-    require_err(!a.reason.trim().is_empty(), || {
-        AgentError::with_hint(
-            "approval",
-            "approval reason must not be empty",
-            "pass a non-empty reason",
-        )
-    })?;
-    Ok(a)
+pub fn collect_approval_issues(a: &Approval, s: &State, issues: &mut Vec<ValidationIssue>) {
+    if a.batch != s.plan.batch {
+        issues.push(
+            ValidationIssue::error(
+                "approval",
+                format!(
+                    "approval batch '{}' does not match '{}'",
+                    a.batch, s.plan.batch
+                ),
+            )
+            .with_field("batch")
+            .with_hint("omit batch or pass the active batch ID"),
+        );
+    }
+    if a.pending != 0 {
+        issues.push(
+            ValidationIssue::error("approval", "approval requires pending == 0")
+                .with_field("pending")
+                .with_hint("wait for all native work to settle before approving"),
+        );
+    }
+    if !a.native_settled {
+        issues.push(
+            ValidationIssue::error("approval", "missing native_settled attestation")
+                .with_field("native_settled")
+                .with_hint("pass native_settled: true and a non-empty reason (plus scope_reviewed and checks_passed for approve/accept/accept_settled)"),
+        );
+    }
+    if a.reason.trim().is_empty() {
+        issues.push(
+            ValidationIssue::error("approval", "approval reason must not be empty")
+                .with_field("reason")
+                .with_hint("pass a non-empty reason"),
+        );
+    }
 }
 
 pub fn summary(s: &State) -> BatchSummary {
@@ -930,9 +1231,10 @@ pub fn read_permit_file(
 }
 
 fn inline_brief(s: &State, i: usize) -> String {
-    let t = &s.plan.tasks[i];
+    let t = scope::effective_task(s, i);
     let hash = s.skill(i);
     let reference = s.assignment(i);
+    let route = s.expected_route(i);
     let ops = t
         .operations
         .iter()
@@ -949,7 +1251,7 @@ fn inline_brief(s: &State, i: usize) -> String {
     };
     let mut lines = vec![
         format!(
-            "1) Load modelrelay-developer skill and verify full SHA256 {hash}. 2) Emit exact standalone READY line: READY v3.3 {reference} developer modelrelay/developer {}. 3) Start work immediately using the frozen task below (use mr_submit action \"resume\" only after context loss). On success call mr_submit (action \"submit\") once and stop; on blocker stop immediately and return FAILED {reference} without writing or submitting. Never settle.",
+            "1) Load modelrelay-developer skill and verify full SHA256 {hash}. 2) Emit exact standalone READY line: READY v3.4 {reference} developer {route} {}. 3) Start work immediately using the frozen task below (use mr_submit action \"resume\" only after context loss). On success call mr_submit (action \"submit\") once and stop; on blocker stop immediately and return FAILED {reference} without writing or submitting. Never settle.",
             &hash[..8]
         ),
         format!("Objective: {}", t.objective),
@@ -987,6 +1289,112 @@ fn inline_brief(s: &State, i: usize) -> String {
     }
     lines.push(format!("Scratch: {}", s.records[i].scratch));
     lines.join("\n")
+}
+
+fn build_research_routing(
+    ctx: &Context,
+    role_routes: &RoleRoutes,
+    tasks: u32,
+    override_opt: Option<RouteOverride>,
+) -> ResearchRouting {
+    let skills = detect_installed_skills(&ctx.project, ctx.exe_dir.as_deref());
+    let leaf_route = override_opt
+        .as_ref()
+        .map(RouteOverride::canonical_route)
+        .unwrap_or_else(|| role_routes.research.architect.clone());
+    if tasks == 1 {
+        let arch_hash = skills.as_ref().map(|s| s.architect.clone());
+        let short = arch_hash.as_deref().map(|h| &h[..8]).unwrap_or("<HASH8>");
+        let ready_line = Some(format!("READY v3.4 R/1 architect {leaf_route} {short}"));
+        ResearchRouting {
+            mode: "direct",
+            role: "architect",
+            skill: "modelrelay-architect",
+            skill_hash: arch_hash,
+            route: leaf_route,
+            route_override: override_opt,
+            leaf_skill: None,
+            leaf_skill_hash: None,
+            leaf_route: None,
+            leaf_override: None,
+            ready_line,
+            brief: None,
+        }
+    } else {
+        let coord_hash = skills.as_ref().map(|s| s.coordinator.clone());
+        let arch_hash = skills.as_ref().map(|s| s.architect.clone());
+        let coord_short = coord_hash.as_deref().map(|h| &h[..8]).unwrap_or("<HASH8>");
+        let coord_route = role_routes.research.coordinator.clone();
+        let ready = format!("READY v3.4 R/C/1 coordinator {coord_route} {coord_short}");
+        let brief = format!(
+            "1) Load modelrelay-coordinator skill and verify full SHA256 {}. 2) Emit exact standalone READY line: {ready}. 3) Serialize {tasks} read-only research leaves sequentially using modelrelay-architect (SHA256 {}) on route {leaf_route}; require external scratch for large outputs and return concise findings to root.",
+            coord_hash.as_deref().unwrap_or("<COORDINATOR_SHA256>"),
+            arch_hash.as_deref().unwrap_or("<ARCHITECT_SHA256>"),
+        );
+        ResearchRouting {
+            mode: "coordinated",
+            role: "coordinator",
+            skill: "modelrelay-coordinator",
+            skill_hash: coord_hash,
+            route: coord_route,
+            route_override: None,
+            leaf_skill: Some("modelrelay-architect"),
+            leaf_skill_hash: arch_hash,
+            leaf_route: Some(leaf_route),
+            leaf_override: override_opt,
+            ready_line: Some(ready),
+            brief: Some(brief),
+        }
+    }
+}
+
+fn build_workflow_plan(ctx: &Context, plan: &Plan, prefer_direct: bool) -> WorkflowPlan {
+    let skills = detect_installed_skills(&ctx.project, ctx.exe_dir.as_deref());
+    let role_routes = modelrelay_skills::role_routes();
+    let direct = plan.tasks.len() == 1 || prefer_direct;
+    if direct {
+        let first_override = plan.tasks.first().and_then(|t| t.route_override.clone());
+        let route = first_override
+            .as_ref()
+            .map(RouteOverride::canonical_route)
+            .unwrap_or(role_routes.developer);
+        WorkflowPlan {
+            mode: "direct",
+            role: "developer",
+            skill: "modelrelay-developer",
+            skill_hash: skills.map(|s| s.developer),
+            route,
+            isolation: "shared",
+            route_override: first_override,
+            ready_line: None,
+            brief: None,
+        }
+    } else {
+        let coord_hash = skills.map(|s| s.coordinator);
+        let short = coord_hash.as_deref().map(|h| &h[..8]).unwrap_or("<HASH8>");
+        let coord_route = role_routes.coordinator;
+        let ready = format!(
+            "READY v3.4 {}/C/1 coordinator {coord_route} {short}",
+            plan.batch
+        );
+        let brief = format!(
+            "1) Load modelrelay-coordinator skill and verify full SHA256 {}. 2) Emit exact standalone READY line: {ready}. 3) Call mr_status once for batch {} and run mr_activate_wave / mr_settle following each dispatch object verbatim. Keep permits strictly private via permit_dir/permit_file. Return DONE {} when verified or escalate on blocker.",
+            coord_hash.as_deref().unwrap_or("<COORDINATOR_SHA256>"),
+            plan.batch,
+            plan.batch,
+        );
+        WorkflowPlan {
+            mode: "coordinated",
+            role: "coordinator",
+            skill: "modelrelay-coordinator",
+            skill_hash: coord_hash,
+            route: coord_route,
+            isolation: "shared",
+            route_override: None,
+            ready_line: Some(ready),
+            brief: Some(brief),
+        }
+    }
 }
 
 fn ignored_dir_warnings(plan: &Plan, base: &Snapshot) -> Vec<String> {
@@ -1042,9 +1450,44 @@ fn resolve_target(db: &store::Store, s: &State, id: &str) -> AgentResult<Option<
     Ok(assignment)
 }
 
-pub fn status(ctx: &Context, batch: Option<&str>) -> AgentResult<StatusResponse> {
+pub fn status(
+    ctx: &Context,
+    batch: Option<&str>,
+    research_tasks: Option<u32>,
+    research_override: Option<RouteOverride>,
+) -> AgentResult<StatusResponse> {
+    let mut issues = Vec::new();
+    if let Some(n) = research_tasks
+        && !(1..=32).contains(&n)
+    {
+        issues.push(
+            ValidationIssue::error("schema", "research_tasks must be between 1 and 32")
+                .with_field("research_tasks"),
+        );
+    }
+    if let Some(ref ov) = research_override {
+        if research_tasks.is_none() {
+            issues.push(
+                ValidationIssue::error(
+                    "schema",
+                    "research_override requires research_tasks to be set",
+                )
+                .with_field("research_override"),
+            );
+        }
+        if let Err(msg) = validate_override(ov) {
+            issues.push(ValidationIssue::error("override", msg).with_field("research_override"));
+        }
+    }
+    if !issues.is_empty() {
+        return Err(AgentError::from_issues(issues));
+    }
+
     let cap = capacity::query_url(&ctx.relay_url);
     let role_routes = modelrelay_skills::role_routes();
+    let research_routing =
+        research_tasks.map(|n| build_research_routing(ctx, &role_routes, n, research_override));
+
     if let Some(id) = batch {
         let db = store::open_in(&ctx.project)?;
         let s = db.load()?.ok_or("no_plan")?;
@@ -1055,6 +1498,7 @@ pub fn status(ctx: &Context, batch: Option<&str>) -> AgentResult<StatusResponse>
             summary: summary(&s),
             capacity: cap,
             role_routes,
+            research_routing,
         })))
     } else {
         let (_, old) = store::peek_in(&ctx.project)?;
@@ -1065,6 +1509,7 @@ pub fn status(ctx: &Context, batch: Option<&str>) -> AgentResult<StatusResponse>
                 summary: summary(&s),
                 capacity: cap,
                 role_routes,
+                research_routing,
             }))),
             None => Ok(StatusResponse::Empty(Box::new(EmptyStatusResponse {
                 ok: true,
@@ -1075,22 +1520,28 @@ pub fn status(ctx: &Context, batch: Option<&str>) -> AgentResult<StatusResponse>
                 next: "plan",
                 capacity: cap,
                 role_routes,
+                research_routing,
             }))),
         }
     }
 }
 
-pub fn plan(ctx: &Context, plan: Plan, validate_only: bool) -> AgentResult<PlanResponse> {
-    require_err(
-        plan.schema == SCHEMA && identifier(&plan.batch) && !plan.tasks.is_empty(),
-        || {
-            AgentError::with_hint(
+pub fn plan(
+    ctx: &Context,
+    plan: Plan,
+    validate_only: bool,
+    prefer_direct: bool,
+) -> AgentResult<PlanResponse> {
+    let mut issues = Vec::new();
+    if !(plan.schema == SCHEMA && identifier(&plan.batch) && !plan.tasks.is_empty()) {
+        issues.push(
+            ValidationIssue::error(
                 "schema",
                 "plan requires schema == \"v3-alpha\", valid batch identifier, and non-empty tasks",
-                "provide a valid typed plan object to mr_plan",
             )
-        },
-    )?;
+            .with_hint("provide a valid typed plan object to mr_plan"),
+        );
+    }
     let binding = digest_in(&ctx.project, &plan)?;
     if validate_only {
         let (dir, old) = store::peek_in(&ctx.project)?;
@@ -1098,41 +1549,50 @@ pub fn plan(ctx: &Context, plan: Plan, validate_only: bool) -> AgentResult<PlanR
             && s.binding != binding
             && s.plan.batch == plan.batch
         {
-            return Err(AgentError::with_hint(
-                "batch_reuse",
-                format!("batch '{}' already exists in active store", plan.batch),
-                "use a fresh batch ID (e.g., bump batch number)",
-            ));
+            issues.push(
+                ValidationIssue::error(
+                    "batch_reuse",
+                    format!("batch '{}' already exists in active store", plan.batch),
+                )
+                .with_field("batch")
+                .with_hint("use a fresh batch ID (e.g., bump batch number)"),
+            );
         }
-        require_err(
-            !dir.join(format!("batch-{}.json", plan.batch))
-                .try_exists()
-                .map_err(|_| "storage")?,
-            || {
-                AgentError::with_hint(
+        if dir
+            .join(format!("batch-{}.json", plan.batch))
+            .try_exists()
+            .map_err(|_| "storage")?
+        {
+            issues.push(
+                ValidationIssue::error(
                     "batch_reuse",
                     format!("batch '{}' already exists in archive", plan.batch),
-                    "use a fresh batch ID (e.g., bump batch number)",
                 )
-            },
-        )?;
-        require_err(clean_in(&ctx.project)?, || {
-            AgentError::with_hint(
-                "baseline",
-                "working tree has uncommitted changes",
-                "commit or restore working tree before planning a new batch",
-            )
-        })?;
-        require_err(head_in(&ctx.project)? == plan.baseline, || {
-            AgentError::with_hint(
-                "baseline",
-                "HEAD does not match plan.baseline",
-                "set plan.baseline to the full 40-char git rev-parse HEAD SHA",
-            )
-        })?;
+                .with_field("batch")
+                .with_hint("use a fresh batch ID (e.g., bump batch number)"),
+            );
+        }
+        if !clean_in(&ctx.project)? {
+            issues.push(
+                ValidationIssue::error("baseline", "working tree has uncommitted changes")
+                    .with_field("baseline")
+                    .with_hint("commit or restore working tree before planning a new batch"),
+            );
+        }
+        if head_in(&ctx.project)? != plan.baseline {
+            issues.push(
+                ValidationIssue::error("baseline", "HEAD does not match plan.baseline")
+                    .with_field("baseline")
+                    .with_hint("set plan.baseline to the full 40-char git rev-parse HEAD SHA"),
+            );
+        }
         let base = snapshot_in(&ctx.project)?;
-        validate_in(&ctx.project, &plan, &base)?;
+        issues.extend(scope::collect_plan_issues(&ctx.project, &plan, &base));
+        if !issues.is_empty() {
+            return Err(AgentError::from_issues(issues));
+        }
         let warnings = ignored_dir_warnings(&plan, &base);
+        let workflow = build_workflow_plan(ctx, &plan, prefer_direct);
         let store_clear = old.as_ref().is_none_or(|s| s.closed);
         let active_batch = old
             .as_ref()
@@ -1148,6 +1608,7 @@ pub fn plan(ctx: &Context, plan: Plan, validate_only: bool) -> AgentResult<PlanR
             store_clear,
             active_batch,
             warnings,
+            workflow,
             next: "plan",
         })));
     }
@@ -1155,65 +1616,84 @@ pub fn plan(ctx: &Context, plan: Plan, validate_only: bool) -> AgentResult<PlanR
     let db = store::open_in(&ctx.project)?;
     let old = db.load()?;
     let now = now_secs()?;
-    if let Some(s) = old {
-        if s.binding == binding {
-            return Ok(PlanResponse::Frozen(Box::new(PlanFrozenResponse {
-                ok: true,
-                schema: SCHEMA,
-                summary: summary(&s),
-                warnings: Vec::new(),
-            })));
-        }
-        require_err(s.plan.batch != plan.batch, || {
-            AgentError::with_hint(
-                "batch_reuse",
-                format!("batch '{}' already exists in active store", plan.batch),
-                "use a fresh batch ID (e.g., bump batch number)",
-            )
-        })?;
-        require_err(s.closed, || {
-            AgentError::with_hint(
-                "pending_work",
-                format!(
-                    "active batch '{}' is still open ({})",
-                    s.plan.batch,
-                    s.phase()
-                ),
-                "close the active batch via mr_close before planning, or pass validate_only: true",
-            )
-        })?;
-        db.archive(&s)?;
+    if let Some(ref s) = old
+        && issues.is_empty()
+        && s.binding == binding
+    {
+        let workflow = build_workflow_plan(ctx, &s.plan, prefer_direct);
+        return Ok(PlanResponse::Frozen(Box::new(PlanFrozenResponse {
+            ok: true,
+            schema: SCHEMA,
+            summary: summary(s),
+            workflow,
+            warnings: Vec::new(),
+        })));
     }
-    require_err(
-        !db.dir
-            .join(format!("batch-{}.json", plan.batch))
-            .try_exists()
-            .map_err(|_| "storage")?,
-        || {
-            AgentError::with_hint(
+    if let Some(ref s) = old {
+        if s.plan.batch == plan.batch {
+            issues.push(
+                ValidationIssue::error(
+                    "batch_reuse",
+                    format!("batch '{}' already exists in active store", plan.batch),
+                )
+                .with_field("batch")
+                .with_hint("use a fresh batch ID (e.g., bump batch number)"),
+            );
+        }
+        if !s.closed {
+            issues.push(
+                ValidationIssue::error(
+                    "pending_work",
+                    format!(
+                        "active batch '{}' is still open ({})",
+                        s.plan.batch,
+                        s.phase()
+                    ),
+                )
+                .with_hint("close the active batch via mr_close before planning, or pass validate_only: true"),
+            );
+        }
+    }
+    if db
+        .dir
+        .join(format!("batch-{}.json", plan.batch))
+        .try_exists()
+        .map_err(|_| "storage")?
+    {
+        issues.push(
+            ValidationIssue::error(
                 "batch_reuse",
                 format!("batch '{}' already exists in archive", plan.batch),
-                "use a fresh batch ID (e.g., bump batch number)",
             )
-        },
-    )?;
-    require_err(clean_in(&ctx.project)?, || {
-        AgentError::with_hint(
-            "baseline",
-            "working tree has uncommitted changes",
-            "commit or restore working tree before planning a new batch",
-        )
-    })?;
-    require_err(head_in(&ctx.project)? == plan.baseline, || {
-        AgentError::with_hint(
-            "baseline",
-            "HEAD does not match plan.baseline",
-            "set plan.baseline to the full 40-char git rev-parse HEAD SHA",
-        )
-    })?;
+            .with_field("batch")
+            .with_hint("use a fresh batch ID (e.g., bump batch number)"),
+        );
+    }
+    if !clean_in(&ctx.project)? {
+        issues.push(
+            ValidationIssue::error("baseline", "working tree has uncommitted changes")
+                .with_field("baseline")
+                .with_hint("commit or restore working tree before planning a new batch"),
+        );
+    }
+    if head_in(&ctx.project)? != plan.baseline {
+        issues.push(
+            ValidationIssue::error("baseline", "HEAD does not match plan.baseline")
+                .with_field("baseline")
+                .with_hint("set plan.baseline to the full 40-char git rev-parse HEAD SHA"),
+        );
+    }
     let base = snapshot_in(&ctx.project)?;
-    validate_in(&ctx.project, &plan, &base)?;
+    issues.extend(scope::collect_plan_issues(&ctx.project, &plan, &base));
+    if !issues.is_empty() {
+        return Err(AgentError::from_issues(issues));
+    }
+    if let Some(s) = old {
+        db.archive(&s)?;
+    }
     let warnings = ignored_dir_warnings(&plan, &base);
+    let workflow = build_workflow_plan(ctx, &plan, prefer_direct);
+    let head_base = Some(scope::tracked_only(&base));
     let s = State {
         head: plan.baseline.clone(),
         plan,
@@ -1226,12 +1706,15 @@ pub fn plan(ctx: &Context, plan: Plan, validate_only: bool) -> AgentResult<PlanR
         closed: false,
         partial_acceptance: false,
         acceptance: None,
+        head_base,
+        amendments: vec![],
     };
     db.save(&s)?;
     Ok(PlanResponse::Frozen(Box::new(PlanFrozenResponse {
         ok: true,
         schema: SCHEMA,
         summary: summary(&s),
+        workflow,
         warnings,
     })))
 }
@@ -1240,6 +1723,22 @@ pub struct ActivateOpts<'a> {
     pub slots: Option<usize>,
     pub permit_dir: Option<&'a Path>,
     pub skill_hash: Option<&'a str>,
+    pub route: Option<&'a str>,
+}
+
+pub struct ReplacePreReadyRequest<'a> {
+    pub assignment: &'a str,
+    pub permit: Option<&'a str>,
+    pub permit_file: Option<&'a str>,
+    pub permit_dir: Option<&'a Path>,
+    pub native_id: &'a str,
+    pub child_id: &'a str,
+    pub events: &'a [String],
+    pub settled: bool,
+    pub pending: u32,
+    pub reason: &'a str,
+    pub skill_hash: Option<&'a str>,
+    pub route: Option<&'a str>,
 }
 
 struct ReserveArgs<'a> {
@@ -1252,20 +1751,80 @@ struct ReserveArgs<'a> {
     skill_hash: &'a str,
 }
 
-fn resolve_skill_hash(ctx: &Context, explicit: Option<&str>) -> AgentResult<String> {
-    if let Some(h) = explicit {
-        require_err(is_hex64(h), || {
-            AgentError::detail("schema", "skill_hash must be 64 lowercase hex characters")
-        })?;
-        return Ok(h.to_owned());
+fn validate_worker_skill_hash(
+    ctx: &Context,
+    explicit: Option<&str>,
+    issues: &mut Vec<ValidationIssue>,
+) -> Option<String> {
+    let installed = detect_installed_skills(&ctx.project, ctx.exe_dir.as_deref());
+    match (explicit, installed) {
+        (Some(h), Some(skills)) => {
+            if !is_hex64(h) {
+                issues.push(
+                    ValidationIssue::error(
+                        "schema",
+                        "skill_hash must be 64 lowercase hex characters",
+                    )
+                    .with_field("skill_hash"),
+                );
+                return None;
+            }
+            if h != skills.developer {
+                let detail = if h == skills.coordinator {
+                    "supplied skill_hash matches modelrelay-coordinator instead of modelrelay-developer"
+                } else if h == skills.architect {
+                    "supplied skill_hash matches modelrelay-architect instead of modelrelay-developer"
+                } else {
+                    "supplied skill_hash does not match the verified installed modelrelay-developer receipt"
+                };
+                issues.push(
+                    ValidationIssue::error("skill_hash_mismatch", detail)
+                        .with_field("skill_hash")
+                        .with_hint("omit skill_hash to auto-pin from the verified Developer receipt, or pass the modelrelay-developer SHA-256"),
+                );
+                return None;
+            }
+            Some(skills.developer)
+        }
+        (Some(h), None) => {
+            if !is_hex64(h) {
+                issues.push(
+                    ValidationIssue::error(
+                        "schema",
+                        "skill_hash must be 64 lowercase hex characters",
+                    )
+                    .with_field("skill_hash"),
+                );
+                return None;
+            }
+            Some(h.to_owned())
+        }
+        (None, Some(skills)) => Some(skills.developer),
+        (None, None) => {
+            issues.push(
+                ValidationIssue::error(
+                    "skill_not_installed",
+                    "no verified Developer skill receipt found for this project",
+                )
+                .with_field("skill_hash")
+                .with_hint("run 'modelrelay skills install PROJECT --binding <NAME>' or pass explicit 'skill_hash'"),
+            );
+            None
+        }
     }
-    detect_installed_developer_hash(&ctx.project, ctx.exe_dir.as_deref()).ok_or_else(|| {
-        AgentError::with_hint(
-            "skill_not_installed",
-            "no verified Developer skill receipt found for this project",
-            "run 'modelrelay skills install PROJECT --binding <NAME>' or pass explicit 'skill_hash'",
-        )
-    })
+}
+
+fn build_dispatch_brief(s: &State, i: usize) -> DispatchBrief {
+    DispatchBrief {
+        role: "developer",
+        skill: "modelrelay-developer",
+        skill_hash: s.skill(i).to_owned(),
+        route: s.expected_route(i),
+        isolation: "shared",
+        route_override: s.plan.tasks[i].route_override.clone(),
+        sync_worktree_required: false,
+        brief: inline_brief(s, i),
+    }
 }
 
 fn reserve_one(
@@ -1286,14 +1845,9 @@ fn reserve_one(
     let i = s.records.len();
     require(s.eligible(slots), "pending_work")?;
     let generated_scope_end = (i + 1).min(s.plan.tasks.len());
+    let eff_scope = scope::effective_tasks(s, generated_scope_end);
     let drift_ok = files.is_none_or(|f| {
-        *f == s.base
-            || scope::only_generated_drift(
-                &s.plan,
-                &s.plan.tasks[..generated_scope_end],
-                &s.base,
-                f,
-            )
+        *f == s.base || scope::only_generated_drift(&s.plan, &eff_scope, &s.base, f)
     });
     require(!staged && current == s.head && drift_ok, "drift")?;
     if let Some(f) = files
@@ -1348,6 +1902,9 @@ fn reserve_one(
         changes: vec![],
         findings: vec![],
         approved: BTreeMap::new(),
+        last_submission: None,
+        last_submitted_at: None,
+        failed_attempts: vec![],
     });
     if let Some(ref p) = prepared_permit {
         let mut f = fs::OpenOptions::new()
@@ -1359,17 +1916,14 @@ fn reserve_one(
         f.sync_all().map_err(|_| "storage")?;
     }
     let reference = s.assignment(i);
-    let brief = inline_brief(s, i);
+    let dispatch = build_dispatch_brief(s, i);
     let item = ActivatedAssignment {
         assignment: reference,
         read_only: s.plan.tasks[i].read_only,
         activated: now,
         skill_hash: s.skill(i).to_owned(),
         scratch: s.records[i].scratch.clone(),
-        dispatch: DispatchBrief {
-            role: "developer",
-            brief,
-        },
+        dispatch,
         permit_file: permit_file.map(str::to_owned),
         permit: permit_file.is_none().then_some(permit),
     };
@@ -1381,21 +1935,94 @@ pub fn activate_wave(
     batch: &str,
     opts: ActivateOpts<'_>,
 ) -> AgentResult<WaveActivationResponse> {
-    if let Some(n) = opts.slots {
-        require_err(matches!(n, 1 | 2), || {
-            AgentError::hint("slots", "max_slots must be 1 or 2")
-        })?;
+    let mut issues = Vec::new();
+    if let Some(n) = opts.slots
+        && !matches!(n, 1 | 2)
+    {
+        issues.push(
+            ValidationIssue::error("slots", "max_slots must be 1 or 2")
+                .with_field("max_slots")
+                .with_hint("max_slots must be 1 or 2"),
+        );
     }
     let (recommended, cap) = capacity::recommended_slots(&ctx.relay_url);
     let max_to_reserve = opts.slots.unwrap_or(recommended).clamp(1, 2);
-    let skill_hash = resolve_skill_hash(ctx, opts.skill_hash)?;
+    let resolved_hash = validate_worker_skill_hash(ctx, opts.skill_hash, &mut issues);
 
     let db = store::open_in(&ctx.project)?;
-    let mut s = db.load()?.ok_or("no_plan")?;
-    let assignment = resolve_target(&db, &s, batch)?;
-    require(!s.closed, "closed")?;
-    require(!s.blocked, "blocked")?;
-    require(assignment.is_none(), "pending_work")?;
+    let mut s = match db.load()? {
+        Some(state) => state,
+        None => {
+            if !issues.is_empty() {
+                return Err(AgentError::from_issues(issues));
+            }
+            return Err("no_plan".into());
+        }
+    };
+    match resolve_target(&db, &s, batch) {
+        Ok(Some(_)) => issues.push(
+            ValidationIssue::error(
+                "pending_work",
+                "mr_activate_wave requires the batch ID, not an individual assignment",
+            )
+            .with_field("batch"),
+        ),
+        Ok(None) => (),
+        Err(err) => issues.push(
+            ValidationIssue::error(
+                err.code,
+                err.detail
+                    .unwrap_or_else(|| "invalid batch reference".into()),
+            )
+            .with_field("batch"),
+        ),
+    }
+    if s.closed {
+        issues.push(ValidationIssue::error("closed", "batch is already closed").non_recoverable());
+    }
+    if s.blocked {
+        issues.push(ValidationIssue::critical(
+            "blocked",
+            "batch is blocked; inspect mr_review",
+        ));
+    }
+    if let Some(explicit_route) = opts.route
+        && s.records.len() < s.plan.tasks.len()
+    {
+        let expected = s.expected_route(s.records.len());
+        if explicit_route != expected {
+            issues.push(
+                ValidationIssue::error(
+                    "route_mismatch",
+                    format!(
+                        "supplied route '{}' does not match approved route '{expected}' for {}",
+                        explicit_route,
+                        s.assignment(s.records.len())
+                    ),
+                )
+                .with_field("route")
+                .with_hint("omit route or pass the approved assignment route"),
+            );
+        }
+    }
+    if let Some(dir) = opts.permit_dir
+        && let Some(next_t) = s.plan.tasks.get(s.records.len())
+    {
+        let probe = dir.join(format!("{}.{}.permit", s.plan.batch, next_t.id));
+        if let Err(err) = permit_path_outside(&ctx.project, &probe, &db.dir) {
+            issues.push(
+                ValidationIssue::error(
+                    err.code,
+                    err.detail.unwrap_or_else(|| "invalid permit_dir".into()),
+                )
+                .with_field("permit_dir"),
+            );
+        }
+    }
+    if !issues.is_empty() {
+        return Err(AgentError::from_issues(issues));
+    }
+    let skill_hash = resolved_hash.expect("validated skill_hash");
 
     let current = head_in(&ctx.project)?;
     let staged = !git_in(
@@ -1471,6 +2098,366 @@ pub fn activate_wave(
         max_concurrent_writers: 1,
         capacity_verified: cap.verified,
         assignments: reserved,
+        permit_file_deleted: None,
+    })
+}
+
+/// Coordinator-owned pre-execution dispatch recovery: replaces an active assignment's failed
+/// child attempt strictly BEFORE `READY`, revoking the old permit and issuing a fresh permit with
+/// the verified Developer skill hash and approved route while preserving sibling work and the
+/// frozen plan.
+pub fn replace_pre_ready(
+    ctx: &Context,
+    req: ReplacePreReadyRequest<'_>,
+) -> AgentResult<WaveActivationResponse> {
+    let mut issues = Vec::new();
+    let (recommended, cap) = capacity::recommended_slots(&ctx.relay_url);
+    let db = store::open_in(&ctx.project)?;
+    let mut s = db.load()?.ok_or("no_plan")?;
+
+    let idx_opt = match resolve_target(&db, &s, req.assignment) {
+        Ok(Some(i)) => Some(i),
+        Ok(None) => {
+            issues.push(
+                ValidationIssue::error(
+                    "assignment",
+                    "replace_pre_ready requires an active assignment ID (BATCH.TASK)",
+                )
+                .with_field("assignment"),
+            );
+            None
+        }
+        Err(err) => {
+            issues.push(
+                ValidationIssue::error(
+                    err.code,
+                    err.detail
+                        .unwrap_or_else(|| "invalid assignment reference".into()),
+                )
+                .with_field("assignment"),
+            );
+            None
+        }
+    };
+    if s.closed {
+        issues.push(ValidationIssue::error("closed", "batch is closed").non_recoverable());
+    }
+    if s.blocked {
+        issues.push(ValidationIssue::critical(
+            "blocked",
+            "batch is blocked; replace_pre_ready cannot recover a blocked batch",
+        ));
+    }
+    if req.reason.trim().is_empty() {
+        issues.push(
+            ValidationIssue::error("schema", "reason must not be empty").with_field("reason"),
+        );
+    }
+    if !req.settled || req.pending != 0 {
+        issues.push(
+            ValidationIssue::error(
+                "unsettled",
+                "replace_pre_ready requires settled == true and pending == 0 (terminal pre-READY failure)",
+            )
+            .with_field("settled")
+            .with_hint("wait for the failed child to settle completely before replacing it"),
+        );
+    }
+    if req
+        .events
+        .iter()
+        .any(|e| matches!(e.as_str(), "READY" | "WORK" | "DONE"))
+    {
+        issues.push(
+            ValidationIssue::critical(
+                "already_ready",
+                "replace_pre_ready refused: child attempt reached READY or later execution",
+            )
+            .with_field("events")
+            .with_hint(
+                "post-READY failures cannot be replaced in-place; block and escalate to Architect",
+            ),
+        );
+    }
+    if !valid_native_identity(&s, req.native_id, req.child_id) {
+        issues.push(
+            ValidationIssue::error(
+                "native_identity",
+                "native_id and child_id must be distinct, non-empty, non-ses_, and unused",
+            )
+            .with_field("native_id"),
+        );
+    }
+
+    let mut old_permit_path: Option<PathBuf> = None;
+    let supplied_permit: Option<String> = match (req.permit, req.permit_file) {
+        (Some(_), Some(_)) => {
+            issues.push(
+                ValidationIssue::error("usage", "pass either permit or permit_file, not both")
+                    .with_field("permit"),
+            );
+            None
+        }
+        (None, None) => {
+            issues.push(
+                ValidationIssue::error(
+                    "dispatcher_required",
+                    "replace_pre_ready requires the original permit or permit_file",
+                )
+                .with_field("permit"),
+            );
+            None
+        }
+        (Some(p), None) => Some(p.to_owned()),
+        (None, Some(pf)) => match read_permit_file(&ctx.project, pf, &db.dir) {
+            Ok((path, val)) => {
+                old_permit_path = Some(path);
+                Some(val)
+            }
+            Err(err) => {
+                issues.push(
+                    ValidationIssue::error(
+                        err.code,
+                        err.detail.unwrap_or_else(|| "invalid permit_file".into()),
+                    )
+                    .with_field("permit_file"),
+                );
+                None
+            }
+        },
+    };
+
+    let mut verified_skill_hash: Option<String> = None;
+    if let Some(i) = idx_opt {
+        if !s.active().any(|k| k == i) {
+            issues.push(
+                ValidationIssue::error("inactive", "assignment is not active")
+                    .with_field("assignment"),
+            );
+        } else {
+            let rec = &s.records[i];
+            if rec.settled_at.is_some()
+                || rec.submitted.is_some()
+                || rec.last_submission.is_some()
+                || !rec.progress.is_empty()
+            {
+                issues.push(
+                    ValidationIssue::critical(
+                        "execution_started",
+                        "assignment already has progress, submission, or settlement; cannot replace pre-READY",
+                    )
+                    .with_field("assignment"),
+                );
+            }
+            if let Some(ref p) = supplied_permit {
+                let ok_permit = p.len() == 32
+                    && pin_in(&ctx.project, p.as_bytes()).is_ok_and(|d| d == rec.permit_digest);
+                if !ok_permit {
+                    issues.push(
+                        ValidationIssue::error(
+                            "dispatcher_required",
+                            "permit does not match active assignment",
+                        )
+                        .with_field("permit"),
+                    );
+                }
+            }
+            if let Some(explicit_route) = req.route {
+                let expected = s.expected_route(i);
+                if explicit_route != expected {
+                    issues.push(
+                        ValidationIssue::error(
+                            "route_mismatch",
+                            format!(
+                                "supplied route '{}' does not match approved route '{expected}'",
+                                explicit_route
+                            ),
+                        )
+                        .with_field("route"),
+                    );
+                }
+            }
+            // Resolve verified Developer skill hash (preferring verified receipt if installed).
+            let installed = detect_installed_skills(&ctx.project, ctx.exe_dir.as_deref());
+            match (req.skill_hash, installed) {
+                (Some(h), Some(skills)) => {
+                    if !is_hex64(h) {
+                        issues.push(
+                            ValidationIssue::error("schema", "skill_hash must be 64 lowercase hex")
+                                .with_field("skill_hash"),
+                        );
+                    } else if h != skills.developer {
+                        issues.push(
+                            ValidationIssue::error(
+                                "skill_hash_mismatch",
+                                "supplied skill_hash does not match verified modelrelay-developer receipt",
+                            )
+                            .with_field("skill_hash"),
+                        );
+                    } else {
+                        verified_skill_hash = Some(skills.developer);
+                    }
+                }
+                (None, Some(skills)) => {
+                    verified_skill_hash = Some(skills.developer);
+                }
+                (Some(h), None) => {
+                    if !is_hex64(h) {
+                        issues.push(
+                            ValidationIssue::error("schema", "skill_hash must be 64 lowercase hex")
+                                .with_field("skill_hash"),
+                        );
+                    } else {
+                        verified_skill_hash = Some(h.to_owned());
+                    }
+                }
+                (None, None) => {
+                    verified_skill_hash = Some(rec.skill_hash.clone());
+                }
+            }
+        }
+    }
+
+    // Verify checkout & protected files are completely unchanged (preserving sibling work).
+    let current = head_in(&ctx.project)?;
+    let staged = !git_in(
+        &ctx.project,
+        &["diff", "--cached", "--name-only", "HEAD", "--"],
+    )?
+    .is_empty();
+    let files = snapshot_in(&ctx.project)?;
+    if staged || current != s.head {
+        issues.push(ValidationIssue::critical(
+            "git_drift",
+            "HEAD or Git index changed; cannot replace pre-READY",
+        ));
+    }
+    let settled_scope = scope::effective_tasks(&s, s.cursor);
+    let generated_only = files == s.base
+        || (!settled_scope.is_empty()
+            && scope::only_generated_drift(&s.plan, &settled_scope, &s.base, &files));
+    if !generated_only {
+        issues.push(ValidationIssue::critical(
+            "drift",
+            "checkout files changed since activation; cannot replace pre-READY",
+        ));
+    }
+    if s.active().any(|j| s.plan.tasks[j].read_only) {
+        let seal = reader_seal_in(&ctx.project)?;
+        if s.active()
+            .any(|j| s.plan.tasks[j].read_only && s.records[j].reader_seal.as_ref() != Some(&seal))
+        {
+            issues.push(ValidationIssue::critical(
+                "read_only_drift",
+                "read-only sibling seal changed; cannot replace pre-READY",
+            ));
+        }
+    }
+
+    // Determine target directory for replacement permit_file (if permit_dir or old permit_file used).
+    let next_permit_dir = req.permit_dir.map(Path::to_path_buf).or_else(|| {
+        old_permit_path
+            .as_ref()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+    });
+    let next_attempt_num = idx_opt
+        .map(|i| (s.records[i].failed_attempts.len() as u32) + 2)
+        .unwrap_or(2);
+    let new_permit_path = if let Some(ref dir) = next_permit_dir {
+        let candidate = dir.join(format!(
+            "{}.attempt{next_attempt_num}.permit",
+            req.assignment
+        ));
+        match prepare_permit_write(&ctx.project, &candidate.to_string_lossy(), &db.dir) {
+            Ok(p) => Some(p),
+            Err(err) => {
+                issues.push(
+                    ValidationIssue::error(
+                        err.code,
+                        err.detail.unwrap_or_else(|| "invalid permit_dir".into()),
+                    )
+                    .with_field("permit_dir"),
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    if !issues.is_empty() {
+        return Err(AgentError::from_issues(issues));
+    }
+
+    let i = idx_opt.expect("validated assignment");
+    let now = now_secs()?;
+    let fresh_permit = issue_permit()?;
+    let fresh_digest = pin_in(&ctx.project, fresh_permit.as_bytes())?;
+    let old_digest = s.records[i].permit_digest.clone();
+    let failed_attempt_idx = (s.records[i].failed_attempts.len() as u32) + 1;
+
+    if let Some(ref p) = new_permit_path {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(p)
+            .map_err(|_| "storage")?;
+        f.write_all(fresh_permit.as_bytes())
+            .map_err(|_| "storage")?;
+        f.sync_all().map_err(|_| "storage")?;
+    }
+
+    s.records[i].failed_attempts.push(FailedAttempt {
+        attempt: failed_attempt_idx,
+        native_id: req.native_id.to_owned(),
+        child_id: req.child_id.to_owned(),
+        permit_digest: old_digest,
+        events: req.events.to_vec(),
+        reason: req.reason.trim().to_owned(),
+        timestamp: now,
+        revoked_at: now,
+    });
+    s.records[i].permit_digest = fresh_digest;
+    s.records[i].activated = now;
+    if let Some(hash) = verified_skill_hash {
+        s.records[i].skill_hash = hash;
+    }
+    if s.plan.tasks[i].read_only {
+        s.records[i].reader_seal = Some(reader_seal_in(&ctx.project)?);
+    }
+
+    if let Err(e) = db.save(&s) {
+        if let Some(p) = new_permit_path {
+            let _ = fs::remove_file(p);
+        }
+        return Err(e.into());
+    }
+    let old_deleted = old_permit_path.as_ref().map(|p| fs::remove_file(p).is_ok());
+
+    let dispatch = build_dispatch_brief(&s, i);
+    let pf_string = new_permit_path.map(|p| p.to_string_lossy().into_owned());
+    let item = ActivatedAssignment {
+        assignment: s.assignment(i),
+        read_only: s.plan.tasks[i].read_only,
+        activated: now,
+        skill_hash: s.skill(i).to_owned(),
+        scratch: s.records[i].scratch.clone(),
+        dispatch,
+        permit_file: pf_string.clone(),
+        permit: pf_string.is_none().then_some(fresh_permit),
+    };
+    let mut sum = summary(&s);
+    sum.next = "delegate";
+    Ok(WaveActivationResponse {
+        ok: true,
+        schema: SCHEMA,
+        summary: sum,
+        wave_size: 1,
+        max_slots: recommended.clamp(1, 2),
+        max_concurrent_writers: 1,
+        capacity_verified: cap.verified,
+        assignments: vec![item],
+        permit_file_deleted: old_deleted,
     })
 }
 
@@ -1515,10 +2502,11 @@ pub fn progress(ctx: &Context, target: &str, milestone: &str) -> AgentResult<Pro
     .is_empty();
     let files = snapshot_in(&ctx.project)?;
     let now = now_secs()?;
-    let changes = delta(&s.plan, &s.plan.tasks[i], &s.base, &files);
+    let eff = scope::effective_task(&s, i);
+    let changes = delta(&s.plan, &eff, &s.base, &files);
     let mut f = check_common_drift(&ctx.project, &s, &files, &current, staged)?;
     for c in &changes {
-        if let Some(sf) = crate::contract::scope_finding(&s.plan.tasks[i], &files, c) {
+        if let Some(sf) = crate::contract::scope_finding(&eff, &files, c) {
             f.push(sf);
         }
     }
@@ -1583,15 +2571,21 @@ pub fn submit(ctx: &Context, target: &str, sub: Submission) -> AgentResult<Submi
     .is_empty();
     let files = snapshot_in(&ctx.project)?;
     let now = now_secs()?;
-    let changes = delta(&s.plan, &s.plan.tasks[i], &s.base, &files);
+    let eff = scope::effective_task(&s, i);
+    let changes = delta(&s.plan, &eff, &s.base, &files);
     let mut f = check_common_drift(&ctx.project, &s, &files, &current, staged)?;
-    f.extend(inspect(&s, i, &files, &changes, &sub));
+    f.extend(inspect_task(&eff, &files, &changes, &sub));
     let ok = f.iter().all(Finding::is_info);
     if ok {
         s.records[i].submitted_at = Some(now);
         s.records[i].submitted = Some(sub);
-        let sealed = scope::seal_snapshot(&s.plan, &s.plan.tasks[i], &files);
+        s.records[i].last_submission = None;
+        s.records[i].last_submitted_at = None;
+        let sealed = scope::seal_snapshot(&s.plan, &eff, &files);
         s.records[i].seal = Some(digest_in(&ctx.project, &sealed)?);
+    } else {
+        s.records[i].last_submission = Some(sub);
+        s.records[i].last_submitted_at = Some(now);
     }
     s.blocked = f.iter().any(Finding::is_critical);
     s.records[i].changes = changes;
@@ -1607,6 +2601,11 @@ pub fn submit(ctx: &Context, target: &str, sub: Submission) -> AgentResult<Submi
             findings: f,
         }));
     }
+    let errors: Vec<ValidationIssue> = f
+        .iter()
+        .filter(|item| !item.is_info())
+        .map(ValidationIssue::from_finding)
+        .collect();
     let mut sum = summary(&s);
     if !s.blocked {
         sum.next = "correct_submission";
@@ -1616,6 +2615,7 @@ pub fn submit(ctx: &Context, target: &str, sub: Submission) -> AgentResult<Submi
         schema: SCHEMA,
         summary: sum,
         findings: f,
+        errors,
     })))
 }
 
@@ -1644,12 +2644,32 @@ pub fn settle(
         None
     };
 
-    require(
-        receipt.permit.len() == 32
-            && pin_in(&ctx.project, receipt.permit.as_bytes())? == s.records[i].permit_digest,
-        "dispatcher_required",
-    )?;
+    // Never leak permit hashes or store secrets on dispatcher_required failure.
+    let permit_ok = receipt.permit.len() == 32
+        && pin_in(&ctx.project, receipt.permit.as_bytes())? == s.records[i].permit_digest;
     receipt.permit.clear();
+    if !permit_ok {
+        let mut issues = vec![
+            ValidationIssue::error(
+                "dispatcher_required",
+                "invalid or missing dispatcher permit",
+            )
+            .with_field("permit"),
+        ];
+        if receipt.assignment != target {
+            issues.push(
+                ValidationIssue::error("reference", "receipt assignment does not match target")
+                    .with_field("assignment"),
+            );
+        }
+        if !receipt.settled || receipt.pending != 0 {
+            issues.push(
+                ValidationIssue::error("unsettled", "settled must be true and pending must be 0")
+                    .with_field("settled"),
+            );
+        }
+        return Err(AgentError::from_issues(issues));
+    }
     require(receipt.assignment == target, "reference")?;
 
     let current = head_in(&ctx.project)?;
@@ -1660,18 +2680,18 @@ pub fn settle(
     .is_empty();
     let files = snapshot_in(&ctx.project)?;
     let now = now_secs()?;
-    let changes = delta(&s.plan, &s.plan.tasks[i], &s.base, &files);
+    let eff = scope::effective_task(&s, i);
+    let changes = delta(&s.plan, &eff, &s.base, &files);
     let mut f = check_common_drift(&ctx.project, &s, &files, &current, staged)?;
-    let sealed = scope::seal_snapshot(&s.plan, &s.plan.tasks[i], &files);
+    let sealed = scope::seal_snapshot(&s.plan, &eff, &files);
     let seal_matches = s.records[i].seal == Some(digest_in(&ctx.project, &sealed)?)
         || s.records[i].seal == Some(digest_in(&ctx.project, &files)?);
     if !seal_matches {
         f.push(Finding::critical("post_submission_drift"));
     }
     f.extend(receipt_findings(&s, i, &receipt, now));
-    f.extend(inspect(
-        &s,
-        i,
+    f.extend(inspect_task(
+        &eff,
         &files,
         &changes,
         s.records[i].submitted.as_ref().ok_or("submission")?,
@@ -1681,16 +2701,18 @@ pub fn settle(
             "unsettled",
             "settled must be true and pending (in-flight child tasks/approvals, not remaining batch tasks) must be 0",
         ))
-    } else {
+    }
+
+    let ok = f.iter().all(Finding::is_info);
+    let has_critical = f.iter().any(Finding::is_critical);
+
+    // Recoverable receipt errors do NOT mutate receipt/settled_at and do NOT permanently block the batch.
+    if ok {
         s.records[i].settled_at = Some(now);
         s.records[i].receipt = Some(receipt);
-    }
-    let ok = f.iter().all(Finding::is_info);
-    s.blocked = f.iter().any(Finding::is_critical) || !ok && s.records[i].receipt.is_some();
-    s.records[i].changes = changes;
-    s.records[i].findings = f.clone();
-    if ok {
-        s.records[i].after = preview::capture_in(&ctx.project, &s.plan.tasks[i]);
+        s.records[i].changes = changes;
+        s.records[i].findings = f.clone();
+        s.records[i].after = preview::capture_in(&ctx.project, &eff);
         while s
             .records
             .get(s.cursor)
@@ -1699,8 +2721,14 @@ pub fn settle(
             s.cursor += 1;
         }
         s.base = files;
+        db.save(&s)?;
+    } else if has_critical {
+        s.blocked = true;
+        s.records[i].changes = changes;
+        s.records[i].findings = f.clone();
+        db.save(&s)?;
     }
-    db.save(&s)?;
+
     let permit_deleted = if ok {
         permit_path.as_ref().map(|p| fs::remove_file(p).is_ok())
     } else {
@@ -1745,17 +2773,27 @@ pub fn settle(
             schema: SCHEMA,
             summary: sum,
             findings: f,
+            errors: Vec::new(),
             settled: Some(target.to_owned()),
             wave_size: Some(1),
             assignments: Some(vec![item]),
             permit_file_deleted: permit_deleted,
         });
     }
+    let errors: Vec<ValidationIssue> = if ok {
+        Vec::new()
+    } else {
+        f.iter()
+            .filter(|item| !item.is_info())
+            .map(ValidationIssue::from_finding)
+            .collect()
+    };
     Ok(SettleResponse {
         ok,
         schema: SCHEMA,
         summary: summary(&s),
         findings: f,
+        errors,
         settled: None,
         wave_size: None,
         assignments: None,
@@ -1771,9 +2809,10 @@ fn diff_for_state(
     include_patches: bool,
 ) -> AgentResult<DiffResponse> {
     let record = s.records.get(j).ok_or("inactive")?;
+    let eff = scope::effective_task(s, j);
     let live: Vec<Delta>;
     let changes = if record.settled_at.is_none() && !s.closed {
-        live = delta(&s.plan, &s.plan.tasks[j], &s.base, &snapshot_in(project)?);
+        live = delta(&s.plan, &eff, &s.base, &snapshot_in(project)?);
         &live
     } else {
         &record.changes
@@ -1790,7 +2829,7 @@ fn diff_for_state(
     let patches = if include_patches {
         let live_after;
         let after = if record.settled_at.is_none() && !s.closed {
-            live_after = preview::capture_in(project, &s.plan.tasks[j]);
+            live_after = preview::capture_in(project, &eff);
             &live_after
         } else {
             &record.after
@@ -1836,20 +2875,21 @@ pub fn review(
             &["diff", "--cached", "--name-only", "HEAD", "--"],
         )?
         .is_empty();
-        let task = &s.plan.tasks[i.min(s.plan.tasks.len() - 1)];
-        let settled_scope = &s.plan.tasks[..i.min(s.plan.tasks.len())];
+        let idx = i.min(s.plan.tasks.len() - 1);
+        let task = scope::effective_task(&s, idx);
+        let settled_scope = scope::effective_tasks(&s, i);
         let review_scope = if settled_scope.is_empty() {
-            std::slice::from_ref(task)
+            vec![task.clone()]
         } else {
             settled_scope
         };
         let generated_only = current == s.base
-            || scope::only_generated_drift(&s.plan, review_scope, &s.base, &current);
+            || scope::only_generated_drift(&s.plan, &review_scope, &s.base, &current);
         drift_free = Some(!staged && generated_only);
         let drift: Vec<_> = if generated_only {
             Vec::new()
         } else {
-            scope::delta(&s.plan, task, &s.base, &current)
+            scope::delta(&s.plan, &task, &s.base, &current)
                 .into_iter()
                 .filter(|d| d.class != "generated")
                 .collect()
@@ -1903,11 +2943,19 @@ pub fn review(
         None
     };
     let records = if let Some(j) = assignment {
-        ReviewRecords::Single(Box::new(ReviewRecord::from(
+        ReviewRecords::Single(Box::new(ReviewRecord::from_state(
+            &s,
+            j,
             s.records.get(j).ok_or("inactive")?,
         )))
     } else {
-        ReviewRecords::Many(s.records.iter().map(ReviewRecord::from).collect())
+        ReviewRecords::Many(
+            s.records
+                .iter()
+                .enumerate()
+                .map(|(j, r)| ReviewRecord::from_state(&s, j, r))
+                .collect(),
+        )
     };
     let diff = if let Some(diff_ref) = diff_assignment {
         let j = resolve_target(&db, &s, diff_ref)?.ok_or("assignment")?;
@@ -1929,8 +2977,19 @@ pub fn review(
         drift: drift_out,
         settled_summary,
         records,
+        amendments: s.amendments.clone(),
         diff,
     })
+}
+
+pub struct AmendScopeRequest {
+    pub assignment: String,
+    pub plan_hash: String,
+    pub revision: u32,
+    pub scope_reviewed: bool,
+    pub reason: String,
+    pub workspaces: Vec<Workspace>,
+    pub file_hashes: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1940,6 +2999,14 @@ pub enum CloseAction {
     AcceptSettled,
     Block,
     Abandon,
+    AmendScope,
+}
+
+fn sha256_regular_file(project: &Path, rel: &str) -> std::result::Result<String, &'static str> {
+    crate::regular_in(project, rel)?;
+    let full = project.join(rel);
+    let bytes = fs::read(&full).map_err(|_| "storage")?;
+    Ok(modelrelay_skills::sha256_hex(&bytes))
 }
 
 pub fn close(
@@ -1947,94 +3014,443 @@ pub fn close(
     action: CloseAction,
     target: &str,
     approval: Option<Approval>,
+    amend: Option<AmendScopeRequest>,
 ) -> AgentResult<CloseResponse> {
     let db = store::open_in(&ctx.project)?;
     let mut s = db.load()?.ok_or("no_plan")?;
     let assignment = resolve_target(&db, &s, target)?;
     require(!s.closed, "closed")?;
 
+    let mut issues = Vec::new();
+    let mut recorded_amendment: Option<ScopeAmendment> = None;
+
     match action {
+        CloseAction::AmendScope => {
+            let req = amend.ok_or_else(|| {
+                AgentError::detail("schema", "amend_scope requires structured amendment fields")
+            })?;
+            let i_opt = match assignment {
+                Some(i) if s.active().any(|k| k == i) && s.records[i].settled_at.is_none() => {
+                    Some(i)
+                }
+                _ => {
+                    issues.push(
+                        ValidationIssue::error(
+                            "inactive",
+                            "amend_scope requires an active, unsettled assignment ID",
+                        )
+                        .with_field("assignment"),
+                    );
+                    None
+                }
+            };
+            if req.plan_hash != s.binding {
+                issues.push(
+                    ValidationIssue::error(
+                        "stale_approval",
+                        "plan_hash does not match the frozen batch plan binding",
+                    )
+                    .with_field("plan_hash")
+                    .with_hint("read the current binding from mr_review before amending scope"),
+                );
+            }
+            if !req.scope_reviewed {
+                issues.push(
+                    ValidationIssue::error("review", "amend_scope requires scope_reviewed: true")
+                        .with_field("scope_reviewed"),
+                );
+            }
+            if req.reason.trim().is_empty() {
+                issues.push(
+                    ValidationIssue::error("approval", "amend_scope reason must not be empty")
+                        .with_field("reason"),
+                );
+            }
+            if req.workspaces.is_empty() {
+                issues.push(
+                    ValidationIssue::error(
+                        "workspace",
+                        "amend_scope requires at least one generated or research workspace",
+                    )
+                    .with_field("workspaces"),
+                );
+            }
+            for w in &req.workspaces {
+                if let Err(code) =
+                    scope::validate_workspace_decl(&ctx.project, &s.plan.protected, w)
+                {
+                    issues.push(
+                        ValidationIssue::error(
+                            code,
+                            format!(
+                                "invalid workspace declaration '{}' (must be non-protected generated or research with valid ops)",
+                                w.path
+                            ),
+                        )
+                        .with_field("workspaces")
+                        .with_path(&w.path),
+                    );
+                }
+            }
+            if req.file_hashes.is_empty() {
+                issues.push(
+                    ValidationIssue::error(
+                        "file_hashes",
+                        "amend_scope requires exact file_hashes for all reviewed workspace artifacts",
+                    )
+                    .with_field("file_hashes"),
+                );
+            }
+
+            let current = head_in(&ctx.project)?;
+            let staged = !git_in(
+                &ctx.project,
+                &["diff", "--cached", "--name-only", "HEAD", "--"],
+            )?
+            .is_empty();
+            if staged || current != s.head {
+                issues.push(ValidationIssue::critical(
+                    "git_drift",
+                    "HEAD or Git index changed; refusing amend_scope",
+                ));
+            }
+            let files = snapshot_in(&ctx.project)?;
+            if s.active().any(|j| s.plan.tasks[j].read_only) {
+                let seal = reader_seal_in(&ctx.project)?;
+                if s.active().any(|j| {
+                    s.plan.tasks[j].read_only && s.records[j].reader_seal.as_ref() != Some(&seal)
+                }) {
+                    issues.push(ValidationIssue::critical(
+                        "read_only_drift",
+                        "read-only sibling seal changed; refusing amend_scope",
+                    ));
+                }
+            }
+
+            if let Some(i) = i_opt {
+                let task_id = s.plan.tasks[i].id.clone();
+                if s.plan.tasks[i].read_only {
+                    issues.push(
+                        ValidationIssue::error(
+                            "read_only",
+                            "cannot amend workspace scope on a readOnly task",
+                        )
+                        .with_task(&task_id),
+                    );
+                }
+                let expected_rev =
+                    (s.amendments.iter().filter(|a| a.task_id == task_id).count() as u32) + 1;
+                if req.revision != expected_rev {
+                    issues.push(
+                        ValidationIssue::error(
+                            "stale_approval",
+                            format!(
+                                "amend_scope revision {} does not match expected revision {expected_rev}",
+                                req.revision
+                            ),
+                        )
+                        .with_field("revision")
+                        .with_hint("pass the next sequential revision for this task"),
+                    );
+                }
+                let submission = s.records[i]
+                    .submitted
+                    .clone()
+                    .or_else(|| s.records[i].last_submission.clone());
+                if submission.is_none() {
+                    issues.push(
+                        ValidationIssue::error(
+                            "missing_submission",
+                            "assignment has no Developer submission to revalidate",
+                        )
+                        .with_task(&task_id),
+                    );
+                }
+
+                // Verify every path in file_hashes lies inside an amended workspace, is non-protected,
+                // and matches exact on-disk SHA-256 (or "deleted" for deleted files).
+                for (path, expected_hash) in &req.file_hashes {
+                    let in_amended_ws = req.workspaces.iter().any(|w| scope::under(path, &w.path));
+                    let is_protected = s.plan.protected.iter().any(|p| scope::under(path, p));
+                    if !crate::safe(path) || is_protected || !in_amended_ws {
+                        issues.push(
+                            ValidationIssue::critical(
+                                if is_protected { "protected" } else { "file_hashes" },
+                                format!("reviewed artifact '{path}' is outside amended workspaces or protected"),
+                            )
+                            .with_field("file_hashes")
+                            .with_path(path),
+                        );
+                        continue;
+                    }
+                    if expected_hash == "deleted" {
+                        if files.contains_key(path) {
+                            issues.push(
+                                ValidationIssue::error(
+                                    "file_hashes",
+                                    format!(
+                                        "artifact '{path}' is marked deleted but exists on disk"
+                                    ),
+                                )
+                                .with_field("file_hashes")
+                                .with_path(path),
+                            );
+                        }
+                    } else if !is_hex64(expected_hash) {
+                        issues.push(
+                            ValidationIssue::error(
+                                "file_hashes",
+                                format!("artifact '{path}' hash must be 64 lowercase hex SHA-256 or 'deleted'"),
+                            )
+                            .with_field("file_hashes")
+                            .with_path(path),
+                        );
+                    } else {
+                        match sha256_regular_file(&ctx.project, path) {
+                            Ok(actual) if actual == *expected_hash => (),
+                            Ok(_) => issues.push(
+                                ValidationIssue::critical(
+                                    "file_hashes",
+                                    format!("artifact '{path}' on-disk SHA-256 does not match Architect approval"),
+                                )
+                                .with_field("file_hashes")
+                                .with_path(path),
+                            ),
+                            Err(code) => issues.push(
+                                ValidationIssue::critical(
+                                    code,
+                                    format!("artifact '{path}' missing or unsafe on disk"),
+                                )
+                                .with_field("file_hashes")
+                                .with_path(path),
+                            ),
+                        }
+                    }
+                }
+
+                let prev_eff = scope::effective_task(&s, i);
+                let eff_candidate = scope::effective_task_with(&s, i, &req.workspaces);
+                let prev_changes = delta(&s.plan, &prev_eff, &s.base, &files);
+                let changes = delta(&s.plan, &eff_candidate, &s.base, &files);
+
+                // If assignment was already sealed prior to this amendment, verify zero drift outside
+                // the newly amended workspaces (preventing post-submission tampering of deliverables).
+                if let Some(ref existing_seal) = s.records[i].seal {
+                    let mut pre_amend_view = files.clone();
+                    for path in files
+                        .keys()
+                        .chain(s.base.keys())
+                        .cloned()
+                        .collect::<BTreeSet<_>>()
+                    {
+                        if req.workspaces.iter().any(|w| scope::under(&path, &w.path)) {
+                            match s.base.get(&path) {
+                                Some(entry) => {
+                                    pre_amend_view.insert(path, entry.clone());
+                                }
+                                None => {
+                                    pre_amend_view.remove(&path);
+                                }
+                            }
+                        }
+                    }
+                    let sealed_pre = scope::seal_snapshot(&s.plan, &prev_eff, &pre_amend_view);
+                    let seal_ok = digest_in(&ctx.project, &sealed_pre).ok().as_ref()
+                        == Some(existing_seal)
+                        || digest_in(&ctx.project, &pre_amend_view).ok().as_ref()
+                            == Some(existing_seal);
+                    if !seal_ok {
+                        issues.push(ValidationIssue::critical(
+                            "post_submission_drift",
+                            "files outside amended workspaces drifted after submission",
+                        ));
+                    }
+                }
+
+                // Every delta newly reclassified from unexpected -> generated/research MUST be
+                // explicitly attested in req.file_hashes.
+                let mut observed_ops = BTreeSet::new();
+                for c in &changes {
+                    let was_unexpected = prev_changes
+                        .iter()
+                        .any(|p| p.path == c.path && p.class == "unexpected");
+                    if was_unexpected && matches!(c.class.as_str(), "generated" | "research") {
+                        observed_ops.insert(c.op.clone());
+                        if !req.file_hashes.contains_key(&c.path) {
+                            issues.push(
+                                ValidationIssue::error(
+                                    "file_hashes",
+                                    format!(
+                                        "amended artifact '{}' ({}) was not included in file_hashes",
+                                        c.path, c.op
+                                    ),
+                                )
+                                .with_field("file_hashes")
+                                .with_path(&c.path),
+                            );
+                        }
+                    }
+                }
+
+                if let Some(sub) = submission {
+                    let reval_findings = inspect_task(&eff_candidate, &files, &changes, &sub);
+                    let reval_ok = reval_findings.iter().all(Finding::is_info);
+                    if !reval_ok {
+                        for rf in reval_findings.iter().filter(|item| !item.is_info()) {
+                            issues.push(ValidationIssue::from_finding(rf));
+                        }
+                    }
+                    if issues.is_empty() {
+                        let now = now_secs()?;
+                        let prev_findings = s.records[i].findings.clone();
+                        let paths: Vec<String> = req.file_hashes.keys().cloned().collect();
+                        let operations: Vec<String> = if observed_ops.is_empty() {
+                            req.workspaces
+                                .iter()
+                                .flat_map(|w| w.ops.iter().cloned())
+                                .collect::<BTreeSet<_>>()
+                                .into_iter()
+                                .collect()
+                        } else {
+                            observed_ops.into_iter().collect()
+                        };
+                        let amendment = ScopeAmendment {
+                            plan_hash: s.binding.clone(),
+                            batch: s.plan.batch.clone(),
+                            task_id,
+                            revision: req.revision,
+                            timestamp: now,
+                            reason: req.reason.trim().to_owned(),
+                            findings: prev_findings,
+                            workspaces: req.workspaces,
+                            paths,
+                            operations,
+                            file_hashes: req.file_hashes,
+                            revalidation_outcome: "passed".into(),
+                        };
+                        // Preserve frozen s.plan untouched; append immutable audit record.
+                        s.amendments.push(amendment.clone());
+                        let eff_after = scope::effective_task(&s, i);
+                        let sub_time = s.records[i]
+                            .submitted_at
+                            .or(s.records[i].last_submitted_at)
+                            .unwrap_or(now);
+                        s.records[i].submitted_at = Some(sub_time);
+                        s.records[i].submitted = Some(sub);
+                        s.records[i].last_submission = None;
+                        s.records[i].last_submitted_at = None;
+                        let sealed = scope::seal_snapshot(&s.plan, &eff_after, &files);
+                        s.records[i].seal = Some(digest_in(&ctx.project, &sealed)?);
+                        s.records[i].changes = changes;
+                        s.records[i].findings = reval_findings;
+                        s.blocked = false;
+                        db.save(&s)?;
+                        recorded_amendment = Some(amendment);
+                    }
+                }
+            }
+            if !issues.is_empty() {
+                return Err(AgentError::from_issues(issues));
+            }
+        }
         CloseAction::Abandon => {
-            require_err(assignment.is_none(), || {
-                AgentError::hint("state", "abandon targets the batch ID, not an assignment")
-            })?;
-            require_err(s.blocked, || {
-                AgentError::with_hint(
-                    "state",
-                    format!(
-                        "batch '{}' is in state '{}', not 'blocked'",
-                        s.plan.batch,
-                        s.phase()
-                    ),
-                    "call mr_close (action: block) first, then abandon with native_settled and reason",
-                )
-            })?;
-            let a = approval_check(approval.ok_or("schema")?, &s)?;
+            if assignment.is_some() {
+                issues.push(
+                    ValidationIssue::error(
+                        "state",
+                        "abandon targets the batch ID, not an assignment",
+                    )
+                    .with_hint("abandon targets the batch ID, not an assignment"),
+                );
+            }
+            if !s.blocked {
+                issues.push(
+                    ValidationIssue::error(
+                        "state",
+                        format!(
+                            "batch '{}' is in state '{}', not 'blocked'",
+                            s.plan.batch,
+                            s.phase()
+                        ),
+                    )
+                    .with_hint("call mr_close (action: block) first, then abandon with native_settled and reason"),
+                );
+            }
+            let a = approval.ok_or("schema")?;
+            collect_approval_issues(&a, &s, &mut issues);
+            if !issues.is_empty() {
+                return Err(AgentError::from_issues(issues));
+            }
             s.acceptance = Some(a);
             s.closed = true;
             db.save(&s)?;
         }
         CloseAction::AcceptSettled => {
-            require_err(assignment.is_none(), || {
-                AgentError::hint(
-                    "state",
-                    "accept_settled targets the batch ID, not an assignment",
-                )
-            })?;
-            require_err(s.blocked, || {
-                AgentError::with_hint(
-                    "state",
-                    format!(
-                        "batch '{}' is not blocked (state '{}')",
-                        s.plan.batch,
-                        s.phase()
-                    ),
-                    "use 'accept' for verified batches; 'accept_settled' is only for blocked batches with settled prefix tasks",
-                )
-            })?;
-            require_err(s.cursor > 0 && s.cursor < s.plan.tasks.len(), || {
-                AgentError::with_hint(
-                    "state",
-                    format!(
-                        "batch '{}' has cursor {} of {} tasks",
-                        s.plan.batch,
-                        s.cursor,
-                        s.plan.tasks.len()
-                    ),
-                    "accept_settled requires at least one settled prefix task and at least one remaining unsettled task; otherwise use 'abandon'",
-                )
-            })?;
-            require_err(
-                (0..s.cursor).all(|k| {
-                    s.records.get(k).is_some_and(|r| {
-                        r.settled_at.is_some() && r.findings.iter().all(Finding::is_info)
-                    })
-                }),
-                || {
-                    AgentError::detail(
-                        "acceptance",
-                        "settled prefix has missing settlement or non-info findings",
-                    )
-                },
-            )?;
-            require_err(
-                (s.cursor..s.records.len())
-                    .all(|k| s.records[k].submitted.is_none() && s.records[k].settled_at.is_none()),
-                || {
-                    AgentError::detail(
+            if assignment.is_some() {
+                issues.push(
+                    ValidationIssue::error(
                         "state",
-                        "trailing unsettled task already has a submission or settlement record",
+                        "accept_settled targets the batch ID, not an assignment",
                     )
-                },
-            )?;
-            let a = approval_check(approval.ok_or("schema")?, &s)?;
-            require_err(a.checks_passed && a.scope_reviewed, || {
-                AgentError::with_hint(
-                    "review",
-                    "accept_settled requires both scope_reviewed and checks_passed",
-                    "complete independent review and pass native_settled, scope_reviewed, checks_passed, and reason",
-                )
-            })?;
+                    .with_hint("accept_settled targets the batch ID, not an assignment"),
+                );
+            }
+            if !s.blocked {
+                issues.push(
+                    ValidationIssue::error(
+                        "state",
+                        format!(
+                            "batch '{}' is not blocked (state '{}')",
+                            s.plan.batch,
+                            s.phase()
+                        ),
+                    )
+                    .with_hint("use 'accept' for verified batches; 'accept_settled' is only for blocked batches with settled prefix tasks"),
+                );
+            }
+            if !(s.cursor > 0 && s.cursor < s.plan.tasks.len()) {
+                issues.push(
+                    ValidationIssue::error(
+                        "state",
+                        format!(
+                            "batch '{}' has cursor {} of {} tasks",
+                            s.plan.batch,
+                            s.cursor,
+                            s.plan.tasks.len()
+                        ),
+                    )
+                    .with_hint("accept_settled requires at least one settled prefix task and at least one remaining unsettled task; otherwise use 'abandon'"),
+                );
+            }
+            if !(0..s.cursor).all(|k| {
+                s.records.get(k).is_some_and(|r| {
+                    r.settled_at.is_some() && r.findings.iter().all(Finding::is_info)
+                })
+            }) {
+                issues.push(ValidationIssue::error(
+                    "acceptance",
+                    "settled prefix has missing settlement or non-info findings",
+                ));
+            }
+            if !(s.cursor..s.records.len())
+                .all(|k| s.records[k].submitted.is_none() && s.records[k].settled_at.is_none())
+            {
+                issues.push(ValidationIssue::error(
+                    "state",
+                    "trailing unsettled task already has a submission or settlement record",
+                ));
+            }
+            let a = approval.ok_or("schema")?;
+            collect_approval_issues(&a, &s, &mut issues);
+            if !(a.checks_passed && a.scope_reviewed) {
+                issues.push(
+                    ValidationIssue::error(
+                        "review",
+                        "accept_settled requires both scope_reviewed and checks_passed",
+                    )
+                    .with_hint("complete independent review and pass native_settled, scope_reviewed, checks_passed, and reason"),
+                );
+            }
             let current = head_in(&ctx.project)?;
             let staged = !git_in(
                 &ctx.project,
@@ -2042,24 +3458,30 @@ pub fn close(
             )?
             .is_empty();
             let files = snapshot_in(&ctx.project)?;
+            let settled_scope = scope::effective_tasks(&s, s.cursor);
             let generated_only = files == s.base
-                || scope::only_generated_drift(&s.plan, &s.plan.tasks[..s.cursor], &s.base, &files);
-            require_err(generated_only && !staged, || {
-                AgentError::with_hint(
-                    "drift",
-                    "checkout drifted after the last settled task or has staged changes",
-                    "inspect diff via mr_review and revert or use 'abandon'",
-                )
-            })?;
-            s.base = files;
+                || scope::only_generated_drift(&s.plan, &settled_scope, &s.base, &files);
+            if !generated_only || staged {
+                issues.push(
+                    ValidationIssue::critical(
+                        "drift",
+                        "checkout drifted after the last settled task or has staged changes",
+                    )
+                    .with_hint("inspect diff via mr_review and revert or use 'abandon'"),
+                );
+            }
             let head_ok = current == s.head
                 || (clean_in(&ctx.project)? && is_ancestor_in(&ctx.project, &s.head, &current)?);
-            require_err(head_ok, || {
-                AgentError::detail(
+            if !head_ok {
+                issues.push(ValidationIssue::error(
                     "acceptance",
                     "HEAD diverged from batch baseline without clean ancestor commit",
-                )
-            })?;
+                ));
+            }
+            if !issues.is_empty() {
+                return Err(AgentError::from_issues(issues));
+            }
+            s.base = files;
             s.head = current;
             s.acceptance = Some(a);
             s.partial_acceptance = true;
@@ -2067,16 +3489,28 @@ pub fn close(
             db.save(&s)?;
         }
         CloseAction::Block => {
-            require(!s.blocked, "blocked")?;
-            require(
-                assignment.is_none_or(|j| s.active().any(|k| k == j)),
-                "inactive",
-            )?;
+            if s.blocked {
+                issues.push(ValidationIssue::error(
+                    "blocked",
+                    "batch is already blocked",
+                ));
+            }
+            if !assignment.is_none_or(|j| s.active().any(|k| k == j)) {
+                issues.push(ValidationIssue::error(
+                    "inactive",
+                    "target assignment is not active",
+                ));
+            }
+            if !issues.is_empty() {
+                return Err(AgentError::from_issues(issues));
+            }
             s.blocked = true;
             db.save(&s)?;
         }
         CloseAction::Approve | CloseAction::Accept => {
-            require(!s.blocked, "blocked")?;
+            if s.blocked {
+                issues.push(ValidationIssue::critical("blocked", "batch is blocked"));
+            }
             let current = head_in(&ctx.project)?;
             let staged = !git_in(
                 &ctx.project,
@@ -2084,46 +3518,96 @@ pub fn close(
             )?
             .is_empty();
             let files = snapshot_in(&ctx.project)?;
-            let a = approval_check(approval.ok_or("schema")?, &s)?;
+            let a = approval.ok_or("schema")?;
+            collect_approval_issues(&a, &s, &mut issues);
+            let settled_scope = scope::effective_tasks(&s, s.cursor);
             let generated_only = files == s.base
-                || scope::only_generated_drift(&s.plan, &s.plan.tasks[..s.cursor], &s.base, &files);
-            require(
-                a.checks_passed && a.scope_reviewed && generated_only && !staged,
-                "review",
-            )?;
-            s.base = files;
+                || scope::only_generated_drift(&s.plan, &settled_scope, &s.base, &files);
+            if !a.scope_reviewed {
+                issues.push(
+                    ValidationIssue::error("review", "scope_reviewed must be true")
+                        .with_field("scope_reviewed"),
+                );
+            }
+            if !a.checks_passed {
+                issues.push(
+                    ValidationIssue::error("review", "checks_passed must be true")
+                        .with_field("checks_passed"),
+                );
+            }
+            if !generated_only || staged {
+                issues.push(ValidationIssue::critical(
+                    "review",
+                    "checkout drifted or has staged changes; resolve before closing",
+                ));
+            }
             let i = s.cursor;
             if action == CloseAction::Approve {
-                let j = assignment.ok_or("assignment")?;
-                require(
-                    s.phase() == "review_required"
-                        && s.pending().contains(&s.plan.tasks[j].id.as_str()),
-                    "dependency",
-                )?;
+                match assignment {
+                    None => issues.push(
+                        ValidationIssue::error("assignment", "approve requires assignment")
+                            .with_field("assignment"),
+                    ),
+                    Some(j) => {
+                        if !(s.phase() == "review_required"
+                            && s.pending().contains(&s.plan.tasks[j].id.as_str()))
+                        {
+                            issues.push(ValidationIssue::error(
+                                "dependency",
+                                "assignment is not awaiting Architect dependency approval",
+                            ));
+                        } else {
+                            let committed = s.plan.tasks[i]
+                                .dependencies
+                                .iter()
+                                .any(|(id, k)| *id == s.plan.tasks[j].id && k == "committed");
+                            if committed {
+                                if !(current != s.head
+                                    && clean_in(&ctx.project)?
+                                    && git_in(&ctx.project, &["rev-parse", "HEAD^"])?.trim()
+                                        == s.head)
+                                {
+                                    issues.push(ValidationIssue::error(
+                                        "commit",
+                                        "committed dependency requires a clean commit directly atop baseline",
+                                    ));
+                                }
+                            } else if current != s.head {
+                                issues.push(ValidationIssue::error(
+                                    "baseline",
+                                    "HEAD moved unexpectedly before non-committed approval",
+                                ));
+                            }
+                        }
+                    }
+                }
+                if !issues.is_empty() {
+                    return Err(AgentError::from_issues(issues));
+                }
+                let j = assignment.expect("validated assignment");
                 let committed = s.plan.tasks[i]
                     .dependencies
                     .iter()
                     .any(|(id, k)| *id == s.plan.tasks[j].id && k == "committed");
+                s.base = files;
                 if committed {
-                    require(
-                        current != s.head
-                            && clean_in(&ctx.project)?
-                            && git_in(&ctx.project, &["rev-parse", "HEAD^"])?.trim() == s.head,
-                        "commit",
-                    )?;
                     s.head = current;
-                } else {
-                    require(current == s.head, "baseline")?;
                 }
                 s.records[j].approved.insert(s.plan.tasks[i].id.clone(), a);
             } else {
                 let head_ok = current == s.head
                     || (clean_in(&ctx.project)?
                         && is_ancestor_in(&ctx.project, &s.head, &current)?);
-                require(
-                    assignment.is_none() && s.phase() == "verified" && head_ok,
-                    "acceptance",
-                )?;
+                if !(assignment.is_none() && s.phase() == "verified" && head_ok) {
+                    issues.push(ValidationIssue::error(
+                        "acceptance",
+                        "accept requires batch ID, verified state, and valid HEAD ancestry",
+                    ));
+                }
+                if !issues.is_empty() {
+                    return Err(AgentError::from_issues(issues));
+                }
+                s.base = files;
                 s.head = current;
                 s.acceptance = Some(a);
                 s.closed = true;
@@ -2135,5 +3619,6 @@ pub fn close(
         ok: true,
         schema: SCHEMA,
         summary: summary(&s),
+        amendment: recorded_amendment,
     })
 }

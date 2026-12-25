@@ -90,7 +90,8 @@ try {
         'tests/offline/diagnostics.py',
         'tests/offline/skills_cli.py',
         'tests/offline/mcp_contract.py',
-        'tests/offline/v33_acceptance.py'
+        'tests/offline/v33_acceptance.py',
+        'tests/offline/v34_acceptance.py'
     )
     foreach ($suite in $offlineSuites) {
         Invoke-PythonSuite $suite

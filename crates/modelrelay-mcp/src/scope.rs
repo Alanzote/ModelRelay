@@ -1,7 +1,7 @@
 use crate::{
     Result,
-    contract::{Plan, Task, identifier},
-    engine::{AgentError, AgentResult, digest_in, require_err},
+    contract::{Plan, State, Task, identifier, validate_override},
+    engine::{AgentError, AgentResult, ValidationIssue, digest_in},
     git_input_in, regular_in, require, safe,
 };
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ use std::{
     path::Path,
 };
 
-#[derive(Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Grant {
     pub path: String,
@@ -19,7 +19,7 @@ pub struct Grant {
     pub predicate: Option<String>,
 }
 
-#[derive(Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Workspace {
     pub path: String,
@@ -29,9 +29,9 @@ pub struct Workspace {
 
 #[derive(Deserialize, Serialize, PartialEq, Clone)]
 pub struct Entry {
-    hash: String,
-    ignored: bool,
-    mode: u32,
+    pub(crate) hash: String,
+    pub(crate) ignored: bool,
+    pub(crate) mode: u32,
 }
 
 impl Entry {
@@ -42,132 +42,265 @@ impl Entry {
 
 pub type Snapshot = BTreeMap<String, Entry>;
 
-fn under(path: &str, dir: &str) -> bool {
+pub fn under(path: &str, dir: &str) -> bool {
     path.eq_ignore_ascii_case(dir)
         || path
             .to_ascii_lowercase()
             .starts_with(&(dir.to_ascii_lowercase() + "/"))
 }
 
-fn op(s: &str) -> bool {
+pub fn valid_op(s: &str) -> bool {
     matches!(s, "modify" | "create" | "delete")
 }
 
-pub fn validate_in(project: &Path, plan: &Plan, files: &Snapshot) -> AgentResult<()> {
+pub fn tracked_only(files: &Snapshot) -> Snapshot {
+    files
+        .iter()
+        .filter(|(_, e)| !e.ignored)
+        .map(|(p, e)| (p.clone(), e.clone()))
+        .collect()
+}
+
+/// Build the effective `Task` view for assignment `i`, combining the immutable frozen plan task
+/// with any Architect-authorized `ScopeAmendment` workspaces for `task_id`.
+pub fn effective_task(s: &State, i: usize) -> Task {
+    effective_task_with(s, i, &[])
+}
+
+pub fn effective_task_with(s: &State, i: usize, extra_workspaces: &[Workspace]) -> Task {
+    let mut t = s.plan.tasks[i].clone();
+    for amendment in s.amendments.iter().filter(|a| a.task_id == t.id) {
+        merge_workspaces(&mut t.workspaces, &amendment.workspaces);
+    }
+    merge_workspaces(&mut t.workspaces, extra_workspaces);
+    t
+}
+
+pub fn effective_tasks(s: &State, up_to: usize) -> Vec<Task> {
+    (0..up_to.min(s.plan.tasks.len()))
+        .map(|k| effective_task(s, k))
+        .collect()
+}
+
+fn merge_workspaces(dest: &mut Vec<Workspace>, incoming: &[Workspace]) {
+    for w in incoming {
+        if let Some(existing) = dest
+            .iter_mut()
+            .find(|e| e.path.eq_ignore_ascii_case(&w.path) && e.kind == w.kind)
+        {
+            for op in &w.ops {
+                if !existing.ops.iter().any(|o| o == op) {
+                    existing.ops.push(op.clone());
+                }
+            }
+        } else {
+            dest.push(w.clone());
+        }
+    }
+}
+
+/// Validate a workspace declaration against `protected` paths and local filesystem safety.
+pub fn validate_workspace_decl(
+    project: &Path,
+    protected: &[String],
+    w: &Workspace,
+) -> std::result::Result<(), &'static str> {
+    if !safe(&w.path)
+        || !matches!(w.kind.as_str(), "generated" | "research")
+        || w.ops.is_empty()
+        || !w.ops.iter().all(|o| valid_op(o))
+        || protected
+            .iter()
+            .any(|p| under(p, &w.path) || under(&w.path, p))
+    {
+        return Err("workspace");
+    }
+    regular_in(project, &format!("{}/.probe", w.path))
+}
+
+/// Collect ALL validation blockers across the entire plan in a single non-mutating pass.
+pub fn collect_plan_issues(project: &Path, plan: &Plan, files: &Snapshot) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
     for p in &plan.protected {
-        require_err(safe(p) && files.keys().any(|k| under(k, p)), || {
-            AgentError::detail(
-                "protected_input",
-                format!("protected path '{p}' is invalid or missing from baseline"),
-            )
-        })?;
+        if !(safe(p) && files.keys().any(|k| under(k, p))) {
+            issues.push(
+                ValidationIssue::error(
+                    "protected_input",
+                    format!("protected path '{p}' is invalid or missing from baseline"),
+                )
+                .with_path(p),
+            );
+        }
     }
     let mut seen = BTreeSet::new();
     let mut ids = BTreeSet::new();
     let mut available: BTreeSet<_> = files.keys().cloned().collect();
     let mut owners = BTreeMap::new();
     for t in &plan.tasks {
-        require(
-            identifier(&t.id)
-                && ids.insert(t.id.to_ascii_lowercase())
-                && !t.objective.trim().is_empty()
-                && t.estimate > 0
-                && t.attempts == 1,
-            "task",
-        )?;
+        let tid = t.id.as_str();
+        if !(identifier(tid)
+            && ids.insert(tid.to_ascii_lowercase())
+            && !t.objective.trim().is_empty()
+            && t.estimate > 0
+            && t.attempts == 1)
+        {
+            issues.push(
+                ValidationIssue::error(
+                    "task",
+                    format!("task '{tid}': invalid id, duplicate id, empty objective, estimate <= 0, or attempts != 1"),
+                )
+                .with_task(tid),
+            );
+        }
+        if let Some(ref ov) = t.route_override
+            && let Err(msg) = validate_override(ov)
+        {
+            issues.push(
+                ValidationIssue::error("override", format!("task {tid}: {msg}"))
+                    .with_task(tid)
+                    .with_field("override"),
+            );
+        }
         if t.read_only {
-            require_err(
-                t.operations.is_empty() && t.needs.is_empty() && t.workspaces.is_empty(),
-                || {
-                    AgentError::with_hint(
+            if !(t.operations.is_empty() && t.needs.is_empty() && t.workspaces.is_empty()) {
+                issues.push(
+                    ValidationIssue::error(
                         "read_only",
                         format!(
-                            "task {}: readOnly tasks must have empty operations, needs and workspaces",
-                            t.id
+                            "task {tid}: readOnly tasks must have empty operations, needs and workspaces"
                         ),
-                        "remove operations/needs/workspaces or set readOnly: false",
                     )
-                },
-            )?;
-        } else {
-            require_err(!t.operations.is_empty(), || {
-                AgentError::detail(
+                    .with_task(tid)
+                    .with_hint("remove operations/needs/workspaces or set readOnly: false"),
+                );
+            }
+        } else if t.operations.is_empty() {
+            issues.push(
+                ValidationIssue::error(
                     "requirements",
-                    format!(
-                        "task {}: non-readOnly task requires at least one operation",
-                        t.id
-                    ),
+                    format!("task {tid}: non-readOnly task requires at least one operation"),
                 )
-            })?;
+                .with_task(tid)
+                .with_field("operations"),
+            );
         }
-        require(
-            t.needs.iter().all(|v| !v.trim().is_empty())
-                && t.needs.iter().collect::<BTreeSet<_>>().len() == t.needs.len(),
-            "requirements",
-        )?;
-        for names in [&t.checks, &t.deliverables] {
-            require(
-                !names.is_empty()
-                    && names.iter().all(|v| !v.trim().is_empty())
-                    && names.iter().collect::<BTreeSet<_>>().len() == names.len(),
-                "requirements",
-            )?;
+        if !(t.needs.iter().all(|v| !v.trim().is_empty())
+            && t.needs.iter().collect::<BTreeSet<_>>().len() == t.needs.len())
+        {
+            issues.push(
+                ValidationIssue::error(
+                    "requirements",
+                    format!("task {tid}: needs must contain unique non-empty paths"),
+                )
+                .with_task(tid)
+                .with_field("needs"),
+            );
+        }
+        for (field, names) in [("checks", &t.checks), ("deliverables", &t.deliverables)] {
+            if !(!names.is_empty()
+                && names.iter().all(|v| !v.trim().is_empty())
+                && names.iter().collect::<BTreeSet<_>>().len() == names.len())
+            {
+                issues.push(
+                    ValidationIssue::error(
+                        "requirements",
+                        format!(
+                            "task {tid}: {field} must be non-empty with unique non-empty names"
+                        ),
+                    )
+                    .with_task(tid)
+                    .with_field(field),
+                );
+            }
         }
         // The submitted order is a topological order, never infer missing edges.
         let mut edges = BTreeSet::new();
         for (id, kind) in &t.dependencies {
-            require_err(
-                edges.insert(id)
-                    && seen.contains(id)
-                    && matches!(
-                        kind.as_str(),
-                        "completed" | "verified" | "accepted" | "committed" | "decision"
-                    ),
-                || {
-                    AgentError::with_hint(
+            if !(edges.insert(id)
+                && seen.contains(id)
+                && matches!(
+                    kind.as_str(),
+                    "completed" | "verified" | "accepted" | "committed" | "decision"
+                ))
+            {
+                issues.push(
+                    ValidationIssue::error(
                         "dependency",
-                        format!(
-                            "task {}: invalid, duplicate or out-of-order dependency ({id}, {kind})",
-                            t.id
-                        ),
-                        "dependencies must be unique [earlierTaskId, kind] pairs in topological order",
+                        format!("task {tid}: invalid, duplicate or out-of-order dependency ({id}, {kind})"),
                     )
-                },
-            )?;
+                    .with_task(tid)
+                    .with_field("dependencies")
+                    .with_hint("dependencies must be unique [earlierTaskId, kind] pairs in topological order"),
+                );
+            }
         }
         seen.insert(t.id.clone());
         let mut paths = BTreeSet::new();
-        require(t.milestones.iter().all(|m| identifier(m)), "milestone")?;
+        if !t.milestones.iter().all(|m| identifier(m)) {
+            issues.push(
+                ValidationIssue::error(
+                    "milestone",
+                    format!("task {tid}: invalid milestone identifier"),
+                )
+                .with_task(tid)
+                .with_field("milestones"),
+            );
+        }
         for g in &t.operations {
-            require(
-                safe(&g.path)
-                    && paths.insert(g.path.to_ascii_lowercase())
-                    && op(&g.op)
-                    && g.predicate.as_ref().is_none_or(|p| !p.trim().is_empty()),
-                "grant",
-            )?;
-            regular_in(project, &g.path)?;
-            if let Some(prior) = owners.insert(g.path.to_ascii_lowercase(), &t.id) {
-                require_err(t.dependencies.iter().any(|(name, _)| name == prior), || {
-                    AgentError::with_hint(
+            let valid_grant = safe(&g.path)
+                && paths.insert(g.path.to_ascii_lowercase())
+                && valid_op(&g.op)
+                && g.predicate.as_ref().is_none_or(|p| !p.trim().is_empty());
+            if !valid_grant {
+                issues.push(
+                    ValidationIssue::error(
+                        "grant",
+                        format!("task {tid}: invalid or duplicate grant for '{}'", g.path),
+                    )
+                    .with_task(tid)
+                    .with_path(&g.path),
+                );
+                continue;
+            }
+            if let Err(code) = regular_in(project, &g.path) {
+                issues.push(
+                    ValidationIssue::error(
+                        code,
+                        format!("task {tid}: unsafe or symlinked grant path '{}'", g.path),
+                    )
+                    .with_task(tid)
+                    .with_path(&g.path),
+                );
+            }
+            if let Some(prior) = owners.insert(g.path.to_ascii_lowercase(), &t.id)
+                && !t.dependencies.iter().any(|(name, _)| name == prior)
+            {
+                issues.push(
+                    ValidationIssue::error(
                         "undeclared_overlap",
                         format!(
-                            "task {} overlaps {} on {} without declaring a dependency on {}",
-                            t.id, prior, g.path, prior
+                            "task {tid} overlaps {prior} on {} without declaring a dependency on {prior}",
+                            g.path
                         ),
-                        "add [priorTaskId, \"completed\"] (or \"verified\") to dependencies",
                     )
-                })?;
+                    .with_task(tid)
+                    .with_path(&g.path)
+                    .with_hint("add [priorTaskId, \"completed\"] (or \"verified\") to dependencies"),
+                );
             }
-            require_err((g.op == "create") != available.contains(&g.path), || {
-                AgentError::detail(
-                    "operation",
-                    format!(
-                        "task {}: operation '{}' conflicts with baseline existence of {}",
-                        t.id, g.op, g.path
-                    ),
-                )
-            })?;
+            if (g.op == "create") == available.contains(&g.path) {
+                issues.push(
+                    ValidationIssue::error(
+                        "operation",
+                        format!(
+                            "task {tid}: operation '{}' conflicts with baseline existence of {}",
+                            g.op, g.path
+                        ),
+                    )
+                    .with_task(tid)
+                    .with_path(&g.path),
+                );
+            }
             if t.needs.contains(&g.path) {
                 if g.op == "delete" {
                     available.remove(&g.path);
@@ -175,59 +308,76 @@ pub fn validate_in(project: &Path, plan: &Plan, files: &Snapshot) -> AgentResult
                     available.insert(g.path.clone());
                 }
             }
-            require_err(!plan.protected.iter().any(|p| under(&g.path, p)), || {
-                AgentError::detail(
-                    "protected",
-                    format!("task {}: operation on protected path {}", t.id, g.path),
-                )
-            })?;
-        }
-        require(
-            t.preview_paths.len() <= 8
-                && t.preview_paths
-                    .iter()
-                    .all(|p| safe(p) && t.operations.iter().any(|g| g.path == *p)),
-            "preview_paths",
-        )?;
-        for w in &t.workspaces {
-            require_err(
-                safe(&w.path)
-                    && matches!(w.kind.as_str(), "generated" | "research")
-                    && !w.ops.is_empty()
-                    && w.ops.iter().all(|o| op(o))
-                    && !plan
-                        .protected
-                        .iter()
-                        .any(|p| under(p, &w.path) || under(&w.path, p)),
-                || {
-                    AgentError::with_hint(
-                        "workspace",
-                        format!(
-                            "task {}: invalid workspace declaration for {}",
-                            t.id, w.path
-                        ),
-                        "workspace path must be relative and non-protected, kind must be 'generated' or 'research', and ops must be a non-empty subset of create|modify|delete",
+            if plan.protected.iter().any(|p| under(&g.path, p)) {
+                issues.push(
+                    ValidationIssue::error(
+                        "protected",
+                        format!("task {tid}: operation on protected path {}", g.path),
                     )
-                },
-            )?;
-            regular_in(project, &format!("{}/.probe", w.path))?;
+                    .with_task(tid)
+                    .with_path(&g.path),
+                );
+            }
         }
-        require_err(
-            t.needs
+        if !(t.preview_paths.len() <= 8
+            && t.preview_paths
                 .iter()
-                .all(|p| t.operations.iter().any(|g| g.path == *p)),
-            || {
-                AgentError::detail(
-                    "missing_grant",
-                    format!(
-                        "task {}: every path in needs must appear in operations",
-                        t.id
-                    ),
+                .all(|p| safe(p) && t.operations.iter().any(|g| g.path == *p)))
+        {
+            issues.push(
+                ValidationIssue::error(
+                    "preview_paths",
+                    format!("task {tid}: previewPaths must have <= 8 granted paths"),
                 )
-            },
-        )?;
+                .with_task(tid)
+                .with_field("previewPaths"),
+            );
+        }
+        for w in &t.workspaces {
+            if let Err(code) = validate_workspace_decl(project, &plan.protected, w) {
+                let issue = if code == "workspace" {
+                    ValidationIssue::error(
+                        "workspace",
+                        format!("task {tid}: invalid workspace declaration for {}", w.path),
+                    )
+                    .with_hint("workspace path must be relative and non-protected, kind must be 'generated' or 'research', and ops must be a non-empty subset of create|modify|delete")
+                } else {
+                    ValidationIssue::error(
+                        code,
+                        format!(
+                            "task {tid}: unsafe or symlinked workspace path '{}'",
+                            w.path
+                        ),
+                    )
+                };
+                issues.push(issue.with_task(tid).with_path(&w.path));
+            }
+        }
+        if !t
+            .needs
+            .iter()
+            .all(|p| t.operations.iter().any(|g| g.path == *p))
+        {
+            issues.push(
+                ValidationIssue::error(
+                    "missing_grant",
+                    format!("task {tid}: every path in needs must appear in operations"),
+                )
+                .with_task(tid)
+                .with_field("needs"),
+            );
+        }
     }
-    Ok(())
+    issues
+}
+
+pub fn validate_in(project: &Path, plan: &Plan, files: &Snapshot) -> AgentResult<()> {
+    let issues = collect_plan_issues(project, plan, files);
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(AgentError::from_issues(issues))
+    }
 }
 
 pub fn undeclared_ignored_dirs(plan: &Plan, files: &Snapshot) -> Vec<String> {

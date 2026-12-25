@@ -416,7 +416,10 @@ class Pillar1McpAndAgentFallback(unittest.TestCase):
             self.assertEqual(wave["capacityVerified"], True)
             self.assertNotIn("capacity", wave)
             a1, a2 = wave["assignments"]
-            self.assertEqual(set(a1["dispatch"].keys()), {"role", "brief"})
+            self.assertEqual(
+                set(a1["dispatch"].keys()),
+                {"role", "skill", "skillHash", "route", "isolation", "brief"},
+            )
             self.assertNotIn("permit", a1)
             self.assertNotIn("permit", a2)
             self.assertTrue(Path(a1["permitFile"]).is_file())

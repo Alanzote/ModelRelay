@@ -12,6 +12,102 @@ fn once() -> u32 {
     1
 }
 
+/// Optional user-authorized cloud-assist route override on a single Developer or Research task.
+/// Local-first by default: Coordinators remain local and overrides preserve full MCP verification.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RouteOverride {
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl RouteOverride {
+    pub fn canonical_route(&self) -> String {
+        format!("{}/{}", self.provider, self.model)
+    }
+}
+
+pub fn validate_override(ov: &RouteOverride) -> std::result::Result<(), &'static str> {
+    let valid_provider = (1..=64).contains(&ov.provider.len())
+        && ov
+            .provider
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if !valid_provider {
+        return Err("override.provider must be 1..=64 safe ASCII characters");
+    }
+    let valid_model = (1..=128).contains(&ov.model.len())
+        && ov
+            .model
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'"'));
+    if !valid_model {
+        return Err("override.model must be 1..=128 non-whitespace ASCII characters");
+    }
+    if ov.options.len() > 16 {
+        return Err("override.options cannot exceed 16 keys");
+    }
+    for key in ov.options.keys() {
+        if !(1..=64).contains(&key.len())
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err("override.options contains an invalid key");
+        }
+    }
+    if serde_json::to_vec(&ov.options).is_ok_and(|b| b.len() > 4096) {
+        return Err("override.options exceeds 4096-byte bound");
+    }
+    if let Some(ref reason) = ov.reason {
+        let trimmed = reason.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 240
+            || !trimmed.bytes().all(|b| (0x20..=0x7e).contains(&b))
+        {
+            return Err("override.reason must be 1..=240 printable ASCII characters");
+        }
+    }
+    Ok(())
+}
+
+/// Immutable Architect-authorized audit record approving omitted `generated` or `research`
+/// workspaces/operations without mutating the frozen `Plan`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ScopeAmendment {
+    pub plan_hash: String,
+    pub batch: String,
+    pub task_id: String,
+    pub revision: u32,
+    pub timestamp: u64,
+    pub reason: String,
+    pub findings: Vec<Finding>,
+    pub workspaces: Vec<Workspace>,
+    pub paths: Vec<String>,
+    pub operations: Vec<String>,
+    pub file_hashes: BTreeMap<String, String>,
+    pub revalidation_outcome: String,
+}
+
+/// Immutable audit record for a pre-`READY` child failure replaced by the Coordinator.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FailedAttempt {
+    pub attempt: u32,
+    pub native_id: String,
+    pub child_id: String,
+    pub permit_digest: String,
+    pub events: Vec<String>,
+    pub reason: String,
+    pub timestamp: u64,
+    pub revoked_at: u64,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
@@ -46,6 +142,8 @@ pub struct Task {
     pub milestones: Vec<String>,
     #[serde(default)]
     pub preview_paths: Vec<String>,
+    #[serde(default, rename = "override", skip_serializing_if = "Option::is_none")]
+    pub route_override: Option<RouteOverride>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -253,6 +351,12 @@ pub struct Record {
     pub findings: Vec<Finding>,
     pub approved: BTreeMap<String, Approval>,
     pub scratch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_submission: Option<Submission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_submitted_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_attempts: Vec<FailedAttempt>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -269,6 +373,10 @@ pub struct State {
     pub partial_acceptance: bool,
     pub acceptance: Option<Approval>,
     pub head: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_base: Option<Snapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub amendments: Vec<ScopeAmendment>,
 }
 
 impl State {
@@ -284,6 +392,30 @@ impl State {
         &self.records[i].skill_hash
     }
 
+    pub fn expected_route(&self, i: usize) -> String {
+        self.plan.tasks[i]
+            .route_override
+            .as_ref()
+            .map(RouteOverride::canonical_route)
+            .unwrap_or_else(|| "modelrelay/developer".to_owned())
+    }
+
+    pub fn identity_used(&self, native_id: &str, child_id: &str) -> bool {
+        self.records.iter().any(|rec| {
+            let in_receipt = rec.receipt.as_ref().is_some_and(|v| {
+                [&v.native_id, &v.child_id]
+                    .iter()
+                    .any(|id| **id == native_id || **id == child_id)
+            });
+            let in_failed = rec.failed_attempts.iter().any(|fa| {
+                [&fa.native_id, &fa.child_id]
+                    .iter()
+                    .any(|id| **id == native_id || **id == child_id)
+            });
+            in_receipt || in_failed
+        })
+    }
+
     pub fn assignment_phase(&self, i: usize) -> &'static str {
         let r = &self.records[i];
         if r.settled_at.is_some() {
@@ -295,14 +427,21 @@ impl State {
         }
     }
 
-    // Plans are topologically ordered and every assignment uses the fixed Developer route.
+    // Plans are topologically ordered. Cloud-override tasks consume 0 local GPU slots.
     pub fn eligible(&self, slots: usize) -> bool {
         let Some(next) = self.plan.tasks.get(self.records.len()) else {
             return false;
         };
+        let active_count = self.active().count();
+        let active_local = self
+            .active()
+            .filter(|&i| self.plan.tasks[i].route_override.is_none())
+            .count();
+        let next_local = usize::from(next.route_override.is_none());
         !self.closed
             && !self.blocked
-            && self.active().count() < slots
+            && active_count < 2
+            && (next_local == 0 || active_local + next_local <= slots)
             && self.active().all(|i| {
                 self.records[i].allow_pair && (next.read_only || self.plan.tasks[i].read_only)
             })
@@ -404,15 +543,13 @@ pub fn scope_finding(t: &Task, files: &Snapshot, c: &Delta) -> Option<Finding> {
     }
 }
 
-pub fn inspect(
-    s: &State,
-    i: usize,
+pub fn inspect_task(
+    t: &Task,
     files: &Snapshot,
     changes: &[Delta],
     sub: &Submission,
 ) -> Vec<Finding> {
     let mut f = vec![];
-    let t = &s.plan.tasks[i];
     if sub.outcome.trim().is_empty() {
         f.push(finding("outcome"))
     }
@@ -466,29 +603,51 @@ pub fn inspect(
     f
 }
 
+pub fn inspect(
+    s: &State,
+    i: usize,
+    files: &Snapshot,
+    changes: &[Delta],
+    sub: &Submission,
+) -> Vec<Finding> {
+    let eff = crate::scope::effective_task(s, i);
+    inspect_task(&eff, files, changes, sub)
+}
+
+pub fn valid_native_identity(s: &State, native_id: &str, child_id: &str) -> bool {
+    let n = native_id.trim();
+    let c = child_id.trim();
+    !n.is_empty()
+        && !c.is_empty()
+        && n != c
+        && !n.starts_with("ses_")
+        && !c.starts_with("ses_")
+        && !s.identity_used(native_id, child_id)
+}
+
 pub fn receipt_findings(s: &State, i: usize, r: &Receipt, now: u64) -> Vec<Finding> {
     let mut f = vec![];
     let a = s.records[i].activated;
     if r.hash != s.skill(i) {
         f.push(finding("skill_hash"))
     }
-    if r.route != "modelrelay/developer" || r.events != ["HASH", "READY", "WORK", "DONE"] {
-        f.push(finding("receipt"))
+    let expected_route = s.expected_route(i);
+    if r.route != expected_route {
+        f.push(Finding::error_reason(
+            "receipt",
+            format!(
+                "route '{}' does not match expected '{expected_route}'",
+                r.route
+            ),
+        ));
     }
-    if r.child_id.trim() == r.native_id.trim()
-        || r.child_id.starts_with("ses_")
-        || r.native_id.starts_with("ses_")
-        || r.child_id.trim().is_empty()
-        || r.native_id.trim().is_empty()
-        || s.records
-            .iter()
-            .filter_map(|v| v.receipt.as_ref())
-            .any(|v| {
-                [&v.native_id, &v.child_id]
-                    .iter()
-                    .any(|id| **id == r.native_id || **id == r.child_id)
-            })
-    {
+    if r.events != ["HASH", "READY", "WORK", "DONE"] {
+        f.push(Finding::error_reason(
+            "receipt",
+            "events must be ['HASH','READY','WORK','DONE']",
+        ));
+    }
+    if !valid_native_identity(s, &r.native_id, &r.child_id) {
         f.push(finding("native_identity"))
     }
     let Some(end) = s.records[i].submitted_at else {
@@ -529,6 +688,7 @@ mod tests {
             facts: vec![],
             milestones: vec![],
             preview_paths: vec![],
+            route_override: None,
         };
         let mut s = State {
             plan: Plan {
@@ -548,6 +708,8 @@ mod tests {
             partial_acceptance: false,
             acceptance: None,
             head: String::new(),
+            head_base: None,
+            amendments: vec![],
         };
         s.records.push(Record {
             v31: false,
@@ -568,6 +730,9 @@ mod tests {
             findings: vec![],
             approved: BTreeMap::new(),
             scratch: String::new(),
+            last_submission: None,
+            last_submitted_at: None,
+            failed_attempts: vec![],
         });
         let mut r = Receipt {
             assignment: "B.T".into(),

@@ -2,8 +2,12 @@
 //! Zero non-JSON stdout; diagnostics to stderr only. Runs isolated from the hardware daemon.
 use crate::{
     capacity,
-    contract::{Approval, Plan, Receipt, Submission},
-    engine::{self, ActivateOpts, AgentError, AgentResult, CloseAction, Context, ToolOutput},
+    contract::{Approval, Plan, Receipt, RouteOverride, Submission},
+    engine::{
+        self, ActivateOpts, AgentError, AgentResult, AmendScopeRequest, CloseAction, Context,
+        ReplacePreReadyRequest, ToolOutput, ValidationIssue,
+    },
+    scope::Workspace,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -414,13 +418,32 @@ impl Server {
                     project: Option<String>,
                     batch: Option<String>,
                     relay_url: Option<String>,
+                    research_tasks: Option<u32>,
+                    research_override: Option<RouteOverride>,
                 }
-                let a: Args = parse_tool_args(args, "mr_status")?;
+                let a: Args = parse_tool_args(
+                    args,
+                    "mr_status",
+                    &[],
+                    &[
+                        "project",
+                        "batch",
+                        "relay_url",
+                        "research_tasks",
+                        "research_override",
+                    ],
+                )?;
                 let ctx = Context::new(
                     self.resolve_project(a.project.as_deref())?,
                     Some(a.relay_url.unwrap_or_else(|| self.relay_url.clone())),
                 );
-                engine::status(&ctx, a.batch.as_deref()).map(ToolOutput::Status)
+                engine::status(
+                    &ctx,
+                    a.batch.as_deref(),
+                    a.research_tasks,
+                    a.research_override,
+                )
+                .map(ToolOutput::Status)
             }
             "mr_plan" => {
                 #[derive(Deserialize)]
@@ -430,8 +453,15 @@ impl Server {
                     plan: Value,
                     #[serde(default)]
                     validate_only: bool,
+                    #[serde(default)]
+                    prefer_direct: bool,
                 }
-                let a: Args = parse_tool_args(args, "mr_plan")?;
+                let a: Args = parse_tool_args(
+                    args,
+                    "mr_plan",
+                    &["plan"],
+                    &["project", "plan", "validate_only", "prefer_direct"],
+                )?;
                 let ctx = Context::new(
                     self.resolve_project(a.project.as_deref())?,
                     Some(self.relay_url.clone()),
@@ -439,35 +469,181 @@ impl Server {
                 let raw = serde_json::to_vec(&a.plan).map_err(|_| "schema")?;
                 let plan: Plan = serde_json::from_slice(&raw)
                     .map_err(|e| engine::diagnose_json_schema(&raw, &e, "plan"))?;
-                engine::plan(&ctx, plan, a.validate_only).map(ToolOutput::Plan)
+                engine::plan(&ctx, plan, a.validate_only, a.prefer_direct).map(ToolOutput::Plan)
             }
             "mr_activate_wave" => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct Args {
                     project: Option<String>,
-                    batch: String,
+                    #[serde(default = "default_activate_action")]
+                    action: String,
+                    batch: Option<String>,
+                    assignment: Option<String>,
                     max_slots: Option<usize>,
                     permit_dir: Option<String>,
                     skill_hash: Option<String>,
+                    route: Option<String>,
                     relay_url: Option<String>,
+                    permit: Option<String>,
+                    permit_file: Option<String>,
+                    native_id: Option<String>,
+                    child_id: Option<String>,
+                    events: Option<Vec<String>>,
+                    settled: Option<bool>,
+                    pending: Option<u32>,
+                    reason: Option<String>,
                 }
-                let a: Args = parse_tool_args(args, "mr_activate_wave")?;
+                fn default_activate_action() -> String {
+                    "activate".into()
+                }
+                let a: Args = parse_tool_args(
+                    args,
+                    "mr_activate_wave",
+                    &[],
+                    &[
+                        "project",
+                        "action",
+                        "batch",
+                        "assignment",
+                        "max_slots",
+                        "permit_dir",
+                        "skill_hash",
+                        "route",
+                        "relay_url",
+                        "permit",
+                        "permit_file",
+                        "native_id",
+                        "child_id",
+                        "events",
+                        "settled",
+                        "pending",
+                        "reason",
+                    ],
+                )?;
                 let ctx = Context::new(
                     self.resolve_project(a.project.as_deref())?,
                     Some(a.relay_url.unwrap_or_else(|| self.relay_url.clone())),
                 );
                 let permit_dir = a.permit_dir.map(PathBuf::from);
-                engine::activate_wave(
-                    &ctx,
-                    &a.batch,
-                    ActivateOpts {
-                        slots: a.max_slots,
-                        permit_dir: permit_dir.as_deref(),
-                        skill_hash: a.skill_hash.as_deref(),
-                    },
-                )
-                .map(|r| ToolOutput::Wave(Box::new(r)))
+                match a.action.as_str() {
+                    "activate" => {
+                        let batch = a.batch.ok_or_else(|| {
+                            AgentError::from_issues(vec![
+                                ValidationIssue::error(
+                                    "schema",
+                                    "mr_activate_wave action 'activate' requires 'batch'",
+                                )
+                                .with_field("batch"),
+                            ])
+                        })?;
+                        engine::activate_wave(
+                            &ctx,
+                            &batch,
+                            ActivateOpts {
+                                slots: a.max_slots,
+                                permit_dir: permit_dir.as_deref(),
+                                skill_hash: a.skill_hash.as_deref(),
+                                route: a.route.as_deref(),
+                            },
+                        )
+                        .map(|r| ToolOutput::Wave(Box::new(r)))
+                    }
+                    "replace_pre_ready" => {
+                        let mut issues = Vec::new();
+                        if a.assignment.is_none() {
+                            issues.push(
+                                ValidationIssue::error(
+                                    "schema",
+                                    "replace_pre_ready requires 'assignment'",
+                                )
+                                .with_field("assignment"),
+                            );
+                        }
+                        if a.native_id.is_none() {
+                            issues.push(
+                                ValidationIssue::error(
+                                    "schema",
+                                    "replace_pre_ready requires 'native_id'",
+                                )
+                                .with_field("native_id"),
+                            );
+                        }
+                        if a.child_id.is_none() {
+                            issues.push(
+                                ValidationIssue::error(
+                                    "schema",
+                                    "replace_pre_ready requires 'child_id'",
+                                )
+                                .with_field("child_id"),
+                            );
+                        }
+                        if a.events.is_none() {
+                            issues.push(
+                                ValidationIssue::error(
+                                    "schema",
+                                    "replace_pre_ready requires 'events'",
+                                )
+                                .with_field("events"),
+                            );
+                        }
+                        if a.reason.is_none() {
+                            issues.push(
+                                ValidationIssue::error(
+                                    "schema",
+                                    "replace_pre_ready requires 'reason'",
+                                )
+                                .with_field("reason"),
+                            );
+                        }
+                        if a.permit.is_some() && a.permit_file.is_some() {
+                            issues.push(
+                                ValidationIssue::error(
+                                    "usage",
+                                    "pass either permit or permit_file, not both",
+                                )
+                                .with_field("permit"),
+                            );
+                        } else if a.permit.is_none() && a.permit_file.is_none() {
+                            issues.push(
+                                ValidationIssue::error(
+                                    "dispatcher_required",
+                                    "replace_pre_ready requires original permit or permit_file",
+                                )
+                                .with_field("permit"),
+                            );
+                        }
+                        if !issues.is_empty() {
+                            return Err(AgentError::from_issues(issues));
+                        }
+                        let events = a.events.unwrap_or_default();
+                        engine::replace_pre_ready(
+                            &ctx,
+                            ReplacePreReadyRequest {
+                                assignment: a.assignment.as_deref().unwrap_or_default(),
+                                permit: a.permit.as_deref(),
+                                permit_file: a.permit_file.as_deref(),
+                                permit_dir: permit_dir.as_deref(),
+                                native_id: a.native_id.as_deref().unwrap_or_default(),
+                                child_id: a.child_id.as_deref().unwrap_or_default(),
+                                events: &events,
+                                settled: a.settled.unwrap_or(true),
+                                pending: a.pending.unwrap_or(0),
+                                reason: a.reason.as_deref().unwrap_or_default(),
+                                skill_hash: a.skill_hash.as_deref(),
+                                route: a.route.as_deref(),
+                            },
+                        )
+                        .map(|r| ToolOutput::Wave(Box::new(r)))
+                    }
+                    _ => Err(AgentError::from_issues(vec![
+                        ValidationIssue::error(
+                            "schema",
+                            "action must be one of: activate, replace_pre_ready",
+                        )
+                        .with_field("action"),
+                    ])),
+                }
             }
             "mr_submit" => {
                 #[derive(Deserialize)]
@@ -491,7 +667,22 @@ impl Server {
                 fn default_submit_action() -> String {
                     "submit".into()
                 }
-                let a: Args = parse_tool_args(args, "mr_submit")?;
+                let a: Args = parse_tool_args(
+                    args,
+                    "mr_submit",
+                    &["assignment"],
+                    &[
+                        "project",
+                        "action",
+                        "assignment",
+                        "outcome",
+                        "checks",
+                        "deliverables",
+                        "predicates",
+                        "unchanged",
+                        "milestone",
+                    ],
+                )?;
                 let ctx = Context::new(
                     self.resolve_project(a.project.as_deref())?,
                     Some(self.relay_url.clone()),
@@ -501,14 +692,23 @@ impl Server {
                         .map(|r| ToolOutput::TaskInfo(Box::new(r))),
                     "progress" => {
                         let ms = a.milestone.ok_or_else(|| {
-                            AgentError::detail("schema", "milestone is required for progress")
+                            AgentError::from_issues(vec![
+                                ValidationIssue::error(
+                                    "schema",
+                                    "milestone is required for progress",
+                                )
+                                .with_field("milestone"),
+                            ])
                         })?;
                         engine::progress(&ctx, &a.assignment, &ms)
                             .map(|r| ToolOutput::Progress(Box::new(r)))
                     }
                     "submit" => {
                         let outcome = a.outcome.ok_or_else(|| {
-                            AgentError::detail("schema", "outcome is required for submit")
+                            AgentError::from_issues(vec![
+                                ValidationIssue::error("schema", "outcome is required for submit")
+                                    .with_field("outcome"),
+                            ])
                         })?;
                         let sub = Submission {
                             assignment: a.assignment.clone(),
@@ -520,10 +720,13 @@ impl Server {
                         };
                         engine::submit(&ctx, &a.assignment, sub).map(ToolOutput::Submit)
                     }
-                    _ => Err(AgentError::detail(
-                        "schema",
-                        "action must be one of: submit, task, resume, progress",
-                    )),
+                    _ => Err(AgentError::from_issues(vec![
+                        ValidationIssue::error(
+                            "schema",
+                            "action must be one of: submit, task, resume, progress",
+                        )
+                        .with_field("action"),
+                    ])),
                 }
             }
             "mr_settle" => {
@@ -549,15 +752,47 @@ impl Server {
                 fn default_true() -> bool {
                     true
                 }
-                let a: Args = parse_tool_args(args, "mr_settle")?;
+                let a: Args = parse_tool_args(
+                    args,
+                    "mr_settle",
+                    &["assignment", "native_id", "child_id", "skill_hash"],
+                    &[
+                        "project",
+                        "assignment",
+                        "permit",
+                        "permit_file",
+                        "native_id",
+                        "child_id",
+                        "skill_hash",
+                        "route",
+                        "events",
+                        "settled",
+                        "pending",
+                        "next",
+                    ],
+                )?;
+                let mut issues = Vec::new();
                 if a.permit.is_some() && a.permit_file.is_some() {
-                    return Err(AgentError::hint(
-                        "usage",
-                        "pass either permit or permit_file, not both",
-                    ));
+                    issues.push(
+                        ValidationIssue::error(
+                            "usage",
+                            "pass either permit or permit_file, not both",
+                        )
+                        .with_field("permit")
+                        .with_hint("pass either permit or permit_file, not both"),
+                    );
                 }
                 if a.permit.is_none() && a.permit_file.is_none() {
-                    return Err(AgentError::from("dispatcher_required"));
+                    issues.push(
+                        ValidationIssue::error(
+                            "dispatcher_required",
+                            "mr_settle requires permit or permit_file",
+                        )
+                        .with_field("permit"),
+                    );
+                }
+                if !issues.is_empty() {
+                    return Err(AgentError::from_issues(issues));
                 }
                 let ctx = Context::new(
                     self.resolve_project(a.project.as_deref())?,
@@ -600,7 +835,19 @@ impl Server {
                     #[serde(default)]
                     include_patches: bool,
                 }
-                let a: Args = parse_tool_args(args, "mr_review")?;
+                let a: Args = parse_tool_args(
+                    args,
+                    "mr_review",
+                    &[],
+                    &[
+                        "project",
+                        "batch",
+                        "assignment",
+                        "diff_assignment",
+                        "diff_filter",
+                        "include_patches",
+                    ],
+                )?;
                 let ctx = Context::new(
                     self.resolve_project(a.project.as_deref())?,
                     Some(self.relay_url.clone()),
@@ -609,10 +856,13 @@ impl Server {
                 if let Some(ref f) = a.diff_filter
                     && !matches!(f.as_str(), "all" | "unexpected" | "research")
                 {
-                    return Err(AgentError::detail(
-                        "schema",
-                        "diff_filter must be 'all', 'unexpected', or 'research'",
-                    ));
+                    return Err(AgentError::from_issues(vec![
+                        ValidationIssue::error(
+                            "schema",
+                            "diff_filter must be 'all', 'unexpected', or 'research'",
+                        )
+                        .with_field("diff_filter"),
+                    ]));
                 }
                 engine::review(
                     &ctx,
@@ -640,19 +890,46 @@ impl Server {
                     #[serde(default)]
                     pending: u32,
                     reason: Option<String>,
+                    plan_hash: Option<String>,
+                    revision: Option<u32>,
+                    workspaces: Option<Vec<Workspace>>,
+                    file_hashes: Option<BTreeMap<String, String>>,
                 }
-                let a: Args = parse_tool_args(args, "mr_close")?;
+                let a: Args = parse_tool_args(
+                    args,
+                    "mr_close",
+                    &["action"],
+                    &[
+                        "project",
+                        "action",
+                        "batch",
+                        "assignment",
+                        "native_settled",
+                        "scope_reviewed",
+                        "checks_passed",
+                        "pending",
+                        "reason",
+                        "plan_hash",
+                        "revision",
+                        "workspaces",
+                        "file_hashes",
+                    ],
+                )?;
                 let action = match a.action.as_str() {
                     "approve" => CloseAction::Approve,
                     "accept" => CloseAction::Accept,
                     "accept_settled" => CloseAction::AcceptSettled,
                     "block" => CloseAction::Block,
                     "abandon" => CloseAction::Abandon,
+                    "amend_scope" => CloseAction::AmendScope,
                     _ => {
-                        return Err(AgentError::detail(
-                            "schema",
-                            "action must be approve, accept, accept_settled, block, or abandon",
-                        ));
+                        return Err(AgentError::from_issues(vec![
+                            ValidationIssue::error(
+                                "schema",
+                                "action must be approve, accept, accept_settled, block, abandon, or amend_scope",
+                            )
+                            .with_field("action"),
+                        ]));
                     }
                 };
                 if self.role == Some(RoleScope::Coordinator) && action != CloseAction::Block {
@@ -665,19 +942,79 @@ impl Server {
                     self.resolve_project(a.project.as_deref())?,
                     Some(self.relay_url.clone()),
                 );
+                if action == CloseAction::AmendScope {
+                    let mut issues = Vec::new();
+                    if a.assignment.is_none() {
+                        issues.push(
+                            ValidationIssue::error("schema", "amend_scope requires 'assignment'")
+                                .with_field("assignment"),
+                        );
+                    }
+                    if a.plan_hash.is_none() {
+                        issues.push(
+                            ValidationIssue::error("schema", "amend_scope requires 'plan_hash'")
+                                .with_field("plan_hash"),
+                        );
+                    }
+                    if a.revision.is_none() {
+                        issues.push(
+                            ValidationIssue::error("schema", "amend_scope requires 'revision'")
+                                .with_field("revision"),
+                        );
+                    }
+                    if a.workspaces.is_none() {
+                        issues.push(
+                            ValidationIssue::error("schema", "amend_scope requires 'workspaces'")
+                                .with_field("workspaces"),
+                        );
+                    }
+                    if a.file_hashes.is_none() {
+                        issues.push(
+                            ValidationIssue::error("schema", "amend_scope requires 'file_hashes'")
+                                .with_field("file_hashes"),
+                        );
+                    }
+                    if !issues.is_empty() {
+                        return Err(AgentError::from_issues(issues));
+                    }
+                    let assignment = a.assignment.unwrap();
+                    let req = AmendScopeRequest {
+                        assignment: assignment.clone(),
+                        plan_hash: a.plan_hash.unwrap(),
+                        revision: a.revision.unwrap(),
+                        scope_reviewed: a.scope_reviewed,
+                        reason: a.reason.unwrap_or_default(),
+                        workspaces: a.workspaces.unwrap(),
+                        file_hashes: a.file_hashes.unwrap(),
+                    };
+                    return engine::close(&ctx, action, &assignment, None, Some(req))
+                        .map(|r| ToolOutput::Close(Box::new(r)));
+                }
                 let target = match action {
                     CloseAction::Approve => a.assignment.as_deref().ok_or_else(|| {
-                        AgentError::detail("schema", "approve requires assignment")
+                        AgentError::from_issues(vec![
+                            ValidationIssue::error("schema", "approve requires assignment")
+                                .with_field("assignment"),
+                        ])
                     })?,
                     CloseAction::Block => a
                         .batch
                         .as_deref()
                         .or(a.assignment.as_deref())
                         .ok_or_else(|| {
-                            AgentError::detail("schema", "block requires batch or assignment")
+                            AgentError::from_issues(vec![
+                                ValidationIssue::error(
+                                    "schema",
+                                    "block requires batch or assignment",
+                                )
+                                .with_field("batch"),
+                            ])
                         })?,
                     _ => a.batch.as_deref().ok_or_else(|| {
-                        AgentError::detail("schema", "close action requires batch")
+                        AgentError::from_issues(vec![
+                            ValidationIssue::error("schema", "close action requires batch")
+                                .with_field("batch"),
+                        ])
                     })?,
                 };
                 let approval = if action == CloseAction::Block {
@@ -696,7 +1033,7 @@ impl Server {
                         reason: a.reason.unwrap_or_default(),
                     })
                 };
-                engine::close(&ctx, action, target, approval)
+                engine::close(&ctx, action, target, approval, None)
                     .map(|r| ToolOutput::Close(Box::new(r)))
             }
             _ => Err(AgentError::detail("unknown_tool", "unknown MCP tool")),
@@ -704,11 +1041,61 @@ impl Server {
     }
 }
 
-fn parse_tool_args<T: for<'de> Deserialize<'de>>(args: Value, tool: &str) -> AgentResult<T> {
-    serde_json::from_value(args).map_err(|_| {
-        // Never echo raw serde error text, which can contain user values or permits.
-        AgentError::detail("schema", format!("invalid arguments for {tool}"))
-    })
+fn safe_field_label(key: &str) -> &str {
+    if !key.is_empty()
+        && key.len() <= 40
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        key
+    } else {
+        "<invalid>"
+    }
+}
+
+fn parse_tool_args<T: for<'de> Deserialize<'de>>(
+    args: Value,
+    tool: &str,
+    required: &[&str],
+    allowed: &[&str],
+) -> AgentResult<T> {
+    let mut issues = Vec::new();
+    if let Some(obj) = args.as_object() {
+        for &req in required {
+            if !obj.contains_key(req) {
+                issues.push(
+                    ValidationIssue::error(
+                        "schema",
+                        format!("{tool}: missing required field '{req}'"),
+                    )
+                    .with_field(req),
+                );
+            }
+        }
+        for key in obj.keys() {
+            if !allowed.contains(&key.as_str()) {
+                let shown = safe_field_label(key);
+                issues.push(
+                    ValidationIssue::error("schema", format!("{tool}: unknown field '{shown}'"))
+                        .with_field(shown),
+                );
+            }
+        }
+    }
+    match serde_json::from_value(args) {
+        Ok(parsed) => Ok(parsed),
+        Err(_) => {
+            // Never echo raw serde error text, which can contain user values or permits.
+            if issues.is_empty() {
+                issues.push(ValidationIssue::error(
+                    "schema",
+                    format!("invalid arguments for {tool}"),
+                ));
+            }
+            Err(AgentError::from_issues(issues))
+        }
+    }
 }
 
 fn tool_allowed(role: Option<RoleScope>, name: &str) -> bool {
@@ -733,19 +1120,20 @@ fn tool_allowed(role: Option<RoleScope>, name: &str) -> bool {
     }
 }
 
-fn plan_schema() -> PropertySchema {
-    let grant_schema = PropertySchema::strict_object(
-        &["op", "path"],
+fn override_schema() -> PropertySchema {
+    PropertySchema::strict_object(
+        &["provider", "model"],
         BTreeMap::from([
-            (
-                "op",
-                PropertySchema::of("string").str_enum(&["create", "modify", "delete"]),
-            ),
-            ("path", PropertySchema::of("string")),
-            ("predicate", PropertySchema::of("string")),
+            ("provider", PropertySchema::of("string")),
+            ("model", PropertySchema::of("string")),
+            ("options", PropertySchema::of("object")),
+            ("reason", PropertySchema::of("string")),
         ]),
-    );
-    let workspace_schema = PropertySchema::strict_object(
+    )
+}
+
+fn workspace_schema() -> PropertySchema {
+    PropertySchema::strict_object(
         &["path", "kind", "ops"],
         BTreeMap::from([
             ("path", PropertySchema::of("string")),
@@ -759,6 +1147,20 @@ fn plan_schema() -> PropertySchema {
                     PropertySchema::of("string").str_enum(&["create", "modify", "delete"]),
                 ),
             ),
+        ]),
+    )
+}
+
+fn plan_schema() -> PropertySchema {
+    let grant_schema = PropertySchema::strict_object(
+        &["op", "path"],
+        BTreeMap::from([
+            (
+                "op",
+                PropertySchema::of("string").str_enum(&["create", "modify", "delete"]),
+            ),
+            ("path", PropertySchema::of("string")),
+            ("predicate", PropertySchema::of("string")),
         ]),
     );
     let task_schema = PropertySchema::strict_object(
@@ -786,13 +1188,18 @@ fn plan_schema() -> PropertySchema {
             ),
             (
                 "workspaces",
-                PropertySchema::array_of_schema(workspace_schema),
+                PropertySchema::array_of_schema(workspace_schema()),
             ),
             ("estimateMinutes", PropertySchema::of("integer")),
             ("attempts", PropertySchema::of("integer")),
             ("facts", PropertySchema::array_of("string")),
             ("milestones", PropertySchema::array_of("string")),
             ("previewPaths", PropertySchema::array_of("string")),
+            (
+                "override",
+                override_schema()
+                    .desc("Optional user-authorized cloud-assist route override for this task"),
+            ),
         ]),
     );
     PropertySchema::strict_object(
@@ -817,7 +1224,7 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
     let all = vec![
         ToolDefinition {
             name: "mr_status",
-            description: "Read store readiness, loopback relay capacity, and roleRoutes.",
+            description: "Read store readiness, loopback relay capacity, roleRoutes, and optional read-only researchRouting.",
             input_schema: ObjectSchema {
                 kind: "object",
                 additional_properties: false,
@@ -829,12 +1236,24 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                     ),
                     ("batch", PropertySchema::of("string")),
                     ("relay_url", PropertySchema::of("string")),
+                    (
+                        "research_tasks",
+                        PropertySchema::of("integer").desc(
+                            "Optional count of read-only research leaves (1..=32) to compute deterministic researchRouting",
+                        ),
+                    ),
+                    (
+                        "research_override",
+                        override_schema().desc(
+                            "Optional user-authorized cloud-assist route override for research leaves",
+                        ),
+                    ),
                 ]),
             },
         },
         ToolDefinition {
             name: "mr_plan",
-            description: "Validate or freeze a typed batch plan directly without a temp file.",
+            description: "Validate or freeze a typed batch plan directly without a temp file, returning deterministic workflow routing.",
             input_schema: ObjectSchema {
                 kind: "object",
                 additional_properties: false,
@@ -843,19 +1262,33 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                     ("project", PropertySchema::of("string")),
                     ("plan", plan_schema()),
                     ("validate_only", PropertySchema::of("boolean")),
+                    (
+                        "prefer_direct",
+                        PropertySchema::of("boolean").desc(
+                            "Optional override selecting direct workflow mode even for multi-task plans",
+                        ),
+                    ),
                 ]),
             },
         },
         ToolDefinition {
             name: "mr_activate_wave",
-            description: "Query relay capacity and reserve 1-2 compatible tasks (maxConcurrentWriters=1), returning briefs and private permits.",
+            description: "Reserve 1-2 compatible tasks with enriched dispatch objects, or recover a terminal pre-READY child failure via replace_pre_ready.",
             input_schema: ObjectSchema {
                 kind: "object",
                 additional_properties: false,
-                required: Some(&["batch"]),
+                required: None,
                 properties: BTreeMap::from([
                     ("project", PropertySchema::of("string")),
+                    (
+                        "action",
+                        PropertySchema::of("string").str_enum(&["activate", "replace_pre_ready"]),
+                    ),
                     ("batch", PropertySchema::of("string")),
+                    (
+                        "assignment",
+                        PropertySchema::of("string").desc("Required for action 'replace_pre_ready'"),
+                    ),
                     ("max_slots", PropertySchema::of("integer").int_enum(&[1, 2])),
                     (
                         "permit_dir",
@@ -864,7 +1297,16 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                         ),
                     ),
                     ("skill_hash", PropertySchema::of("string")),
+                    ("route", PropertySchema::of("string")),
                     ("relay_url", PropertySchema::of("string")),
+                    ("permit", PropertySchema::of("string")),
+                    ("permit_file", PropertySchema::of("string")),
+                    ("native_id", PropertySchema::of("string")),
+                    ("child_id", PropertySchema::of("string")),
+                    ("events", PropertySchema::array_of("string")),
+                    ("settled", PropertySchema::of("boolean")),
+                    ("pending", PropertySchema::of("integer")),
+                    ("reason", PropertySchema::of("string")),
                 ]),
             },
         },
@@ -956,7 +1398,7 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "mr_review",
-            description: "Compact batch or assignment review, settledSummary, and optional scoped diff.",
+            description: "Compact batch or assignment review, settledSummary, amendments, failedAttempts, and optional scoped diff.",
             input_schema: ObjectSchema {
                 kind: "object",
                 additional_properties: false,
@@ -976,7 +1418,7 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "mr_close",
-            description: "Explicit root transition (approve/accept/accept_settled/block/abandon) with typed attestations.",
+            description: "Explicit root transition (approve/accept/accept_settled/block/abandon/amend_scope) with typed attestations.",
             input_schema: ObjectSchema {
                 kind: "object",
                 additional_properties: false,
@@ -991,6 +1433,7 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                             "accept_settled",
                             "block",
                             "abandon",
+                            "amend_scope",
                         ]),
                     ),
                     ("batch", PropertySchema::of("string")),
@@ -1004,7 +1447,7 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                     (
                         "scope_reviewed",
                         PropertySchema::of("boolean").desc(
-                            "Required true attestation for approve/accept/accept_settled confirming independent scope/diff review",
+                            "Required true attestation for approve/accept/accept_settled/amend_scope confirming independent scope/diff review",
                         ),
                     ),
                     (
@@ -1022,6 +1465,26 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                     (
                         "reason",
                         PropertySchema::of("string").desc("Concise audit rationale for the close action"),
+                    ),
+                    (
+                        "plan_hash",
+                        PropertySchema::of("string").desc("Frozen plan binding digest (required for amend_scope)"),
+                    ),
+                    (
+                        "revision",
+                        PropertySchema::of("integer").desc("Sequential task amendment revision starting at 1 (required for amend_scope)"),
+                    ),
+                    (
+                        "workspaces",
+                        PropertySchema::array_of_schema(workspace_schema()).desc(
+                            "Approved omitted generated/research workspace declarations (required for amend_scope)",
+                        ),
+                    ),
+                    (
+                        "file_hashes",
+                        PropertySchema::map_of("string").desc(
+                            "Map of reviewed relative artifact path -> lowercase SHA-256 hex (or 'deleted') (required for amend_scope)",
+                        ),
                     ),
                 ]),
             },
