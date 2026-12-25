@@ -85,18 +85,30 @@ fn render_capture_and_report(
 ) {
     // Live Capture Card
     widgets::card(ui, pal, |ui| {
-        let (diag_text, diag_col) = match &state.snapshot {
+        let (pill_label, pill_col, pill_dot, diag_detail) = match &state.snapshot {
             RelaySnapshot::Running(s) if !s.diagnostics.is_empty() => {
-                let active = s.diagnostics != "off" && s.diagnostics != "idle";
-                (
-                    format!("Capture: {}", s.diagnostics),
-                    if active { pal.accent } else { pal.running },
-                )
+                let raw = s.diagnostics.trim();
+                let lower = raw.to_ascii_lowercase();
+                if lower.starts_with("recording detailed") {
+                    ("Recording (detailed)", pal.accent, true, Some(raw))
+                } else if lower.starts_with("recording") {
+                    ("Recording (standard)", pal.accent, true, Some(raw))
+                } else if lower == "off" || lower == "idle" {
+                    ("Idle", pal.running, false, None)
+                } else if lower.starts_with("exported") {
+                    ("Exported", pal.running, false, Some(raw))
+                } else if lower.starts_with("stopped") || lower.starts_with("sealed") {
+                    ("Stopped", pal.text_secondary, false, Some(raw))
+                } else if lower.starts_with("error") || lower.starts_with("failed") {
+                    ("Capture issue", pal.error, false, Some(raw))
+                } else {
+                    ("Active", pal.accent, true, Some(raw))
+                }
             }
-            RelaySnapshot::Running(_) => ("Capture: unavailable".to_owned(), pal.stopped),
-            _ => ("Relay stopped".to_owned(), pal.stopped),
+            RelaySnapshot::Running(_) => ("Unavailable", pal.stopped, false, None),
+            _ => ("Relay stopped", pal.stopped, false, None),
         };
-        ui.horizontal(|ui| {
+        widgets::header_row(ui, |ui| {
             ui.label(
                 RichText::new("Live Performance Capture")
                     .color(pal.text_primary)
@@ -104,7 +116,7 @@ fn render_capture_and_report(
                     .size(14.0),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                widgets::status_pill(ui, &diag_text, diag_col, false, pal);
+                widgets::status_pill(ui, pill_label, pill_col, pill_dot, pal);
             });
         });
         ui.label(
@@ -114,6 +126,15 @@ fn render_capture_and_report(
             .color(pal.text_muted)
             .size(12.0),
         );
+        if let Some(detail) = diag_detail {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(detail)
+                    .monospace()
+                    .color(pal.text_secondary)
+                    .size(11.5),
+            );
+        }
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
