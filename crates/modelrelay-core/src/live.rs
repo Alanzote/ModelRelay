@@ -758,6 +758,7 @@ async fn serve_operator(
         &header(&preset, &pins),
         pins.desktop.as_ref().is_some_and(desktop::Desktop::service),
     )?;
+    cleanup_sealed_runs(base);
     if pending.is_some() {
         event("recovery_pending");
     }
@@ -783,17 +784,92 @@ async fn serve_operator(
         .map_err(|_| Error::File)?
         .as_nanos();
     let root = checked(base, "runs")?.join(format!("run-{stamp}-{}", std::process::id()));
-    let staged = preset.stage(&root, &pins).inspect_err(|_| eprintln!("Could not create a fresh verified run. Check runs/ permissions and preserve any partial history."))?;
+    let Preset { host, files, .. } = preset.stage(&root, &pins).inspect_err(|_| eprintln!("Could not create a fresh verified run. Check runs/ permissions and preserve any partial history."))?;
     eprintln!("Run directory {}", root.display());
-    proxy::serve_qualification(
-        staged.host,
+    let result = proxy::serve_qualification(
+        host,
         &pins.relay_sha256,
         None,
         guard,
         listener,
         Some((&root, Launch(pipe, desktop, pending))),
     )
-    .await
+    .await;
+    drop(files);
+    cleanup_sealed_runs(base);
+    result
+}
+
+fn remove_checked_tree(parent: &Path, name: &str, depth: u8) {
+    let Ok(path) = checked(parent, name) else {
+        return;
+    };
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return;
+    };
+    if meta.is_file() {
+        let _ = fs::remove_file(&path);
+    } else if meta.is_dir() && depth > 0 {
+        if let Ok(entries) = fs::read_dir(&path) {
+            for entry in entries.flatten() {
+                if let Some(child_name) = entry.file_name().to_str() {
+                    remove_checked_tree(&path, child_name, depth - 1);
+                }
+            }
+        }
+        let _ = fs::remove_dir(&path);
+    }
+}
+
+/// Remove the staged plugin copy and relay snapshot from a verified sealed run
+/// directory while preserving `.modelrelay/qualification-v1/` (history + receipt).
+fn cleanup_sealed_run(root: &Path) {
+    let Ok(state) = checked(root, ".modelrelay") else {
+        return;
+    };
+    let Ok(journal) = checked(&state, "qualification-v1") else {
+        return;
+    };
+    let Ok(history_path) = checked(&journal, "history") else {
+        return;
+    };
+    let Ok(found) = receipts(&journal) else {
+        return;
+    };
+    let [receipt] = found.as_slice() else {
+        return;
+    };
+    let Ok(file) = File::open(&history_path) else {
+        return;
+    };
+    let Ok(digest) = crate::recovery::history_hash(file) else {
+        return;
+    };
+    let Ok(recorded) = read(receipt, 64) else {
+        return;
+    };
+    if recorded != digest.as_bytes() {
+        return;
+    }
+    remove_checked_tree(root, "relay.json", 0);
+    remove_checked_tree(root, "plugins", 2);
+}
+
+fn cleanup_sealed_runs(base: &Path) {
+    let Ok(runs) = checked(base, "runs") else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(&runs) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if let Ok(root) = checked(&runs, &name) {
+            cleanup_sealed_run(&root);
+        }
+    }
 }
 
 pub(crate) fn complete(root: &Path, digest: &str) -> Result<()> {
@@ -911,6 +987,74 @@ mod tests {
             Preset::verify(&cfg, &plugins, &pins_conflict),
             Err(Error::Config)
         ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_sealed_run_prunes_staged_plugins_and_preserves_verified_journal() {
+        let root = temp_dir("run-cleanup");
+        let base = root.canonicalize().unwrap();
+        let runs = base.join("runs");
+        fs::create_dir_all(&runs).unwrap();
+
+        let make_run = |name: &str, receipt: Option<(&str, bool)>| {
+            let run = runs.join(name);
+            let journal = run.join(".modelrelay/qualification-v1");
+            let plugin = run.join("plugins/lmstudio");
+            fs::create_dir_all(&journal).unwrap();
+            fs::create_dir_all(&plugin).unwrap();
+            fs::write(run.join("relay.json"), b"{}").unwrap();
+            fs::write(run.join("plugins/pins.json"), b"{}").unwrap();
+            fs::write(plugin.join("plugin.json"), b"{}").unwrap();
+            fs::write(plugin.join("lmstudio-backend.exe"), b"binary-bytes").unwrap();
+            let history_path = journal.join("history");
+            fs::write(&history_path, b"\"empty\"\n").unwrap();
+            if let Some((receipt_name, valid)) = receipt {
+                let digest = if valid {
+                    crate::recovery::history_hash(File::open(&history_path).unwrap()).unwrap()
+                } else {
+                    "0".repeat(64)
+                };
+                fs::write(journal.join(receipt_name), digest.as_bytes()).unwrap();
+            }
+            run
+        };
+
+        let sealed = make_run("run-sealed", Some(("completed.sha256", true)));
+        let unsealed = make_run("run-unsealed", None);
+        let tampered = make_run("run-tampered", Some(("completed.sha256", false)));
+
+        cleanup_sealed_runs(&base);
+
+        // Sealed run: staged artifacts removed, journal and receipt intact.
+        assert!(!sealed.join("relay.json").exists());
+        assert!(!sealed.join("plugins").exists());
+        assert!(
+            sealed
+                .join(".modelrelay/qualification-v1/history")
+                .is_file()
+        );
+        assert!(
+            sealed
+                .join(".modelrelay/qualification-v1/completed.sha256")
+                .is_file()
+        );
+
+        // Unsealed and tampered runs: left untouched for inspection/recovery.
+        for preserved in [&unsealed, &tampered] {
+            assert!(preserved.join("relay.json").is_file());
+            assert!(
+                preserved
+                    .join("plugins/lmstudio/lmstudio-backend.exe")
+                    .is_file()
+            );
+        }
+
+        // Remove unsealed/tampered so history() validates the cleaned sealed run cleanly.
+        fs::remove_dir_all(&unsealed).unwrap();
+        fs::remove_dir_all(&tampered).unwrap();
+        assert!(history(&base, "unused", false).unwrap().is_none());
 
         let _ = fs::remove_dir_all(&root);
     }
