@@ -329,6 +329,8 @@ impl GlEguiWindow {
 
         if !self.revealed {
             self.revealed = true;
+            self.opened_at = Instant::now();
+            self.saw_focus = false;
             self.window.set_visible(true);
             bring_to_foreground(&self.window);
             self.window.focus_window();
@@ -574,7 +576,7 @@ impl ApplicationHandler<AppEvent> for TrayHostApp {
                         if focused {
                             win.saw_focus = true;
                         } else if win.saw_focus
-                            && win.opened_at.elapsed() > Duration::from_millis(180)
+                            && win.opened_at.elapsed() > Duration::from_millis(350)
                         {
                             self.state.popover_open = false;
                             self.reconcile_windows(event_loop);

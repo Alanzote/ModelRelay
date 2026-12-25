@@ -84,6 +84,24 @@ pub(crate) fn generation(process: HANDLE, pid: u32) -> Result<String> {
         start.dwHighDateTime, start.dwLowDateTime
     ))
 }
+fn allowed_peer_images(current: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Some(name) = current.file_name().and_then(|n| n.to_str()) else {
+        return vec![current.to_path_buf()];
+    };
+    if name.eq_ignore_ascii_case("modelrelay-tray.exe") {
+        // Standalone tray always communicates with its sibling modelrelay.exe operator binary.
+        vec![current.with_file_name("modelrelay.exe")]
+    } else if name.eq_ignore_ascii_case("modelrelay.exe") {
+        // Operator/CLI communicates with modelrelay.exe itself or its sibling modelrelay-tray.exe.
+        vec![
+            current.to_path_buf(),
+            current.with_file_name("modelrelay-tray.exe"),
+        ]
+    } else {
+        vec![current.to_path_buf()]
+    }
+}
+
 pub(crate) fn peer(pipe: HANDLE, server: bool) -> Result<(OwnedHandle, String)> {
     let mut pid = 0;
     // SAFETY: the connected pipe stays open throughout verification. Pin the
@@ -98,10 +116,16 @@ pub(crate) fn peer(pipe: HANDLE, server: bool) -> Result<(OwnedHandle, String)> 
             return Err(Error::Unverified);
         }
     }
-    verified_process(pid, &std::env::current_exe().map_err(|_| Error::Path)?)
+    let current = std::env::current_exe().map_err(|_| Error::Path)?;
+    let allowed = allowed_peer_images(&current);
+    verified_process_any(pid, &allowed)
 }
 
 pub(crate) fn verified_process(pid: u32, image: &std::path::Path) -> Result<(OwnedHandle, String)> {
+    verified_process_any(pid, &[image.to_path_buf()])
+}
+
+fn verified_process_any(pid: u32, images: &[std::path::PathBuf]) -> Result<(OwnedHandle, String)> {
     let mut path = vec![0u16; 32768];
     let mut len = path.len() as u32;
     let mut ours = [0usize; 128];
@@ -122,11 +146,14 @@ pub(crate) fn verified_process(pid: u32, image: &std::path::Path) -> Result<(Own
         let sid = |buf: &[usize; 128]| (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid;
         if EqualSid(sid(&ours), sid(&theirs)) == 0
             || QueryFullProcessImageNameW(raw, 0, path.as_mut_ptr(), &mut len) == 0
-            || !image
-                .as_os_str()
-                .encode_wide()
-                .eq(path[..len as usize].iter().copied())
         {
+            return Err(Error::Unverified);
+        }
+        let actual = &path[..len as usize];
+        let matched = images
+            .iter()
+            .any(|img| img.as_os_str().encode_wide().eq(actual.iter().copied()));
+        if !matched {
             return Err(Error::Unverified);
         }
         Ok((handle, generation(raw, pid)?))
@@ -797,5 +824,16 @@ mod tests {
             drop(c1);
             server.await.unwrap();
         });
+    }
+
+    #[test]
+    fn sibling_tray_and_cli_peer_images_match_same_directory_only() {
+        let tray = std::path::PathBuf::from(r"C:\ModelRelay\modelrelay-tray.exe");
+        let cli = std::path::PathBuf::from(r"C:\ModelRelay\modelrelay.exe");
+        let other = std::path::PathBuf::from(r"C:\ModelRelay\other.exe");
+
+        assert_eq!(allowed_peer_images(&tray), vec![cli.clone()]);
+        assert_eq!(allowed_peer_images(&cli), vec![cli, tray]);
+        assert_eq!(allowed_peer_images(&other), vec![other]);
     }
 }

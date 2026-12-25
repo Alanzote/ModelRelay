@@ -276,6 +276,7 @@ mod imp {
                 match code {
                     WM_LBUTTONDBLCLK => {
                         LAST_DBLCLK_MS.store(now_ms(), Ordering::Relaxed);
+                        SetForegroundWindow(hwnd);
                         emit_event(TrayEvent::DoubleClick);
                     }
                     NIN_SELECT | NIN_KEYSELECT => {
@@ -283,11 +284,13 @@ mod imp {
                             now_ms().saturating_sub(LAST_DBLCLK_MS.load(Ordering::Relaxed));
                         if since_dbl > 400 {
                             let anchor = query_anchor(hwnd, wparam);
+                            SetForegroundWindow(hwnd);
                             emit_event(TrayEvent::LeftClick(anchor));
                         }
                     }
                     WM_CONTEXTMENU => {
                         let anchor = query_anchor(hwnd, wparam);
+                        SetForegroundWindow(hwnd);
                         emit_event(TrayEvent::RightClick(anchor));
                     }
                     _ => {}

@@ -91,10 +91,23 @@ impl Launch {
     }
 }
 
+fn operator_exe() -> Result<PathBuf> {
+    let cur = std::env::current_exe().map_err(|_| Error::Path)?;
+    if cur
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("modelrelay-tray.exe"))
+    {
+        Ok(cur.with_file_name("modelrelay.exe"))
+    } else {
+        Ok(cur)
+    }
+}
+
 // Even with redirected stdio, inheriting the caller's other pipe handles
 // keeps PowerShell and captured CLI invocations waiting for the server to exit.
 fn spawn_operator(parent: &str) -> Result<(OwnedHandle, u32)> {
-    let exe = std::env::current_exe().map_err(|_| Error::Path)?;
+    let exe = operator_exe()?;
     spawn_detached_exe(&exe, "modelrelay.exe", &format!("__operator {parent}"))
 }
 
@@ -619,9 +632,7 @@ pub async fn run_guarded(
     before_launch: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     *LAST_STARTUP_DETAIL.lock().unwrap() = None;
-    let exe = std::env::current_exe()
-        .and_then(fs::canonicalize)
-        .map_err(|_| Error::Path)?;
+    let exe = operator_exe().and_then(|p| fs::canonicalize(p).map_err(|_| Error::Path))?;
     let base = exe.parent().ok_or(Error::Path)?;
     let _image = pin_image(&exe, &executable_hash(&exe)?)?;
     let (_guard,digest,pins,preset) = preset(base).inspect_err(|_| eprintln!("Missing or invalid operator configuration, unsafe path or hash mismatch. Restore the reviewed config/ (pins.json, relay.json) and plugins/ (pins.json and pinned lifecycle backend plugin) folders beside modelrelay.exe. Omit desktop.launch_args or supply an array of long flags."))?;

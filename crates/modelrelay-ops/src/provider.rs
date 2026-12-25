@@ -145,9 +145,21 @@ fn resolve_exe_and_install(opts: &Options) -> OpsResult<(PathBuf, PathBuf)> {
         Some(p) => p
             .canonicalize()
             .map_err(|e| format!("invalid modelrelay_exe: {e}"))?,
-        None => std::env::current_exe()
-            .and_then(fs::canonicalize)
-            .map_err(|e| format!("cannot resolve executable path: {e}"))?,
+        None => {
+            let cur = std::env::current_exe()
+                .map_err(|e| format!("cannot resolve executable path: {e}"))?;
+            let cli = if cur
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("modelrelay-tray.exe"))
+            {
+                cur.with_file_name("modelrelay.exe")
+            } else {
+                cur
+            };
+            cli.canonicalize()
+                .map_err(|e| format!("cannot resolve modelrelay.exe beside tray: {e}"))?
+        }
     };
     let install = match &opts.installation_dir {
         Some(p) => p
