@@ -8,7 +8,7 @@ import sys
 import unittest
 
 from live_cli import invoke, package
-from tray_windows import CLASS, find, image, kernel, pid, post, query, wait
+from tray_windows import CLASS, find, image, kernel, pid, post, query, wait, wait_exit
 
 
 def api(name, result, *args):
@@ -72,8 +72,10 @@ class Lifetime(unittest.TestCase):
                 tray_exe = cli.with_name("modelrelay-tray.exe")
                 h = find(CLASS)
                 if h and image(h) in (cli, tray_exe):
+                    owner = pid(h)
                     post(h, 0x10, 0, 0)
                     wait(lambda: not find(CLASS))
+                    wait_exit(owner)
                 status = subprocess.run([cli, "status", "--json"], capture_output=True, timeout=6)
                 if status.returncode == 0:
                     invoke(cli, "stop", "--run", json.loads(status.stdout)["run_id"], success=True)

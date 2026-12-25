@@ -48,8 +48,22 @@ WM_CONTEXTMENU = 0x007B
 
 kernel = c.WinDLL("kernel32", use_last_error=True)
 kernel.OpenProcess.restype = w.HANDLE
+kernel.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
 kernel.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
+kernel.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+kernel.WaitForSingleObject.restype = w.DWORD
 kernel.CloseHandle.argtypes = [w.HANDLE]
+
+
+def wait_exit(process_id, timeout_ms=6000):
+    handle = kernel.OpenProcess(0x00100000, False, process_id)
+    if not handle:
+        return
+    try:
+        if kernel.WaitForSingleObject(handle, timeout_ms) != 0:
+            raise AssertionError(f"Tray process {process_id} did not exit")
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def pid(hwnd):
@@ -188,6 +202,7 @@ class Tray(unittest.TestCase):
                 self.assertEqual(peer.calls.count("loadModel"), 0)
                 post(self.h, 0x10, 0, 0)  # WM_CLOSE quits tray only
                 wait(lambda: not exists(self.h))
+                wait_exit(self.owner)
                 self.assertEqual(self.status()["run_id"], row["run_id"])
 
                 # 6. Direct GUI launch while a stream is held + clean stop drain.
@@ -206,6 +221,7 @@ class Tray(unittest.TestCase):
                     self.assertEqual(stopper.wait(timeout=12), 0)
                 post(self.h, 0x10, 0, 0)
                 wait(lambda: not exists(self.h))
+                wait_exit(self.owner)
                 if self.tray_proc is not None:
                     self.assertEqual(self.tray_proc.wait(timeout=6), 0)
                     self.tray_proc = None
@@ -220,6 +236,8 @@ class Tray(unittest.TestCase):
                         post(self.h, 0x10, 0, 0)
                         return False
                     wait(closed, 12)
+                if self.owner:
+                    wait_exit(self.owner)
                 if self.tray_proc is not None:
                     if self.tray_proc.poll() is None:
                         self.tray_proc.wait(timeout=6)
