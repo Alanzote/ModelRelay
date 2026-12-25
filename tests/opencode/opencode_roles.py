@@ -180,7 +180,7 @@ class RoleDelivery(opencode_compat.OpenCodeFixture):
     def deliver(self, routes, sequence, transitions):
         directory = self.repo / ".opencode" / "skills"
         cli = skills_cli.package(self.repo.parent / "operator")
-        skills_cli.command(cli, "install", self.repo, "APPLY\n", binding="t3-opencode")
+        skills_cli.command(cli, "install", self.repo, "APPLY\n", binding="t3-code")
         receipt = json.loads(next((cli.parent / "skill-state").glob("*/receipt.json")).read_bytes())
         for path, item in zip(skills_cli.FILES, receipt["current"]["files"]):
             self.assertEqual(

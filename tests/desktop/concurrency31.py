@@ -347,7 +347,7 @@ class Contracts(unittest.TestCase):
             cli = skills_package(root / "portable")
             project = root / "project"
             project.mkdir()
-            subprocess.run([cli, "skills", "install", project, "--binding", "t3-opencode"],
+            subprocess.run([cli, "skills", "install", project, "--binding", "t3-code"],
                            input=b"APPLY\n", check=True, capture_output=True)
             installed = snapshot(project)
             for name in FILES:

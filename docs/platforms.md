@@ -1,6 +1,6 @@
 # OpenCode & T3 Code Platform Integration
 
-ModelRelay preserves native OpenCode and T3 Code behavior—it never implements a second agent runtime, host-side orchestration engine, or private T3 session API. As of `v3.3`, all OpenCode and T3 Code schemas live exclusively inside dedicated pinned plugins built on [`crates/modelrelay-plugin-sdk`](../crates/modelrelay-plugin-sdk/) rather than core crates.
+ModelRelay preserves native OpenCode and T3 Code behavior—it never implements a second agent runtime, host-side orchestration engine, or private T3 session API. As of `v3.3`/`v3.4`, all OpenCode and T3 Code schemas live exclusively inside dedicated pinned plugins built on [`crates/modelrelay-plugin-sdk`](../crates/modelrelay-plugin-sdk/) rather than core crates.
 
 ## OpenCode (Agentic Platform — `plugins/opencode-provider`)
 
@@ -35,12 +35,14 @@ For example, with a 131,072-token Developer profile, set its route to
 
 Between batches, review the new preset and its `config/pins.json` relay hash. Deploy the matching CLI and pinned plugin manifest and executable together. Run `modelrelay provider plan opencode --target provider` to review the resolved limits, then `modelrelay provider update opencode --target provider` and confirm with `APPLY` for an owned installation. Supply the same custom `--relay-url` on both commands if applicable. There is no automatic rewrite. MCP-only transactions, status, uninstall and rollback do not require the relay preset.
 
-## T3 Code (Skill Platform — `plugins/t3-opencode-binding`)
+## T3 Code (Skill & Shared MCP Platform — `plugins/t3-code`)
 
-- **Pluggable skill binding:** All T3 Code delegation instructions (`orchestrator_capabilities`, `delegate_task`, `task_status`, `childThreadId`, `providerInstanceId: "opencode"`, and sequential `skill` → SHA-256 hash → `READY` handshake) live in [`plugins/t3-opencode-binding`](../plugins/t3-opencode-binding/) (`kind: "skill_binding"`, `id: "t3-opencode"`).
-- **Project-local skills:** Installed via `modelrelay skills install PROJECT --binding t3-opencode` into `.opencode/skills/modelrelay-{architect,coordinator,developer}/SKILL.md` (see [`docs/skills-and-agent.md`](skills-and-agent.md)).
+- **Multi-capability platform plugin:** Replaces `plugins/t3-opencode-binding` with [`plugins/t3-code`](../plugins/t3-code/) (`kind: "platform"`, `id: "t3-code"`, capabilities `["skill_binding", "mcp_config"]` served over composable `serve_integration`):
+  - **`skill_binding`:** Parameterizes `WORKER_MD` over `{{skills_dir}}`, checks the `ModelRelay v3.4` header, supports worktree skill-path fallback, and consumes `mr_plan.workflow`, `mr_status.researchRouting`, and `mr_activate_wave.assignments[].dispatch` (`isolation`, `route`, `skill`, `skillHash`, optional cloud-assist `override`, `sync_worktree`, `mode: "async"`).
+  - **`mcp_config` (`McpDeliveryMode::GuidedManual`):** `modelrelay integration plan t3-code` renders the exact pinned `["<abs-path-to-modelrelay.exe>", "mcp", ...]` command, JSON snippet, and T3 Code setup steps without mutating `~/.t3/` private databases. When T3 Code owns shared `modelrelay` MCP across providers, scope `opencode` to `modelrelay provider update opencode --target provider` to avoid duplicate MCP server registration (non-blocking duplicate-MCP advisories surface in both CLI and `Settings → Integrations`).
+- **Project-local skills:** Installed via `modelrelay skills install PROJECT --binding t3-code` into `.opencode/skills/modelrelay-{architect,coordinator,developer}/SKILL.md` (existing `v3.3 (t3-opencode)` and `v3.2` receipts upgrade and roll back cleanly; see [`docs/skills-and-agent.md`](skills-and-agent.md)).
 - **Route mapping ([`crates/modelrelay-skills/templates/routes.json`](../crates/modelrelay-skills/templates/routes.json)):**
-  - Implementation: Architect → `modelrelay/architect`; Coordinator & Developer → `modelrelay/developer`.
+  - Implementation: Architect → `modelrelay/architect`; Coordinator & Developer → `modelrelay/developer` (unless an explicit user-authorized assignment `override` specifies an external provider/model route).
   - Research-only: Research Architect & Research Coordinator → `modelrelay/architect` (serial, read-only, no Developer).
 - **Verification boundary:** Native skill instructions guide workflow discipline but are not a security sandbox; native tool permissions, protected-file checks in `modelrelay mcp`, and independent Architect diff/test verification remain mandatory.
 

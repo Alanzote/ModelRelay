@@ -8,21 +8,21 @@ flowchart TD
  O -->|"OpenAI-compatible HTTP/SSE"| P["ModelRelay proxy & scheduler"]
  O <-->|"MCP JSON-RPC 2.0 stdio"| MCP["modelrelay mcp (isolated child)"]
  MCP -.->|"Loopback GET /status (capacity)"| P
- U["CLI & Windows Tray"] -->|"Authenticated named pipe"| C["ModelRelay Supervisor"]
+ U["Headless CLI & egui Tray"] -->|"Authenticated named pipe"| C["ModelRelay Supervisor"]
  C --> P
  C <-->|"Length-prefixed JSON IPC"| B["LM Studio backend plugin"]
  C -->|"Compiled monitor trait"| M["Windows hardware monitor"]
- U <-->|"Length-prefixed JSON IPC"| PR["Provider plugin (e.g. opencode)"]
- U <-->|"Length-prefixed JSON IPC"| SB["Skill binding plugin (e.g. t3-opencode)"]
+ U <-->|"Shared modelrelay-ops + JSON IPC"| PR["Provider plugin (e.g. opencode)"]
+ U <-->|"Shared modelrelay-ops + JSON IPC"| SB["Platform / binding plugin (e.g. t3-code)"]
  B -->|"Native WS lifecycle"| L["LM Studio"]
  P -->|"Direct loopback HTTP/SSE"| L
 ```
 
 Core principles:
-- **Strict separation of concerns:** Model identity, hardware profile, logical route, inference backend, agentic runtime (OpenCode), and skill platform (T3 Code) remain completely independent. Generic core (`crates/modelrelay-core/`, `crates/modelrelay-skills/`, `crates/modelrelay-cli/`) contains zero vendor/model/platform-specific schemas or paths.
-- **Cross-platform crate & dependency hygiene:** Root `Cargo.toml` is a pure virtual Cargo workspace using `[workspace.dependencies]`. All OS-specific crates and Win32 API features are strictly isolated under `[target.'cfg(windows)'.dependencies]` (`modelrelay-tray` owns all GUI/Shell/GDI APIs; `modelrelay-plugin-sdk`, `modelrelay-monitor`, and `modelrelay-skills` have zero OS dependencies).
-- **Typed `serde` contracts & shared plugin SDK (`crates/modelrelay-plugin-sdk`):** All production wire messages across host IPC, HTTP status/error responses, diagnostics JSONL, MCP JSON-RPC 2.0, and out-of-process plugins use typed `#[derive(Serialize, Deserialize)]` structs (zero hand-rolled `json!()`). Plugins share `modelrelay-plugin-sdk` for typed framing, manifest/handshake structs, and trait-based stdio runners (`ProviderPlugin` + `serve_provider`, `SkillBindingPlugin` + `serve_skill_binding`, `ObserverPlugin` + `serve_observer`).
-- **Uniform pinned plugin contract:** Backend (`kind: "backend"`), provider (`kind: "provider"`), and skill binding (`kind: "skill_binding"`) plugins are independently compiled executables with `plugin.json` manifests (`schema: 1`, `host: 1`), explicit SHA-256 pinning (`pins.json`), reparse-point checks, and length-prefixed JSON stdio `hello` capability negotiation. `modelrelay discover` is strictly inert.
+- **Strict separation of concerns:** Model identity, hardware profile, logical route, inference backend, agentic runtime (OpenCode), and skill platform (T3 Code) remain completely independent. Generic core (`crates/modelrelay-core/`, `crates/modelrelay-ops/`, `crates/modelrelay-ui/`, `crates/modelrelay-skills/`, `crates/modelrelay-cli/`) contains zero vendor/model/platform-specific schemas or paths.
+- **Cross-platform crate & dependency hygiene:** Root `Cargo.toml` is a pure virtual Cargo workspace using `[workspace.dependencies]`. All OS-specific crates and Win32 API features are strictly isolated under `[target.'cfg(windows)'.dependencies]`. `modelrelay.exe` (`modelrelay-cli`) links **zero** GUI/tray crates (`egui`, `eframe`, `winit`, `glow`, `rfd`), while `modelrelay-tray.exe` (`modelrelay-tray`) hosts the standalone `eframe` + `glow` UI over `modelrelay-tray-platform`, `modelrelay-tray-windows`, and pure cross-platform `modelrelay-ui`.
+- **Typed `serde` contracts & shared plugin SDK (`crates/modelrelay-plugin-sdk`):** All production wire messages across host IPC, HTTP status/error responses, diagnostics JSONL, structured operator logs (`logs/operator-*.jsonl`), MCP JSON-RPC 2.0, and out-of-process plugins use typed `#[derive(Serialize, Deserialize)]` structs (zero hand-rolled `json!()`). Plugins share `modelrelay-plugin-sdk` for typed framing, manifest/handshake structs, declarative `settings_schema`, `discover_models`, `starter_presets`, `McpDeliveryMode::{ManagedFile, GuidedManual}`, and composable stdio runners (`serve_integration`, `serve_provider`, `serve_skill_binding`, `serve_observer`).
+- **Uniform pinned plugin contract & capability routing:** Backend (`kind: "backend"`, strictly segregated for hardware lifecycle), provider (`kind: "provider"`), skill binding (`kind: "skill_binding"`), and multi-capability platform (`kind: "platform"`) plugins are independently compiled executables with `plugin.json` manifests (`schema: 1`, `host: 1`), explicit SHA-256 pinning (`plugins/pins.json`), reparse-point checks, and length-prefixed JSON stdio `hello` capability negotiation. `modelrelay discover` and `modelrelay-ops::plugins::scan_plugins` are strictly inert.
 - **Lifecycle vs. inference split:** Backend plugins own native inspection and lifecycle operations (`lmstudio-backend` with capability `"lifecycle"`). Inference traffic goes directly from the Rust proxy to the verified loopback HTTP endpoint, preserving raw HTTP status, SSE bytes, tool IDs, reasoning deltas, and backpressure.
 - **Decoupled MCP child (`modelrelay mcp`):** `crates/modelrelay-mcp` is a workspace library crate folded into `modelrelay-cli` with zero coupling into `modelrelay-core` scheduler/proxy internals. Each `modelrelay mcp` invocation runs as an isolated stdio child process, synchronizes via the OS-locked external store (`current.json`), and reads relay capacity solely over loopback `GET /status` (failing closed to `1`).
 - **Fail-closed safety & content-free telemetry:** Ambiguous residency, uncertain cancellation, timeouts, or malformed frames permanently block admissions (`blocked = true`) until verified recovery. Prompts, responses, reasoning, tool arguments, permits, and credentials are never logged.
@@ -32,18 +32,22 @@ Core principles:
 ```text
 Cargo.toml                           # Pure virtual workspace + [workspace.package] + [workspace.dependencies]
 crates/
-  modelrelay-core/                   # Core supervisor, proxy, scheduler, control pipe, diagnostics, recovery, plugin_host
-  modelrelay-cli/                    # `modelrelay.exe` CLI binary + integration tests (`tests/acceptance.rs`)
-  modelrelay-tray/                   # Windows tray host library + console-free `modelrelay-tray.exe` launcher (all GUI deps isolated here)
-  modelrelay-mcp/                    # Decoupled stdio JSON-RPC 2.0 MCP server & workflow engine (7 static typed tools)
-  modelrelay-skills/                 # Pure cross-platform v3.3 role renderer + embedded `templates/` (`*.md`, `routes.json`)
-  modelrelay-plugin-sdk/             # Shared typed plugin contracts, length-prefixed framing & stdio trait runners
+  modelrelay-core/                   # Core supervisor, proxy, scheduler, control pipe, diagnostics, recovery, plugin_host, JSONL logger
+  modelrelay-ops/                    # Shared transactional engine (provider/integration, skills + active-batch guard, config_mgr, plugins, reports, logs)
+  modelrelay-cli/                    # Lean headless `modelrelay.exe` CLI binary (zero GUI deps) + integration tests (`tests/acceptance.rs`)
+  modelrelay-tray/                   # Standalone `eframe` + `glow` `modelrelay-tray.exe` companion binary (embeds 5 tray state icons)
+  modelrelay-tray-platform/          # Pure cross-platform OS traits (PlatformTray, SingleInstance, HostLifetime, OsTheme, FilePicker)
+  modelrelay-tray-windows/           # Windows Win32 Shell_NotifyIconW, TaskbarCreated, DPI anchor & single-instance implementation
+  modelrelay-ui/                     # Pure cross-platform `egui` views (popover, Overview, Projects, Settings, Diagnostics, Setup) & headless tests
+  modelrelay-mcp/                    # Decoupled stdio JSON-RPC 2.0 MCP server (7 static typed tools, recovery, worktree parallel writers)
+  modelrelay-skills/                 # Pure cross-platform v3.4 role renderer + embedded `templates/` (`*.md`, `routes.json`)
+  modelrelay-plugin-sdk/             # Shared typed plugin contracts, framing, settings_schema, McpDeliveryMode & serve_integration
   modelrelay-monitor/                # Pure cross-platform hardware Monitor trait & numeric Sample contract
   modelrelay-monitor-windows/        # Windows CPU/RAM + optional NVML monitor implementation
 plugins/                             # Independently built out-of-process plugins (own Cargo.toml, Cargo.lock, plugin.json)
-  lmstudio-backend/                  # `lmstudio-backend`, `lmstudio-observer`, `--example lmstudio-fixture`
-  opencode-provider/                 # OpenCode `provider` plugin (`providers.modelrelay`, `mcp.servers.modelrelay`, `.opencode/skills`)
-  t3-opencode-binding/               # `t3-opencode` `skill_binding` plugin (T3 delegation + skill handshake)
+  lmstudio-backend/                  # `lmstudio-backend` (+ settings_schema, discover_models, starter_presets), `lmstudio-observer`, `--example lmstudio-fixture`
+  opencode-provider/                 # OpenCode `provider` plugin (`providers.modelrelay` w/ provider_routes, `mcp.servers.modelrelay`, `.opencode/skills`, `settings_schema`)
+  t3-code/                           # `t3-code` `platform` plugin (`skill_binding` + `GuidedManual` `mcp_config` via serve_integration)
 tests/
   fixtures/                          # Consolidated test fixtures (`mock-backend/`, `skills-pilot/`, `http_request.rs`, synthetic peers)
   offline/                           # Deterministic offline regression suites (`mcp_contract.py`, `v33_acceptance.py`, etc.)

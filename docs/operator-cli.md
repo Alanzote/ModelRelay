@@ -24,32 +24,32 @@ The optional `desktop.close` object in `config/pins.json` specifies `window_clas
 
 The operator checks the original process and listener, client connections, two empty model lists and a unique matching window before sending one normal window close request. It never force-quits or repeats the request. Keep other clients idle until Stop finishes. These checks cannot lock out another client between the last observation and close, or detect unrelated unsaved work in the desktop. If shutdown is uncertain, check relay status and LM Studio before restarting. Exit code 3 means the relay stopped but desktop closure was skipped or could not be verified. The tray warns and cancels Restart. An inventory probe that times out may continue running.
 
-## Windows tray
+## Windows tray & desktop companion (`modelrelay-tray.exe`)
 
-Windows builds with application resources show a white and cyan M on a blue tile in File Explorer. Both files use the same artwork. **Properties > Details** distinguishes the ModelRelay command-line interface from the ModelRelay tray launcher. Product and file versions follow the application package. Use `modelrelay skills status PROJECT` to check the separate skills release.
+Windows builds with application resources show a white and cyan M on a blue tile in File Explorer. Both files use the same artwork. **Properties > Details** distinguishes the `ModelRelay command-line interface` (`modelrelay.exe`, strictly headless with zero GUI dependencies) from the `ModelRelay tray companion` (`modelrelay-tray.exe`, standalone `eframe` + `glow` host embedding all 5 tray state icon palettes). Product and file versions follow the application package. Use `modelrelay skills status PROJECT` to check the separate skills release.
 
-In the notification area the M stays white and cyan. The tile behind it changes with relay state. Hover over the icon for the exact status, or open **Details**.
+In the notification area the M stays white and cyan. The tile behind it changes with relay state. Left-click or right-click opens the borderless `egui` tray popover; double-click (or launching a second instance) focuses the tabbed main companion window (`Overview`, `Projects`, `Settings`, `Diagnostics`, plus the guided 4-step `Initial Setup` wizard when unconfigured). Closing the main window (`X`) hides it back to the tray without stopping the relay or exiting the tray.
 
 | Tile | Relay status |
 | --- | --- |
 | Indigo and blue | Running with no active or queued requests |
 | Cyan and blue | Busy with active or queued requests |
 | Amber | Checking, starting, stopping, restarting or draining |
-| Red | Blocked or unable to verify the operator |
-| Slate gray | Stopped |
+| Red | Blocked, recovery required, or unable to verify the operator |
+| Slate gray | Stopped or setup required |
 
-Use a configured portable package with matching `modelrelay.exe` and `modelrelay-tray.exe` in the same directory. Double-click the launcher or run `.\modelrelay.exe tray`. Look for **M** in the notification area, including hidden icons. Only one tray runs per Windows session. Opening it starts monitoring without loading a model.
+Use a configured portable package with matching `modelrelay.exe` and `modelrelay-tray.exe` in the same directory. Double-click `modelrelay-tray.exe` or run `.\modelrelay.exe tray [--port PORT]`. Look for **M** in the notification area, including hidden icons. Only one tray runs per Windows session; opening it starts monitoring with zero idle redraws and never loads a model automatically.
 
-- **Details** shows a snapshot from the verified operator, including its run ID, listener, backend, counts and last verified profile. Current residency is unknown. Status refreshes about every two seconds. **Refresh** requests an earlier check.
-- **Start** begins immediately. Reserve exclusive use of an idle, empty backend first. The default port is 1236. Use `modelrelay tray --port 0` for a Windows-assigned port on a new start.
-- **Stop** drains the selected run and checks ownership and idle state before unloading. An attached backend stays open. **Restart** stops first and starts on the same port only after shutdown succeeds. An error or warning interrupts the restart. Routine actions show progress through the icon. Choose Details for a snapshot.
-- **Quit tray** removes the icon and leaves the operator running. Reopen the tray or use `modelrelay status` and `modelrelay stop` from the same package.
+- **Tray Popover & Overview** show verified status from the running operator (run ID, listener, backend with `(owned desktop)` / `(external)` / `(remote - unencrypted)` chip, live load progress bar, active/queued counts, last verified profile, structured `Blocked details` + Copy summary, and offline `Run Doctor Check`).
+- **Start / Recover & Start** begins immediately. Reserve exclusive use of an idle, empty backend first. The default port is 1236 (configurable in cosmetic `config/ui.json` or via `--port`).
+- **Stop / Restart** drain the selected run and check ownership and idle state before unloading. An attached backend stays open. **Quit tray (leaves relay running)** removes the icon and leaves the operator running; it is disabled while a lifecycle mutation is in flight.
+- **Structured Operator Logs (`modelrelay logs`):** Operator lifecycle and blocked events are written as content-free JSONL (`schema: 1`, UTC ISO-8601 `ts`) to `logs/operator-<ts>-<pid>.jsonl` with `4 MiB` rotation (up to 4 rotations/run) and `<= 16` file retention. Inspect them via `modelrelay logs [--tail N] [--level debug|info|warn|error] [--component NAME] [--run ID] [--file PATH] [--json]` or in the `Diagnostics` tab.
 
 If status is unknown, run `modelrelay status` from the original executable. Multiple runs, simulations and unverifiable operators disable tray control. Resolve ambiguity before retrying. Use `modelrelay doctor` with the relay stopped to check the package and port.
 
 ## Find a command
 
-Use [skills and MCP workflow](skills-and-agent.md) to install or inspect the pluggable v3.3 roles with `modelrelay skills --help`, configure providers with `modelrelay provider --help`, and run the MCP server with `modelrelay mcp --help`. Use [local performance diagnostics](diagnostics.md) for `modelrelay diagnostics --help` (including offline `diagnostics report`). Skill and provider management work with the relay stopped.
+Use [skills and MCP workflow](skills-and-agent.md) to install or inspect the pluggable v3.4 roles with `modelrelay skills --help`, configure providers/integrations with `modelrelay provider --help` (alias `modelrelay integration`), inspect structured operator logs with `modelrelay logs --help`, and run the MCP server with `modelrelay mcp --help`. Use [local performance diagnostics](diagnostics.md) for `modelrelay diagnostics --help` (including offline `diagnostics report`). Skill and provider management work with the relay stopped.
 
 Run `modelrelay.exe` without arguments for the command list. Use `-h` for a summary, `--help` for full help and `-V` or `--version` for the package version. In PowerShell, prefix the executable with `.\` when running it from its own directory.
 
@@ -99,9 +99,11 @@ Keep the unauthenticated loopback listener exclusive to trusted clients. Idle ch
 Use a trusted, writable directory with a standalone release executable. Beside it, place:
 
 - `config/relay.json` — reviewed backend, profile, route, and role configuration referencing the backend plugin ID (e.g., `lmstudio`) and executable SHA-256.
-- `config/pins.json` — `relay_sha256` (lowercase SHA-256 of `config/relay.json`) and optional `desktop` launch/close policy.
-- `plugins/<plugin-id>/` — one directory per installed plugin (`backend`, `provider`, and `skill_binding`, e.g., `plugins/lmstudio/`, `plugins/opencode/`, `plugins/t3-opencode/`), each containing its `plugin.json` and executable.
+- `config/pins.json` — `relay_sha256` (lowercase SHA-256 of `config/relay.json`), optional `allow_remote_backend: bool` (defaults to `false`; requires `desktop` omitted when non-loopback), and optional `desktop` launch/close policy.
+- `config/ui.json` — optional cosmetic UI preferences (`theme`, `window_size`, `default_port`; unpinned and ignored by the daemon).
+- `plugins/<plugin-id>/` — one directory per installed plugin (`backend`, `provider`, `skill_binding`, and `platform`, e.g., `plugins/lmstudio/`, `plugins/opencode/`, `plugins/t3-code/`), each containing its `plugin.json` and executable.
 - `plugins/pins.json` — single `schema: 1` pin registry mapping each enabled plugin ID to `{ kind, manifest_sha256, executable_sha256 }`. The live backend plugin referenced by `config/relay.json` must be pinned here with `kind: "backend"`, capability `"lifecycle"`, and matching `executable_sha256`.
+- `logs/operator-<ts>-<pid>.jsonl` — structured, content-free operator logs (inspect with `modelrelay logs`).
 
 Use only reviewed inputs from a previous run. Never copy runtime history. These local pins detect drift and depend on a trusted package directory. Protect the directory as you would any executable.
 

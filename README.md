@@ -14,13 +14,17 @@ modelrelay status
 modelrelay watch
 modelrelay stop
 
-# Configure OpenCode provider + `modelrelay mcp` stdio server via the pinned provider plugin
+# Configure OpenCode provider + MCP or inspect T3 Code guided MCP instructions
 modelrelay provider plan opencode
 modelrelay provider install opencode
+modelrelay integration plan t3-code
 
-# Install or update project-local v3.3 role skills via pinned provider & skill binding plugins
-modelrelay skills plan C:\Path\To\Project --binding t3-opencode
-modelrelay skills install C:\Path\To\Project --binding t3-opencode
+# Install or update project-local v3.4 role skills via pinned provider & platform plugins
+modelrelay skills plan C:\Path\To\Project --binding t3-code
+modelrelay skills install C:\Path\To\Project --binding t3-code
+
+# Inspect structured content-free operator JSONL logs (`logs/operator-*.jsonl`)
+modelrelay logs --tail 50 --level info
 
 # Run the typed MCP JSON-RPC 2.0 stdio server (spawned by OpenCode/MCP clients)
 modelrelay mcp
@@ -40,7 +44,7 @@ modelrelay diagnostics report path\to\session-0.export.jsonl
 | Unified v3.4 implementation plan (worktrees, dispatch, cloud-assist, logging & UI) | [v3.4 Plan](docs/v34-plan.md) |
 | Cross-platform `egui` tray & desktop UI specification | [Tray & UI Plan](docs/ui-tray-plan.md) |
 | Running the Windows CLI, tray & desktop lifecycle | [Operator CLI & Tray](docs/operator-cli.md) |
-| Pluggable v3.3 skills & `modelrelay mcp` workflow | [Skills & MCP](docs/skills-and-agent.md) |
+| Pluggable v3.4 skills & `modelrelay mcp` workflow | [Skills & MCP](docs/skills-and-agent.md) |
 | Same-profile concurrency & switch grace (`v3.1+`) | [Concurrency](docs/concurrency.md) |
 | Local performance diagnostics & offline reports | [Diagnostics](docs/diagnostics.md) |
 | LM Studio backend plugin & hardware profiles | [LM Studio Backend](docs/lmstudio-backend.md) |
@@ -54,8 +58,8 @@ modelrelay diagnostics report path\to\session-0.export.jsonl
 
 | Component | Path | Responsibility |
 | --- | --- | --- |
-| Workspace crates | [`crates/`](crates/) | Pure virtual Cargo workspace with centralized `[workspace.dependencies]` and target-gated OS deps: `modelrelay-core` (proxy, scheduler, supervisor, IPC, plugin host), `modelrelay-cli` (`modelrelay.exe`), `modelrelay-tray` (Windows tray host & launcher), `modelrelay-mcp` (stdio JSON-RPC 2.0 MCP server), `modelrelay-skills` (platform-agnostic role renderer + `templates/`), `modelrelay-plugin-sdk` (shared typed plugin contracts & stdio trait runners), `modelrelay-monitor` (cross-platform hardware trait), `modelrelay-monitor-windows` (Windows CPU/RAM/NVML monitor) |
-| First-party plugins | [`plugins/`](plugins/) | Independently compiled out-of-process plugins (`lmstudio-backend`, `opencode-provider`, `t3-opencode-binding`) |
+| Workspace crates | [`crates/`](crates/) | Pure virtual Cargo workspace with centralized `[workspace.dependencies]` and target-gated OS deps: `modelrelay-core` (proxy, scheduler, supervisor, IPC, plugin host, JSONL logger), `modelrelay-ops` (shared transactional engine + active-batch guard + log reader), `modelrelay-cli` (lean headless `modelrelay.exe`, zero GUI deps), `modelrelay-tray` (standalone `eframe` + `glow` `modelrelay-tray.exe`), `modelrelay-tray-platform` + `modelrelay-tray-windows` (OS tray/instance/theme/picker traits & Win32 impl), `modelrelay-ui` (pure cross-platform `egui` views & headless-testable state machine), `modelrelay-mcp` (stdio JSON-RPC 2.0 MCP server with worktree parallel writers), `modelrelay-skills` (platform-agnostic `v3.4` role renderer + `templates/`), `modelrelay-plugin-sdk` (shared typed plugin contracts & stdio trait runners), `modelrelay-monitor`, `modelrelay-monitor-windows` |
+| First-party plugins | [`plugins/`](plugins/) | Independently compiled out-of-process plugins (`lmstudio-backend`, `opencode-provider`, `t3-code`) |
 | Verification & benchmarks | [`tests/`](tests/), [`benchmarks/`](benchmarks/), [`tools/test.ps1`](tools/test.ps1) | Offline, isolated-desktop, OpenCode, consolidated `tests/fixtures/` (including `mock-backend`), and standalone `llama-server` suites |
 
 Offline tests use synthetic loopback fixtures and require no live backend, models, or application changes. Live runs, deployments, and application configuration updates require explicit approval as described in [AGENTS.md](AGENTS.md) and [TESTING.md](TESTING.md).
