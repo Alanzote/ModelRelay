@@ -1,10 +1,12 @@
-//! Tab 1 — `Overview`: verified status hero card, per-route capacity table,
-//! structured `Blocked details` panel with content-free Copy, and offline Doctor check.
+//! Tab 1 — `Overview`: relay status summary, 4-tile KPI strip, routes & capacity table,
+//! structured blocked details panel with content-free Copy, and header Doctor check.
 use crate::{
+    icons::Icon,
     state::{AppState, RelaySnapshot, UiAction},
     theme::Palette,
+    widgets::{self, ButtonTone},
 };
-use egui::{CornerRadius, Frame, Grid, Margin, ProgressBar, RichText, Stroke, Ui};
+use egui::{Align, CornerRadius, Frame, Grid, Layout, Margin, ProgressBar, RichText, Stroke, Ui};
 use modelrelay_core::control;
 
 pub fn render_overview(
@@ -14,216 +16,412 @@ pub fn render_overview(
     pal: &Palette,
     actions: &mut Vec<UiAction>,
 ) {
-    ui.heading("Overview");
-    ui.add_space(8.0);
-
-    Frame::new()
-        .fill(pal.bg_card)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            match &state.snapshot {
-                RelaySnapshot::Checking => {
-                    ui.label("Inspecting verified relay state...");
-                }
-                RelaySnapshot::Unconfigured => {
-                    ui.label(RichText::new("Initial setup required").strong().size(15.0));
-                    ui.label(
-                        "config/relay.json or config/pins.json is missing. Launch the guided wizard to review plugins, configure your backend, and write reviewed pins.",
-                    );
-                    ui.add_space(6.0);
-                    if ui.button("Run Initial Setup Wizard…").clicked() {
-                        actions.push(UiAction::OpenSetupWizard);
-                    }
-                }
-                RelaySnapshot::Stopped => {
-                    ui.label(RichText::new("Relay stopped").strong().size(15.0));
-                    ui.label(
-                        RichText::new(
-                            "External backend residency is unknown until Start verifies an idle, empty backend.",
-                        )
-                        .color(pal.text_muted),
-                    );
-                    ui.label(format!("Configured listener port: 127.0.0.1:{}", state.port));
-                }
-                RelaySnapshot::RecoveryRequired => {
-                    ui.label(
-                        RichText::new("Recovery required")
-                            .color(pal.error)
-                            .strong()
-                            .size(15.0),
-                    );
-                    ui.label(
-                        "An operator run has no completion receipt under runs/. Inspect logs/operator-*.jsonl (or open Diagnostics → Operator Logs), ensure the backend is idle and empty, then click Recover & Start.",
-                    );
-                }
-                RelaySnapshot::Unknown(err) => {
-                    ui.label(
-                        RichText::new(format!("Status unverified ({err:?})"))
-                            .color(pal.error)
-                            .strong(),
-                    );
-                    ui.label("Verify with `modelrelay status` using the same executable.");
-                }
-                RelaySnapshot::Running(s) => {
-                    ui.label(
-                        RichText::new(format!("Run {} (PID {})", s.run_id, s.pid))
-                            .strong()
-                            .size(14.5),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(format!("Listener: http://{}", s.listener));
-                    let remote = !s.backend.ip().is_loopback();
-                    ui.label(
-                        RichText::new(format!(
-                            "Backend: http://{} {}",
-                            s.backend,
-                            if remote {
-                                "[remote backend (unencrypted) — trusted LAN/VPN only]"
-                            } else if s.desktop_close {
-                                "[owned desktop stops if idle]"
-                            } else {
-                                "[external backend stays open]"
-                            }
-                        ))
-                        .color(if remote {
-                            pal.pending
-                        } else {
-                            ui.visuals().text_color()
-                        }),
-                    );
-                    ui.label(format!(
-                        "Last verified profile: {} (current residency unknown)",
-                        s.last_verified_profile.as_deref().unwrap_or("none")
-                    ));
-                    ui.label(format!(
-                        "Active: {}  ·  Queued: {}  ·  Draining: {}  ·  Short residency switches: {}",
-                        s.active, s.queued, s.draining, s.short_residency_switches
-                    ));
-                    if let Some(p) = control::format_phase(
-                        s.phase,
-                        s.active_profile.as_deref(),
-                        s.load_progress,
-                        s.phase_chunks,
-                        s.phase_elapsed_ms,
-                        s.active,
-                    ) {
-                        ui.add_space(4.0);
-                        ui.label(format!("Activity: {p}"));
-                        if s.phase == control::Phase::Loading
-                            && let Some(pct) = s.load_progress
-                        {
-                            ui.add(
-                                ProgressBar::new((pct.min(100) as f32) / 100.0)
-                                    .desired_height(8.0),
-                            );
-                        }
-                    }
-                    if s.blocked {
-                        ui.add_space(8.0);
-                        let details = control::format_blocked_details(
-                            s.blocked_reason,
-                            s.blocked_detail.as_deref(),
-                        );
-                        Frame::new()
-                            .stroke(Stroke::new(1.0, pal.error))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(RichText::new(&details).color(pal.error));
-                                ui.add_space(4.0);
-                                if ui.button("Copy diagnostics summary").clicked() {
-                                    ctx.copy_text(details.clone());
-                                }
-                            });
-                    }
-                }
+    // View header: single-line title + actions row, full-width subtitle below (never overlaps).
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Overview")
+                .color(pal.text_primary)
+                .strong()
+                .size(18.0),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::action_button(
+                ui,
+                Icon::Check,
+                "Run Doctor",
+                ButtonTone::Default,
+                state.pending.is_none(),
+                pal,
+            )
+            .on_hover_text("Check configuration, plugins, and local setup health")
+            .clicked()
+            {
+                actions.push(UiAction::RunDoctor);
+            }
+            if let Some((ok, _)) = state.doctor_result {
+                let chip = if ok { "Doctor OK" } else { "Doctor Issue" };
+                let col = if ok { pal.running } else { pal.error };
+                ui.add_space(4.0);
+                widgets::status_pill(ui, chip, col, false, pal);
             }
         });
+    });
+    ui.label(
+        RichText::new("Live relay status, active requests, and configured routes.")
+            .color(pal.text_muted)
+            .size(12.0),
+    );
+    if let Some((ok, ref msg)) = state.doctor_result {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(msg)
+                .color(if ok { pal.running } else { pal.error })
+                .size(12.0),
+        );
+    }
 
-    // Per-route capacity table from loaded operator config (augmented with live status if running).
+    ui.add_space(12.0);
+
+    // Hero status card
+    widgets::card(ui, pal, |ui| match &state.snapshot {
+        RelaySnapshot::Checking => {
+            ui.label(
+                RichText::new("Checking relay status...")
+                    .color(pal.text_muted)
+                    .size(13.5),
+            );
+        }
+        RelaySnapshot::Unconfigured => {
+            ui.label(
+                RichText::new("Welcome to ModelRelay")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(15.5),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "ModelRelay needs a quick one-time setup to connect your backend and create starter profiles before you can start the relay.",
+                )
+                .color(pal.text_secondary)
+                .size(13.0),
+            );
+            ui.add_space(10.0);
+            if widgets::action_button(
+                ui,
+                Icon::Wand,
+                "Start Initial Setup",
+                ButtonTone::Primary,
+                true,
+                pal,
+            )
+            .clicked()
+            {
+                actions.push(UiAction::OpenSetupWizard);
+            }
+        }
+        RelaySnapshot::Stopped => {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Relay is stopped")
+                        .color(pal.text_primary)
+                        .strong()
+                        .size(15.0),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("127.0.0.1:{}", state.port))
+                            .monospace()
+                            .color(pal.text_muted)
+                            .size(12.0),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Click Start in the top bar when you are ready to accept local requests. Starting checks that your backend is idle before serving.",
+                )
+                .color(pal.text_secondary)
+                .size(12.5),
+            );
+        }
+        RelaySnapshot::RecoveryRequired => {
+            ui.label(
+                RichText::new("Recovery required")
+                    .color(pal.error)
+                    .strong()
+                    .size(15.0),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "The previous relay session ended unexpectedly. Make sure your backend is idle with no models busy, review Diagnostics → Operator Logs if needed, then click Recover & Start in the top bar.",
+                )
+                .color(pal.text_secondary)
+                .size(12.5),
+            );
+        }
+        RelaySnapshot::Unknown(err) => {
+            ui.label(
+                RichText::new(format!("Unable to verify relay status ({err:?})"))
+                    .color(pal.error)
+                    .strong()
+                    .size(14.5),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Click Refresh above or run `modelrelay status` from a terminal.")
+                    .color(pal.text_muted)
+                    .size(12.5),
+            );
+        }
+        RelaySnapshot::Running(s) => {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Active Relay Session")
+                        .color(pal.text_primary)
+                        .strong()
+                        .size(14.5),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{} · PID {}", s.run_id, s.pid))
+                            .monospace()
+                            .color(pal.text_muted)
+                            .size(11.5),
+                    );
+                });
+            });
+
+            ui.add_space(8.0);
+            let remote = !s.backend.ip().is_loopback();
+            let backend_mode = if remote {
+                "Remote (unencrypted LAN/VPN)"
+            } else if s.desktop_close {
+                "Managed local app"
+            } else {
+                "External backend"
+            };
+            let backend_tip = if remote {
+                "Backend traffic is unencrypted HTTP/WebSocket. Use only over a trusted LAN or private VPN."
+            } else if s.desktop_close {
+                "ModelRelay can launch and gracefully close this local backend app when idle."
+            } else {
+                "Your backend runs independently and stays open when ModelRelay stops."
+            };
+
+            ui.columns(3, |cols| {
+                cols[0].label(RichText::new("LISTENER").color(pal.text_muted).size(10.5));
+                cols[0].label(
+                    RichText::new(format!("http://{}", s.listener))
+                        .monospace()
+                        .color(pal.text_primary)
+                        .size(12.5),
+                );
+
+                cols[1].label(RichText::new("BACKEND").color(pal.text_muted).size(10.5));
+                cols[1]
+                    .label(
+                        RichText::new(format!("{} ({backend_mode})", s.backend))
+                            .monospace()
+                            .color(if remote {
+                                pal.pending
+                            } else {
+                                pal.text_primary
+                            })
+                            .size(12.5),
+                    )
+                    .on_hover_text(backend_tip);
+
+                cols[2].label(
+                    RichText::new("LAST PROFILE")
+                        .color(pal.text_muted)
+                        .size(10.5),
+                );
+                cols[2]
+                    .label(
+                        RichText::new(s.last_verified_profile.as_deref().unwrap_or("none"))
+                            .monospace()
+                            .color(pal.text_primary)
+                            .size(12.5),
+                    )
+                    .on_hover_text("Most recent profile verified by ModelRelay");
+            });
+
+            ui.add_space(10.0);
+            ui.columns(4, |cols| {
+                widgets::kpi_tile(
+                    &mut cols[0],
+                    "Active",
+                    &s.active.to_string(),
+                    if s.active > 0 {
+                        pal.accent
+                    } else {
+                        pal.text_primary
+                    },
+                    pal,
+                );
+                widgets::kpi_tile(
+                    &mut cols[1],
+                    "Queued",
+                    &s.queued.to_string(),
+                    if s.queued > 0 {
+                        pal.pending
+                    } else {
+                        pal.text_primary
+                    },
+                    pal,
+                );
+                widgets::kpi_tile(
+                    &mut cols[2],
+                    "Draining",
+                    if s.draining { "yes" } else { "no" },
+                    if s.draining {
+                        pal.pending
+                    } else {
+                        pal.text_primary
+                    },
+                    pal,
+                );
+                widgets::kpi_tile(
+                    &mut cols[3],
+                    "Quick Switches",
+                    &s.short_residency_switches.to_string(),
+                    if s.short_residency_switches > 0 {
+                        pal.pending
+                    } else {
+                        pal.text_primary
+                    },
+                    pal,
+                );
+            });
+
+            if let Some(p) = control::format_phase(
+                s.phase,
+                s.active_profile.as_deref(),
+                s.load_progress,
+                s.phase_chunks,
+                s.phase_elapsed_ms,
+                s.active,
+            ) {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Activity:").color(pal.text_muted).size(12.5));
+                    ui.label(RichText::new(p).color(pal.accent).size(12.5));
+                });
+                if s.phase == control::Phase::Loading
+                    && let Some(pct) = s.load_progress
+                {
+                    ui.add_space(4.0);
+                    ui.add(
+                        ProgressBar::new((pct.min(100) as f32) / 100.0)
+                            .desired_height(7.0)
+                            .fill(pal.accent),
+                    );
+                }
+            }
+
+            if s.blocked {
+                ui.add_space(10.0);
+                let details =
+                    control::format_blocked_details(s.blocked_reason, s.blocked_detail.as_deref());
+                Frame::new()
+                    .fill(pal.tint(pal.error, 16))
+                    .stroke(Stroke::new(1.0, pal.error))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("Action required")
+                                .color(pal.error)
+                                .strong()
+                                .size(13.0),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(&details).color(pal.text_primary).size(12.5));
+                        ui.add_space(8.0);
+                        if widgets::action_button(
+                            ui,
+                            Icon::Copy,
+                            "Copy details",
+                            ButtonTone::Danger,
+                            true,
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            ctx.copy_text(details.clone());
+                        }
+                    });
+            }
+        }
+    });
+
+    // Per-route capacity table from loaded operator config
     if let Some(ref loaded) = state.settings.loaded
         && !loaded.relay.routes.is_empty()
     {
         ui.add_space(12.0);
-        ui.label(
-            RichText::new("Configured Routes & Capacity")
-                .strong()
-                .size(14.0),
-        );
-        ui.add_space(4.0);
-        Frame::new()
-            .fill(pal.bg_card)
-            .stroke(Stroke::new(1.0, pal.border))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::same(12))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                Grid::new("overview_routes_grid")
-                    .num_columns(6)
-                    .striped(true)
-                    .spacing([14.0, 6.0])
-                    .show(ui, |ui| {
-                        for hdr in [
-                            "Route",
-                            "Profile",
-                            "Max Parallel",
-                            "Context",
-                            "Input Limit",
-                            "Output Cap",
-                        ] {
-                            ui.label(RichText::new(hdr).strong());
-                        }
-                        ui.end_row();
-                        for route in &loaded.relay.routes {
-                            let prof = loaded.relay.profiles.iter().find(|p| p.id == route.profile);
-                            ui.label(&route.id);
-                            ui.label(&route.profile);
-                            ui.label(
+        widgets::card(ui, pal, |ui| {
+            ui.label(
+                RichText::new("Configured Routes & Capacity")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(14.5),
+            );
+            ui.label(
+                RichText::new(
+                    "Routes map incoming model names to hardware profiles and control context and concurrency limits.",
+                )
+                .color(pal.text_muted)
+                .size(12.0),
+            );
+            ui.add_space(8.0);
+            Grid::new("overview_routes_grid")
+                .num_columns(6)
+                .striped(true)
+                .spacing([18.0, 8.0])
+                .show(ui, |ui| {
+                    for hdr in [
+                        "Route",
+                        "Profile",
+                        "Max Parallel",
+                        "Context",
+                        "Input Limit",
+                        "Output Cap",
+                    ] {
+                        ui.label(RichText::new(hdr).color(pal.text_muted).strong().size(12.0));
+                    }
+                    ui.end_row();
+                    for route in &loaded.relay.routes {
+                        let prof = loaded.relay.profiles.iter().find(|p| p.id == route.profile);
+                        ui.label(RichText::new(&route.id).monospace().strong().size(12.5));
+                        ui.label(RichText::new(&route.profile).monospace().size(12.5));
+                        ui.label(
+                            RichText::new(
                                 prof.map(|p| p.max_parallel.to_string())
                                     .unwrap_or_else(|| "-".into()),
-                            );
-                            ui.label(
+                            )
+                            .monospace()
+                            .size(12.5),
+                        );
+                        ui.label(
+                            RichText::new(
                                 prof.map(|p| p.context.to_string())
                                     .unwrap_or_else(|| "-".into()),
-                            );
-                            ui.label(
+                            )
+                            .monospace()
+                            .size(12.5),
+                        );
+                        ui.label(
+                            RichText::new(
                                 route
                                     .input_limit
                                     .map(|v| v.to_string())
                                     .unwrap_or_else(|| "default".into()),
-                            );
-                            ui.label(route.output_cap.to_string());
-                            ui.end_row();
-                        }
-                    });
-            });
+                            )
+                            .monospace()
+                            .color(pal.text_secondary)
+                            .size(12.5),
+                        );
+                        ui.label(
+                            RichText::new(route.output_cap.to_string())
+                                .monospace()
+                                .size(12.5),
+                        );
+                        ui.end_row();
+                    }
+                });
+        });
     }
 
     if let Some(ref err) = state.last_error {
-        ui.add_space(8.0);
-        ui.label(RichText::new(err).color(pal.error));
+        ui.add_space(10.0);
+        ui.label(RichText::new(err).color(pal.error).size(12.5));
     } else if let Some(ref notice) = state.last_notice {
-        ui.add_space(8.0);
-        ui.label(RichText::new(notice).color(pal.text_muted));
+        ui.add_space(10.0);
+        ui.label(RichText::new(notice).color(pal.text_muted).size(12.5));
     }
-
-    ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(
-                state.pending.is_none(),
-                egui::Button::new("Run Doctor Check"),
-            )
-            .clicked()
-        {
-            actions.push(UiAction::RunDoctor);
-        }
-        if let Some((ok, ref msg)) = state.doctor_result {
-            ui.label(RichText::new(msg).color(if ok { pal.running } else { pal.error }));
-        }
-    });
 }

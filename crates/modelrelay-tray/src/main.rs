@@ -19,8 +19,8 @@ use glutin::{
 };
 use glutin_winit::DisplayBuilder;
 use modelrelay_tray_platform::{
-    HostLifetime, OsTheme, PlatformTray, SingleInstance, SingleInstanceOutcome, TrayAnchor,
-    TrayIconState, compute_popover_pos,
+    HostLifetime, IndependentHostOutcome, OsTheme, PlatformTray, SingleInstance,
+    SingleInstanceOutcome, TrayAnchor, TrayIconState, compute_popover_pos,
 };
 use modelrelay_tray_windows::{
     RfdFilePicker, WindowsHostLifetime, WindowsOsTheme, WindowsSingleInstance,
@@ -48,7 +48,7 @@ use winit::{
     dpi::{LogicalPosition, LogicalSize, PhysicalSize},
     event::{StartCause, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    window::{Window, WindowAttributes, WindowId, WindowLevel},
+    window::{Theme as WinitTheme, Window, WindowAttributes, WindowId, WindowLevel},
 };
 
 #[cfg(windows)]
@@ -81,6 +81,33 @@ fn fatal_dialog(message: &str) {
 fn fatal_dialog(message: &str) {
     eprintln!("ModelRelay: {message}");
 }
+
+#[cfg(windows)]
+fn apply_windows_rounded_corners(window: &Window) {
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL, DwmSetWindowAttribute},
+    };
+    if let Ok(handle) = window.window_handle()
+        && let RawWindowHandle::Win32(win32) = handle.as_raw()
+    {
+        let hwnd = win32.hwnd.get() as HWND;
+        let pref = DWMWCP_ROUNDSMALL;
+        // SAFETY: hwnd is a live top-level window owned by this process; DwmSetWindowAttribute
+        // ignores unsupported attributes cleanly on older Windows 10 builds.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&pref as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_windows_rounded_corners(_window: &Window) {}
 
 #[cfg(windows)]
 fn bring_to_foreground(window: &Window) {
@@ -154,13 +181,21 @@ impl GlEguiWindow {
         os_dark: bool,
         proxy: EventLoopProxy<AppEvent>,
     ) -> Result<Self, String> {
+        let initial_dark = theme::resolve_dark_mode(theme_pref, os_dark);
+        let winit_theme = if initial_dark {
+            WinitTheme::Dark
+        } else {
+            WinitTheme::Light
+        };
         let template = ConfigTemplateBuilder::new()
             .with_alpha_size(8)
             .with_depth_size(0)
             .with_stencil_size(0);
         let display_builder = DisplayBuilder::new()
             .with_preference(glutin_winit::ApiPreference::FallbackEgl)
-            .with_window_attributes(Some(attrs.with_visible(false)));
+            .with_window_attributes(Some(
+                attrs.with_visible(false).with_theme(Some(winit_theme)),
+            ));
 
         let (window_opt, gl_config) = display_builder
             .build(event_loop, template, |mut configs| {
@@ -209,6 +244,7 @@ impl GlEguiWindow {
             .map_err(|e| format!("failed to initialize egui_glow painter: {e}"))?;
 
         let egui_ctx = egui::Context::default();
+        theme::install_fonts(&egui_ctx);
         let dark = theme::apply_theme(&egui_ctx, theme_pref, os_dark);
         egui_ctx.set_request_repaint_callback(move |_info| {
             let _ = proxy.send_event(AppEvent::Wake);
@@ -252,6 +288,11 @@ impl GlEguiWindow {
 
     fn apply_theme(&mut self, pref: modelrelay_ui::ThemePreference, os_dark: bool) {
         self.dark = theme::apply_theme(&self.egui_ctx, pref, os_dark);
+        self.window.set_theme(Some(if self.dark {
+            WinitTheme::Dark
+        } else {
+            WinitTheme::Light
+        }));
     }
 
     fn render(&mut self, build_ui: impl FnMut(&egui::Context, bool)) {
@@ -424,6 +465,7 @@ impl TrayHostApp {
                     self.proxy.clone(),
                 ) {
                     Ok(mut win) => {
+                        apply_windows_rounded_corners(&win.window);
                         let mut pop_action = None;
                         win.render(|ctx, dark| {
                             pop_action = render_popover(ctx, &self.state, dark);
@@ -576,6 +618,7 @@ impl ApplicationHandler<AppEvent> for TrayHostApp {
             match event {
                 WindowEvent::CloseRequested => {
                     // Hide/destroy main window back to tray without stopping relay or exiting tray.
+                    let _ = self.state.prefs.save(&self.state.install_dir);
                     self.state.main_visible = false;
                     self.reconcile_windows(event_loop);
                 }
@@ -594,6 +637,7 @@ impl ApplicationHandler<AppEvent> for TrayHostApp {
                     let mut actions = Vec::new();
                     let mut theme_changed = None;
                     let mut port_changed = None;
+                    let mut rail_collapsed_changed = None;
                     if let Some(ref mut win) = self.main_win {
                         let picker = &self.picker;
                         win.render(|ctx, dark| {
@@ -601,6 +645,7 @@ impl ApplicationHandler<AppEvent> for TrayHostApp {
                             actions = out.actions;
                             theme_changed = out.theme_changed;
                             port_changed = out.port_changed;
+                            rail_collapsed_changed = out.rail_collapsed_changed;
                         });
                     }
                     let mut save_prefs = false;
@@ -617,6 +662,10 @@ impl ApplicationHandler<AppEvent> for TrayHostApp {
                     if let Some(port) = port_changed {
                         self.state.port = port;
                         self.state.prefs.default_port = Some(port);
+                        save_prefs = true;
+                    }
+                    if let Some(collapsed) = rail_collapsed_changed {
+                        self.state.prefs.rail_collapsed = collapsed;
                         save_prefs = true;
                     }
                     if save_prefs {
@@ -671,11 +720,30 @@ fn actions_empty_or_changed(
     !quit_requested && main_visible == has_main && popover_open == has_popover
 }
 
+fn has_no_relaunch_flag() -> bool {
+    env::args().skip(1).any(|arg| arg == "--no-relaunch")
+}
+
 fn run() -> Result<(), String> {
-    WindowsHostLifetime::verify_independent_host().map_err(|_| {
+    let cli_port = parse_cli_port();
+    let lifetime_err = || {
         "ModelRelay tray must run outside a transient launcher job. Open ModelRelay directly from File Explorer."
             .to_owned()
-    })?;
+    };
+    if has_no_relaunch_flag() {
+        WindowsHostLifetime::verify_independent_host().map_err(|_| lifetime_err())?;
+    } else {
+        let relaunch_args = match cli_port {
+            Some(port) => format!("--port {port} --no-relaunch"),
+            None => "--no-relaunch".to_owned(),
+        };
+        if WindowsHostLifetime::ensure_independent_host(&relaunch_args)
+            .map_err(|_| lifetime_err())?
+            == IndependentHostOutcome::RelaunchedIndependent
+        {
+            return Ok(());
+        }
+    }
 
     let (outcome, guard_opt) = WindowsSingleInstance::acquire_or_focus_existing()
         .map_err(|_| "Could not acquire the ModelRelay tray single-instance lock.".to_owned())?;
@@ -686,7 +754,6 @@ fn run() -> Result<(), String> {
 
     let dir = install_dir().map_err(str::to_owned)?;
     let prefs = UiPrefs::load(&dir);
-    let cli_port = parse_cli_port();
     let os_dark = WindowsOsTheme::is_dark_mode();
     let state = AppState::new(dir.clone(), cli_port, prefs, os_dark);
     let initial_summary = state.tray_summary();

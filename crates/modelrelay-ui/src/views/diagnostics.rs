@@ -1,11 +1,12 @@
-//! Tab 4 — `Diagnostics`: live capture controls, inline offline report viewer
-//! (`modelrelay-ops::diagnostics_report`), and read-only structured JSONL operator log
-//! viewer (`modelrelay-ops::logs`).
+//! Tab 4 — `Diagnostics`: two full-width icon underline sub-tabs (`Capture & Report` and
+//! `Operator Logs`) with content-free performance summaries and read-only log filtering.
 use crate::{
-    state::{AppState, RelaySnapshot, UiAction, WorkerCommand},
+    icons::Icon,
+    state::{AppState, DiagnosticsSectionTab, RelaySnapshot, UiAction, WorkerCommand},
     theme::Palette,
+    widgets::{self, ButtonTone},
 };
-use egui::{CornerRadius, Frame, Grid, Margin, RichText, Stroke, Ui};
+use egui::{Align, Grid, Layout, RichText, Ui};
 use modelrelay_core::{control::Diagnostics as DiagOp, logging::LogLevel};
 use modelrelay_ops::logs::LogQuery;
 use modelrelay_tray_platform::FilePicker;
@@ -17,316 +18,499 @@ pub fn render_diagnostics(
     picker: &dyn FilePicker,
     actions: &mut Vec<UiAction>,
 ) {
-    ui.heading("Diagnostics");
-    ui.add_space(8.0);
+    ui.label(
+        RichText::new("Diagnostics")
+            .color(pal.text_primary)
+            .strong()
+            .size(18.0),
+    );
+    ui.label(
+        RichText::new(
+            "Record performance captures or inspect recent relay logs. Captures never include prompts or responses.",
+        )
+        .color(pal.text_muted)
+        .size(12.0),
+    );
+    ui.add_space(10.0);
 
-    // 1. Live Capture Controls
-    Frame::new()
-        .fill(pal.bg_card)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let diag_text = match &state.snapshot {
-                RelaySnapshot::Running(s) if !s.diagnostics.is_empty() => s.diagnostics.as_str(),
-                RelaySnapshot::Running(_) => "unavailable",
-                _ => "relay not running",
-            };
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Live Capture:").strong());
-                ui.label(diag_text);
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        state.can_start_diagnostics(),
-                        egui::Button::new("Start Standard"),
-                    )
-                    .clicked()
-                {
-                    actions.push(UiAction::Diagnostics(DiagOp::Standard));
-                }
-                if ui
-                    .add_enabled(
-                        state.can_start_diagnostics(),
-                        egui::Button::new("Start Detailed"),
-                    )
-                    .clicked()
-                {
-                    actions.push(UiAction::Diagnostics(DiagOp::Detailed));
-                }
-                if ui
-                    .add_enabled(
-                        state.can_stop_diagnostics(),
-                        egui::Button::new("Stop Capture"),
-                    )
-                    .clicked()
-                {
-                    actions.push(UiAction::Diagnostics(DiagOp::Stop));
-                }
-                if ui
-                    .add_enabled(state.can_export_diagnostics(), egui::Button::new("Export"))
-                    .clicked()
-                {
-                    actions.push(UiAction::Diagnostics(DiagOp::Export));
-                }
+    // Sub-tab underline bar
+    ui.horizontal(|ui| {
+        if widgets::underline_tab(
+            ui,
+            Icon::Diagnostics,
+            DiagnosticsSectionTab::CaptureReport.label(),
+            state.diagnostics.section == DiagnosticsSectionTab::CaptureReport,
+            pal,
+        )
+        .clicked()
+        {
+            state.diagnostics.section = DiagnosticsSectionTab::CaptureReport;
+        }
+        if widgets::underline_tab(
+            ui,
+            Icon::Terminal,
+            DiagnosticsSectionTab::OperatorLogs.label(),
+            state.diagnostics.section == DiagnosticsSectionTab::OperatorLogs,
+            pal,
+        )
+        .clicked()
+        {
+            state.diagnostics.section = DiagnosticsSectionTab::OperatorLogs;
+            if state.diagnostics.logs_result.is_none() {
+                actions.push(UiAction::Enqueue(WorkerCommand::LoadLogs {
+                    query: build_log_query(state),
+                }));
+            }
+        }
+    });
+    ui.separator();
+    ui.add_space(10.0);
+
+    match state.diagnostics.section {
+        DiagnosticsSectionTab::CaptureReport => {
+            render_capture_and_report(ui, state, pal, picker, actions);
+        }
+        DiagnosticsSectionTab::OperatorLogs => {
+            render_operator_logs(ui, state, pal, actions);
+        }
+    }
+}
+
+fn render_capture_and_report(
+    ui: &mut Ui,
+    state: &mut AppState,
+    pal: &Palette,
+    picker: &dyn FilePicker,
+    actions: &mut Vec<UiAction>,
+) {
+    // Live Capture Card
+    widgets::card(ui, pal, |ui| {
+        let (diag_text, diag_col) = match &state.snapshot {
+            RelaySnapshot::Running(s) if !s.diagnostics.is_empty() => {
+                let active = s.diagnostics != "off" && s.diagnostics != "idle";
+                (
+                    format!("Capture: {}", s.diagnostics),
+                    if active { pal.accent } else { pal.running },
+                )
+            }
+            RelaySnapshot::Running(_) => ("Capture: unavailable".to_owned(), pal.stopped),
+            _ => ("Relay stopped".to_owned(), pal.stopped),
+        };
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Live Performance Capture")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(14.0),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                widgets::status_pill(ui, &diag_text, diag_col, false, pal);
             });
         });
+        ui.label(
+            RichText::new(
+                "Measure request latency, token speed, profile switches, and hardware utilization while running.",
+            )
+            .color(pal.text_muted)
+            .size(12.0),
+        );
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if widgets::action_button(
+                ui,
+                Icon::Play,
+                "Start Standard",
+                if state.can_start_diagnostics() {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Default
+                },
+                state.can_start_diagnostics(),
+                pal,
+            )
+            .clicked()
+            {
+                actions.push(UiAction::Diagnostics(DiagOp::Standard));
+            }
+            if widgets::action_button(
+                ui,
+                Icon::Play,
+                "Start Detailed",
+                ButtonTone::Default,
+                state.can_start_diagnostics(),
+                pal,
+            )
+            .clicked()
+            {
+                actions.push(UiAction::Diagnostics(DiagOp::Detailed));
+            }
+            if widgets::action_button(
+                ui,
+                Icon::Stop,
+                "Stop Capture",
+                ButtonTone::Default,
+                state.can_stop_diagnostics(),
+                pal,
+            )
+            .clicked()
+            {
+                actions.push(UiAction::Diagnostics(DiagOp::Stop));
+            }
+            if widgets::action_button(
+                ui,
+                Icon::Export,
+                "Export",
+                ButtonTone::Default,
+                state.can_export_diagnostics(),
+                pal,
+            )
+            .clicked()
+            {
+                actions.push(UiAction::Diagnostics(DiagOp::Export));
+            }
+        });
+    });
 
     ui.add_space(12.0);
 
-    // 2. Inline Offline Diagnostics Report Viewer
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Offline Capture Report").strong().size(14.0));
-        if ui.small_button("Open .jsonl…").clicked()
-            && let Some(file) = picker.pick_file("Open diagnostics JSONL", "JSONL", &["jsonl"])
-        {
-            actions.push(UiAction::Enqueue(WorkerCommand::LoadDiagnosticsReport {
-                path: Some(file),
-            }));
-        }
-        if ui.small_button("Load Latest").clicked() {
-            actions.push(UiAction::Enqueue(WorkerCommand::LoadDiagnosticsReport {
-                path: None,
-            }));
-        }
-    });
-    ui.add_space(4.0);
-
-    Frame::new()
-        .fill(pal.bg_card)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if let Some(ref err) = state.diagnostics.report_error {
-                ui.label(RichText::new(err).color(pal.error));
-            } else if let Some(ref rep) = state.diagnostics.report {
-                if let Some(ref p) = state.diagnostics.report_path {
-                    ui.label(
-                        RichText::new(format!("File: {}", p.display()))
-                            .color(pal.text_muted)
-                            .size(11.5),
-                    );
+    // Offline Report Card
+    widgets::card(ui, pal, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Capture Summary Report")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(14.0),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::action_button(
+                    ui,
+                    Icon::Refresh,
+                    "Load Latest",
+                    ButtonTone::Default,
+                    true,
+                    pal,
+                )
+                .clicked()
+                {
+                    actions.push(UiAction::Enqueue(WorkerCommand::LoadDiagnosticsReport {
+                        path: None,
+                    }));
                 }
-                ui.label(format!(
-                    "Requests: {} (completed {}, canceled {}, incomplete {}) | Duration: {} | Detailed: {} | Sealed: {}",
-                    rep.requests,
-                    rep.completed,
-                    rep.canceled,
-                    rep.incomplete,
-                    rep.duration_ms
+                if widgets::action_button(
+                    ui,
+                    Icon::Folder,
+                    "Open .jsonl…",
+                    ButtonTone::Default,
+                    true,
+                    pal,
+                )
+                .clicked()
+                    && let Some(file) =
+                        picker.pick_file("Open diagnostics JSONL", "JSONL", &["jsonl"])
+                {
+                    actions.push(UiAction::Enqueue(WorkerCommand::LoadDiagnosticsReport {
+                        path: Some(file),
+                    }));
+                }
+            });
+        });
+        ui.label(
+            RichText::new("Open an exported capture file to inspect timings and hardware metrics.")
+                .color(pal.text_muted)
+                .size(12.0),
+        );
+
+        ui.add_space(8.0);
+        if let Some(ref err) = state.diagnostics.report_error {
+            ui.label(RichText::new(err).color(pal.error));
+        } else if let Some(ref rep) = state.diagnostics.report {
+            if let Some(ref p) = state.diagnostics.report_path {
+                ui.label(
+                    RichText::new(format!("File: {}", p.display()))
+                        .monospace()
+                        .color(pal.text_muted)
+                        .size(11.5),
+                );
+                ui.add_space(6.0);
+            }
+            ui.columns(4, |cols| {
+                widgets::kpi_tile(
+                    &mut cols[0],
+                    "Completed",
+                    &format!("{}/{}", rep.completed, rep.requests),
+                    pal.running,
+                    pal,
+                );
+                widgets::kpi_tile(
+                    &mut cols[1],
+                    "Duration",
+                    &rep.duration_ms
                         .map(|ms| format!("{:.1}s", ms / 1000.0))
                         .unwrap_or_else(|| "-".into()),
-                    rep.detailed,
-                    rep.sealed
-                ));
+                    pal.text_primary,
+                    pal,
+                );
+                widgets::kpi_tile(
+                    &mut cols[2],
+                    "Transitions",
+                    &rep.lifecycle.transition.to_string(),
+                    pal.accent,
+                    pal,
+                );
+                widgets::kpi_tile(
+                    &mut cols[3],
+                    "Canceled",
+                    &rep.canceled.to_string(),
+                    if rep.canceled > 0 {
+                        pal.pending
+                    } else {
+                        pal.text_primary
+                    },
+                    pal,
+                );
+            });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "Startup loads: {}  ·  Reloads: {}  ·  Reused: {}  ·  Quick switches: {}",
+                    rep.lifecycle.startup,
+                    rep.lifecycle.reload,
+                    rep.lifecycle.reuse,
+                    rep.lifecycle.short_residency_switches
+                ))
+                .color(pal.text_muted)
+                .size(12.0),
+            );
+            if !rep.profiles.is_empty() {
+                ui.add_space(8.0);
+                Grid::new("diag_profiles_grid")
+                    .num_columns(6)
+                    .striped(true)
+                    .spacing([16.0, 6.0])
+                    .show(ui, |ui| {
+                        for h in [
+                            "Profile #",
+                            "Context",
+                            "Completed",
+                            "Med TTFT (ms)",
+                            "Med Gen (ms)",
+                            "Med Gen tok/s",
+                        ] {
+                            ui.label(RichText::new(h).color(pal.text_muted).strong().size(12.0));
+                        }
+                        ui.end_row();
+                        for p in &rep.profiles {
+                            ui.label(RichText::new(p.profile.to_string()).monospace().size(12.5));
+                            ui.label(RichText::new(p.context.to_string()).monospace().size(12.5));
+                            ui.label(
+                                RichText::new(format!("{}/{}", p.completed, p.requests))
+                                    .monospace()
+                                    .size(12.5),
+                            );
+                            ui.label(
+                                RichText::new(opt_f64(p.median_ttft_ms))
+                                    .monospace()
+                                    .size(12.5),
+                            );
+                            ui.label(
+                                RichText::new(opt_f64(p.median_generation_ms))
+                                    .monospace()
+                                    .size(12.5),
+                            );
+                            ui.label(
+                                RichText::new(opt_f64(
+                                    p.median_engine_generation_tps
+                                        .or(p.median_estimated_generation_tps),
+                                ))
+                                .monospace()
+                                .size(12.5),
+                            );
+                            ui.end_row();
+                        }
+                    });
+            }
+            if let Some(ref hw) = rep.hardware {
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new(format!(
-                        "Lifecycle — startup: {} · transitions: {} · reloads: {} · reuse: {} · short switches: {}",
-                        rep.lifecycle.startup,
-                        rep.lifecycle.transition,
-                        rep.lifecycle.reload,
-                        rep.lifecycle.reuse,
-                        rep.lifecycle.short_residency_switches
+                        "Hardware ({} samples) — GPU med/max: {}% / {}%  ·  VRAM peak: {} / {} MiB  ·  Power mean/max: {} / {} W  ·  Temp max: {} C  ·  CPU mean: {}%",
+                        hw.samples,
+                        opt_f64(hw.gpu_util_median_pct),
+                        hw.gpu_util_max_pct
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "-".into()),
+                        opt_f64(hw.vram_peak_mib),
+                        opt_f64(hw.vram_total_mib),
+                        opt_f64(hw.power_mean_w),
+                        opt_f64(hw.power_max_w),
+                        hw.temp_max_c
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "-".into()),
+                        opt_f64(hw.cpu_mean_pct),
                     ))
+                    .monospace()
+                    .color(pal.text_secondary)
+                    .size(11.5),
+                );
+            }
+        } else {
+            ui.label(
+                RichText::new("No capture report loaded yet. Click Load Latest or Open .jsonl… to inspect a saved run.")
+                    .color(pal.text_muted)
+                    .size(12.5),
+            );
+        }
+    });
+}
+
+fn render_operator_logs(
+    ui: &mut Ui,
+    state: &mut AppState,
+    pal: &Palette,
+    actions: &mut Vec<UiAction>,
+) {
+    widgets::card(ui, pal, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Operator Logs")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(14.0),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::icon_button(ui, Icon::Refresh, "Reload logs", true, 28.0, pal).clicked()
+                {
+                    actions.push(UiAction::Enqueue(WorkerCommand::LoadLogs {
+                        query: build_log_query(state),
+                    }));
+                }
+            });
+        });
+        ui.label(
+            RichText::new("Recent lifecycle, scheduler, and error events recorded by ModelRelay.")
+                .color(pal.text_muted)
+                .size(12.0),
+        );
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label("Min level:");
+            let cur_lbl = state
+                .diagnostics
+                .logs_level
+                .map(LogLevel::as_str)
+                .unwrap_or("all");
+            egui::ComboBox::from_id_salt("diag_logs_level")
+                .selected_text(cur_lbl)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut state.diagnostics.logs_level, None, "all");
+                    for lvl in [
+                        LogLevel::Debug,
+                        LogLevel::Info,
+                        LogLevel::Warn,
+                        LogLevel::Error,
+                    ] {
+                        ui.selectable_value(
+                            &mut state.diagnostics.logs_level,
+                            Some(lvl),
+                            lvl.as_str(),
+                        );
+                    }
+                });
+            ui.add_space(6.0);
+            ui.label("Component:");
+            ui.add(
+                egui::TextEdit::singleline(&mut state.diagnostics.logs_component)
+                    .desired_width(120.0)
+                    .hint_text("all"),
+            );
+            ui.add_space(6.0);
+            ui.label("Run ID:");
+            ui.add(
+                egui::TextEdit::singleline(&mut state.diagnostics.logs_run)
+                    .desired_width(130.0)
+                    .hint_text("optional"),
+            );
+            if widgets::action_button(ui, Icon::Search, "Filter", ButtonTone::Primary, true, pal)
+                .clicked()
+            {
+                actions.push(UiAction::Enqueue(WorkerCommand::LoadLogs {
+                    query: build_log_query(state),
+                }));
+            }
+        });
+
+        ui.add_space(8.0);
+        if let Some(ref err) = state.diagnostics.logs_error {
+            ui.label(RichText::new(err).color(pal.error));
+        } else if let Some(ref logs) = state.diagnostics.logs_result {
+            if let Some(ref f) = logs.file {
+                ui.label(
+                    RichText::new(format!(
+                        "{f}  ·  showing {} of {} matching events",
+                        logs.entries.len(),
+                        logs.matched,
+                    ))
+                    .monospace()
                     .color(pal.text_muted)
                     .size(11.5),
                 );
-                if !rep.profiles.is_empty() {
-                    ui.add_space(6.0);
-                    Grid::new("diag_profiles_grid")
-                        .num_columns(6)
-                        .striped(true)
-                        .spacing([12.0, 4.0])
-                        .show(ui, |ui| {
-                            for h in [
-                                "Profile #",
-                                "Context",
-                                "Completed",
-                                "Med TTFT (ms)",
-                                "Med Gen (ms)",
-                                "Med Gen tok/s",
-                            ] {
-                                ui.label(RichText::new(h).strong());
-                            }
-                            ui.end_row();
-                            for p in &rep.profiles {
-                                ui.label(p.profile.to_string());
-                                ui.label(p.context.to_string());
-                                ui.label(format!("{}/{}", p.completed, p.requests));
-                                ui.label(opt_f64(p.median_ttft_ms));
-                                ui.label(opt_f64(p.median_generation_ms));
-                                ui.label(opt_f64(
-                                    p.median_engine_generation_tps
-                                        .or(p.median_estimated_generation_tps),
-                                ));
-                                ui.end_row();
-                            }
-                        });
-                }
-                if let Some(ref hw) = rep.hardware {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "Hardware ({} samples) — GPU util med/max: {}% / {}% | VRAM peak: {} / {} MiB | Power mean/max: {} / {} W | Temp max: {} C | CPU mean: {}%",
-                            hw.samples,
-                            opt_f64(hw.gpu_util_median_pct),
-                            hw.gpu_util_max_pct
-                                .map(|v| v.to_string())
-                                .unwrap_or_else(|| "-".into()),
-                            opt_f64(hw.vram_peak_mib),
-                            opt_f64(hw.vram_total_mib),
-                            opt_f64(hw.power_mean_w),
-                            opt_f64(hw.power_max_w),
-                            hw.temp_max_c
-                                .map(|v| v.to_string())
-                                .unwrap_or_else(|| "-".into()),
-                            opt_f64(hw.cpu_mean_pct),
-                        ))
-                        .size(11.5),
-                    );
-                }
-            } else {
-                ui.label(
-                    RichText::new("No diagnostics JSONL capture loaded. Click 'Open .jsonl…' or export a live capture.")
-                        .color(pal.text_muted),
-                );
+                ui.add_space(6.0);
             }
-        });
-
-    ui.add_space(12.0);
-
-    // 3. Read-Only Structured Operator Logs Viewer (`logs/operator-*.jsonl`)
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Structured Operator Logs (Read-Only)")
-                .strong()
-                .size(14.0),
-        );
-        if ui.small_button("Reload Logs").clicked() {
-            actions.push(UiAction::Enqueue(WorkerCommand::LoadLogs {
-                query: build_log_query(state),
-            }));
-        }
-    });
-    ui.add_space(4.0);
-
-    ui.horizontal(|ui| {
-        ui.label("Min level:");
-        let cur_lbl = state
-            .diagnostics
-            .logs_level
-            .map(LogLevel::as_str)
-            .unwrap_or("all");
-        egui::ComboBox::from_id_salt("diag_logs_level")
-            .selected_text(cur_lbl)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut state.diagnostics.logs_level, None, "all");
-                for lvl in [
-                    LogLevel::Debug,
-                    LogLevel::Info,
-                    LogLevel::Warn,
-                    LogLevel::Error,
-                ] {
-                    ui.selectable_value(&mut state.diagnostics.logs_level, Some(lvl), lvl.as_str());
-                }
-            });
-        ui.label("Component:");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.diagnostics.logs_component)
-                .desired_width(110.0)
-                .hint_text("operator"),
-        );
-        ui.label("Run:");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.diagnostics.logs_run)
-                .desired_width(120.0)
-                .hint_text("optional run ID"),
-        );
-        if ui.small_button("Apply Filter").clicked() {
-            actions.push(UiAction::Enqueue(WorkerCommand::LoadLogs {
-                query: build_log_query(state),
-            }));
-        }
-    });
-
-    ui.add_space(4.0);
-    Frame::new()
-        .fill(pal.bg_card)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if let Some(ref err) = state.diagnostics.logs_error {
-                ui.label(RichText::new(err).color(pal.error));
-            } else if let Some(ref logs) = state.diagnostics.logs_result {
-                if let Some(ref f) = logs.file {
-                    ui.label(
-                        RichText::new(format!(
-                            "Log: {f} ({} shown / {} matched / {} parsed, {} malformed skipped)",
-                            logs.entries.len(),
-                            logs.matched,
-                            logs.total_parsed,
-                            logs.malformed_lines
-                        ))
+            if logs.entries.is_empty() {
+                ui.label(
+                    RichText::new("No matching log entries found.")
                         .color(pal.text_muted)
-                        .size(11.0),
-                    );
-                }
-                if logs.entries.is_empty() {
-                    ui.label(
-                        RichText::new("No matching operator log entries.").color(pal.text_muted),
-                    );
-                } else {
-                    Grid::new("diag_logs_grid")
-                        .num_columns(5)
-                        .striped(true)
-                        .spacing([10.0, 4.0])
-                        .show(ui, |ui| {
-                            for h in ["UTC Time", "Level", "Component", "Event", "Reason / Detail"]
-                            {
-                                ui.label(RichText::new(h).strong());
-                            }
-                            ui.end_row();
-                            for rec in &logs.entries {
-                                let lvl_col = match rec.level {
-                                    LogLevel::Error => pal.error,
-                                    LogLevel::Warn => pal.pending,
-                                    LogLevel::Info => pal.running,
-                                    LogLevel::Debug => pal.text_muted,
-                                };
-                                ui.label(RichText::new(&rec.ts).size(11.0));
-                                ui.label(
-                                    RichText::new(rec.level.as_str().to_ascii_uppercase())
-                                        .color(lvl_col)
-                                        .strong()
-                                        .size(11.0),
-                                );
-                                ui.label(RichText::new(&rec.component).size(11.5));
-                                ui.label(RichText::new(&rec.event).size(11.5));
-                                let info = match (&rec.reason, &rec.detail) {
-                                    (Some(r), Some(d)) => format!("{r}: {d}"),
-                                    (Some(r), None) => r.clone(),
-                                    (None, Some(d)) => d.clone(),
-                                    (None, None) => String::new(),
-                                };
-                                ui.label(RichText::new(info).size(11.0));
-                                ui.end_row();
-                            }
-                        });
-                }
-            } else {
-                ui.label(
-                    RichText::new("Click 'Reload Logs' to inspect logs/operator-*.jsonl.")
-                        .color(pal.text_muted),
+                        .size(12.5),
                 );
+            } else {
+                Grid::new("diag_logs_grid")
+                    .num_columns(5)
+                    .striped(true)
+                    .spacing([14.0, 6.0])
+                    .show(ui, |ui| {
+                        for h in ["UTC Time", "Level", "Component", "Event", "Detail"] {
+                            ui.label(RichText::new(h).color(pal.text_muted).strong().size(12.0));
+                        }
+                        ui.end_row();
+                        for rec in &logs.entries {
+                            let lvl_col = match rec.level {
+                                LogLevel::Error => pal.error,
+                                LogLevel::Warn => pal.pending,
+                                LogLevel::Info => pal.running,
+                                LogLevel::Debug => pal.text_muted,
+                            };
+                            ui.label(RichText::new(&rec.ts).monospace().size(11.5));
+                            ui.label(
+                                RichText::new(rec.level.as_str().to_ascii_uppercase())
+                                    .monospace()
+                                    .color(lvl_col)
+                                    .strong()
+                                    .size(11.5),
+                            );
+                            ui.label(RichText::new(&rec.component).monospace().size(12.0));
+                            ui.label(RichText::new(&rec.event).monospace().size(12.0));
+                            let info = match (&rec.reason, &rec.detail) {
+                                (Some(r), Some(d)) => format!("{r}: {d}"),
+                                (Some(r), None) => r.clone(),
+                                (None, Some(d)) => d.clone(),
+                                (None, None) => String::new(),
+                            };
+                            ui.label(RichText::new(info).color(pal.text_secondary).size(12.0));
+                            ui.end_row();
+                        }
+                    });
             }
-        });
+        } else {
+            ui.label(
+                RichText::new("Click Refresh to load recent operator logs.")
+                    .color(pal.text_muted)
+                    .size(12.5),
+            );
+        }
+    });
 }
 
 fn build_log_query(state: &AppState) -> LogQuery {

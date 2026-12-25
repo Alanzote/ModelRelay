@@ -10,7 +10,7 @@ use std::{
 
 pub const UI_PREFS_SCHEMA: u32 = 1;
 pub const DEFAULT_PORT: u16 = 1236;
-pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [920.0, 660.0];
+pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [960.0, 680.0];
 pub const MIN_WINDOW_SIZE: [f32; 2] = [760.0, 520.0];
 pub const MAX_WINDOW_SIZE: [f32; 2] = [3840.0, 2160.0];
 
@@ -34,6 +34,8 @@ pub struct UiPrefs {
     pub window_size: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_port: Option<u16>,
+    #[serde(default)]
+    pub rail_collapsed: bool,
 }
 
 fn default_schema() -> u32 {
@@ -47,6 +49,7 @@ impl Default for UiPrefs {
             theme: ThemePreference::System,
             window_size: None,
             default_port: Some(DEFAULT_PORT),
+            rail_collapsed: false,
         }
     }
 }
@@ -152,11 +155,13 @@ mod tests {
             theme: ThemePreference::Light,
             window_size: Some([100.0, 9999.0]),
             default_port: Some(1240),
+            rail_collapsed: true,
         };
         prefs.save(&dir).unwrap();
         let loaded = UiPrefs::load(&dir);
         assert_eq!(loaded.theme, ThemePreference::Light);
         assert_eq!(loaded.default_port, Some(1240));
+        assert!(loaded.rail_collapsed);
         assert_eq!(loaded.window_size, Some([760.0, 2160.0]));
         assert_eq!(loaded.effective_port(Some(0)), 0);
         assert_eq!(loaded.effective_port(None), 1240);

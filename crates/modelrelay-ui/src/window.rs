@@ -1,18 +1,24 @@
 //! Main tabbed companion window hosting `Overview`, `Projects`, `Settings`, `Diagnostics`,
-//! and the guided 4-step `Initial Setup` wizard.
+//! and the contextual 4-step `Initial Setup` wizard.
 use crate::{
+    icons::Icon,
     prefs::ThemePreference,
     state::{AppState, RelaySnapshot, Tab, UiAction},
     theme,
     views::{diagnostics, overview, projects, settings, setup},
+    widgets::{self, ButtonTone},
 };
 use egui::{Align, Frame, Layout, Margin, RichText, Stroke};
 use modelrelay_tray_platform::FilePicker;
+
+const RAIL_EXPANDED_WIDTH: f32 = 164.0;
+const RAIL_COLLAPSED_WIDTH: f32 = 54.0;
 
 pub struct WindowRenderOutput {
     pub actions: Vec<UiAction>,
     pub theme_changed: Option<ThemePreference>,
     pub port_changed: Option<u16>,
+    pub rail_collapsed_changed: Option<bool>,
 }
 
 pub fn render_main_window(
@@ -25,6 +31,7 @@ pub fn render_main_window(
         actions: Vec::new(),
         theme_changed: None,
         port_changed: None,
+        rail_collapsed_changed: None,
     };
     let pal = theme::palette(dark);
     let summary = state.tray_summary();
@@ -32,43 +39,79 @@ pub fn render_main_window(
 
     egui::TopBottomPanel::top("mr_top_bar")
         .frame(
-            Frame::side_top_panel(&ctx.style())
+            Frame::new()
+                .fill(pal.bg_chrome)
                 .inner_margin(Margin::symmetric(16, 10))
                 .stroke(Stroke::new(1.0, pal.border)),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("ModelRelay").strong().size(17.0));
-                ui.add_space(10.0);
-                ui.label(RichText::new("●").color(pill_color));
-                ui.label(RichText::new(&summary.label).color(pill_color).strong());
+                ui.label(
+                    RichText::new("ModelRelay")
+                        .color(pal.text_primary)
+                        .strong()
+                        .size(16.0),
+                );
+                ui.add_space(6.0);
+                widgets::status_pill(ui, &summary.label, pill_color, true, &pal);
+
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add_enabled(state.pending.is_none(), egui::Button::new("Refresh"))
-                        .clicked()
+                    if widgets::icon_button(
+                        ui,
+                        Icon::Refresh,
+                        "Refresh status",
+                        state.pending.is_none(),
+                        28.0,
+                        &pal,
+                    )
+                    .clicked()
                     {
                         out.actions.push(UiAction::Refresh);
                     }
-                    if ui
-                        .add_enabled(state.can_restart(), egui::Button::new("Restart"))
-                        .clicked()
+                    if widgets::action_button(
+                        ui,
+                        Icon::Restart,
+                        "Restart",
+                        ButtonTone::Default,
+                        state.can_restart(),
+                        &pal,
+                    )
+                    .clicked()
                     {
                         out.actions.push(UiAction::Restart);
                     }
-                    if ui
-                        .add_enabled(state.can_stop(), egui::Button::new("Stop"))
-                        .clicked()
+                    if widgets::action_button(
+                        ui,
+                        Icon::Stop,
+                        "Stop",
+                        ButtonTone::Default,
+                        state.can_stop(),
+                        &pal,
+                    )
+                    .clicked()
                     {
                         out.actions.push(UiAction::Stop);
                     }
-                    let start_lbl = if matches!(state.snapshot, RelaySnapshot::RecoveryRequired) {
+                    let recovering = matches!(state.snapshot, RelaySnapshot::RecoveryRequired);
+                    let start_lbl = if recovering {
                         "Recover & Start"
                     } else {
                         "Start"
                     };
-                    if ui
-                        .add_enabled(state.can_start(), egui::Button::new(start_lbl))
-                        .clicked()
+                    let start_tone = if state.can_start() {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Default
+                    };
+                    if widgets::action_button(
+                        ui,
+                        Icon::Play,
+                        start_lbl,
+                        start_tone,
+                        state.can_start(),
+                        &pal,
+                    )
+                    .clicked()
                     {
                         out.actions.push(UiAction::Start);
                     }
@@ -76,68 +119,154 @@ pub fn render_main_window(
             });
         });
 
-    egui::SidePanel::left("mr_nav_rail")
-        .resizable(false)
-        .exact_width(172.0)
-        .frame(
-            Frame::side_top_panel(&ctx.style())
-                .inner_margin(Margin::same(12))
-                .stroke(Stroke::new(1.0, pal.border)),
-        )
-        .show(ctx, |ui| {
-            for tab in [
-                Tab::Overview,
-                Tab::Projects,
-                Tab::Settings,
-                Tab::Diagnostics,
-            ] {
-                let selected = !state.setup.active && state.active_tab == tab;
-                let mut label = tab.label().to_owned();
-                if tab == Tab::Projects
-                    && let Some(chip) = state.projects_badge.summary_chip()
-                {
-                    label.push_str(&format!(" ({chip})"));
+    // Show the collapsible navigation rail whenever we are not inside the focused Setup Wizard.
+    if !state.setup.active {
+        let collapsed = state.prefs.rail_collapsed;
+        let rail_width = if collapsed {
+            RAIL_COLLAPSED_WIDTH
+        } else {
+            RAIL_EXPANDED_WIDTH
+        };
+
+        egui::SidePanel::left("mr_nav_rail")
+            .resizable(false)
+            .exact_width(rail_width)
+            .frame(
+                Frame::new()
+                    .fill(pal.bg_rail)
+                    .inner_margin(Margin::symmetric(0, 10))
+                    .stroke(Stroke::new(1.0, pal.border)),
+            )
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                // Rail header + collapse toggle
+                if collapsed {
+                    ui.vertical_centered(|ui| {
+                        if widgets::icon_button(
+                            ui,
+                            Icon::ChevronRight,
+                            "Expand navigation rail",
+                            true,
+                            24.0,
+                            &pal,
+                        )
+                        .clicked()
+                        {
+                            state.prefs.rail_collapsed = false;
+                            out.rail_collapsed_changed = Some(false);
+                        }
+                    });
+                } else {
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(12, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("NAVIGATE")
+                                        .color(pal.text_muted)
+                                        .size(10.5),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if widgets::icon_button(
+                                        ui,
+                                        Icon::ChevronLeft,
+                                        "Collapse navigation rail",
+                                        true,
+                                        22.0,
+                                        &pal,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.prefs.rail_collapsed = true;
+                                        out.rail_collapsed_changed = Some(true);
+                                    }
+                                });
+                            });
+                        });
                 }
-                if ui
-                    .selectable_label(selected, RichText::new(label).size(13.5))
-                    .clicked()
-                {
-                    out.actions.push(UiAction::OpenTab(tab));
-                }
-                ui.add_space(4.0);
-            }
-            ui.add_space(8.0);
-            if ui
-                .selectable_label(
-                    state.setup.active,
-                    RichText::new("Initial Setup").size(13.0),
-                )
-                .clicked()
-            {
-                out.actions.push(UiAction::OpenSetupWizard);
-            }
-            ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                if ui
-                    .add_enabled(
-                        state.can_quit(),
-                        egui::Button::new("Quit tray").min_size(egui::vec2(148.0, 26.0)),
+
+                ui.add_space(6.0);
+
+                let nav_items = [
+                    (Tab::Overview, Icon::Overview),
+                    (Tab::Projects, Icon::Projects),
+                    (Tab::Settings, Icon::Settings),
+                    (Tab::Diagnostics, Icon::Diagnostics),
+                ];
+                let proj_badge = compact_projects_badge(&state.projects_badge);
+
+                for (tab, icon) in nav_items {
+                    let selected = state.active_tab == tab;
+                    let badge = if tab == Tab::Projects {
+                        proj_badge.as_deref()
+                    } else {
+                        None
+                    };
+                    if widgets::nav_rail_item(
+                        ui,
+                        icon,
+                        tab.label(),
+                        badge,
+                        selected,
+                        collapsed,
+                        &pal,
                     )
-                    .on_hover_text("Exits the tray companion and leaves any running relay active")
                     .clicked()
-                {
-                    out.actions.push(UiAction::QuitTray);
+                    {
+                        out.actions.push(UiAction::OpenTab(tab));
+                    }
                 }
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("Closing this window hides it back to the tray.")
-                        .color(pal.text_muted)
-                        .size(11.0),
-                );
+
+                // Bottom utility footer: Quit tray
+                ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                    let tip = "Quit the tray app (any running relay stays active). Closing this window hides it back to the tray.";
+                    if collapsed {
+                        if widgets::icon_button(
+                            ui,
+                            Icon::Power,
+                            tip,
+                            state.can_quit(),
+                            30.0,
+                            &pal,
+                        )
+                        .clicked()
+                        {
+                            out.actions.push(UiAction::QuitTray);
+                        }
+                    } else {
+                        Frame::new()
+                            .inner_margin(Margin::symmetric(10, 2))
+                            .show(ui, |ui| {
+                                let w = ui.available_width();
+                                if widgets::action_button_sized(
+                                    ui,
+                                    Icon::Power,
+                                    "Quit tray",
+                                    ButtonTone::Subtle,
+                                    state.can_quit(),
+                                    Some(w),
+                                    30.0,
+                                    &pal,
+                                )
+                                .on_hover_text(tip)
+                                .clicked()
+                                {
+                                    out.actions.push(UiAction::QuitTray);
+                                }
+                            });
+                    }
+                    ui.add_space(4.0);
+                    ui.separator();
+                });
             });
-        });
+    }
 
     egui::CentralPanel::default()
-        .frame(Frame::central_panel(&ctx.style()).inner_margin(Margin::same(18)))
+        .frame(
+            Frame::new()
+                .fill(pal.bg_canvas)
+                .inner_margin(Margin::symmetric(20, 16)),
+        )
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if state.setup.active {
@@ -171,4 +300,16 @@ pub fn render_main_window(
         });
 
     out
+}
+
+fn compact_projects_badge(badge: &crate::state::ProjectsBadge) -> Option<String> {
+    if badge.active_batches > 0 {
+        Some(format!("{}!", badge.active_batches))
+    } else if badge.drift_or_error > 0 {
+        Some(format!("{}!", badge.drift_or_error))
+    } else if badge.updates > 0 {
+        Some(badge.updates.to_string())
+    } else {
+        None
+    }
 }

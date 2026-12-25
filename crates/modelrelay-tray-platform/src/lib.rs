@@ -141,9 +141,21 @@ pub trait SingleInstance {
     fn acquire_or_focus_existing() -> Result<(SingleInstanceOutcome, Option<Self::Guard>)>;
 }
 
-/// Verifies the tray companion is running outside a transient launcher job.
+/// Result of ensuring the tray companion runs outside a transient launcher job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndependentHostOutcome {
+    AlreadyIndependent,
+    RelaunchedIndependent,
+}
+
+/// Verifies (or cleanly detaches) the tray companion outside a transient launcher job.
 pub trait HostLifetime {
     fn verify_independent_host() -> Result<()>;
+
+    fn ensure_independent_host(relaunch_args: &str) -> Result<IndependentHostOutcome> {
+        let _ = relaunch_args;
+        Self::verify_independent_host().map(|()| IndependentHostOutcome::AlreadyIndependent)
+    }
 }
 
 /// Queries the current OS dark/light UI theme preference.

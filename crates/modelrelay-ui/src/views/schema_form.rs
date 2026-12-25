@@ -353,6 +353,8 @@ mod tests {
     #[test]
     fn dot_path_get_set_remove_and_validate_cover_all_field_kinds() {
         let schema = SettingsSchemaReply {
+            default_endpoint: None,
+            supports_local_desktop: false,
             sections: vec![SettingsSection {
                 id: "load".into(),
                 title: "Load Parameters".into(),

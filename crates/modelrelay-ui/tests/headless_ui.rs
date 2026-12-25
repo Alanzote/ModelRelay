@@ -18,7 +18,7 @@ use modelrelay_plugin_sdk::{
 };
 use modelrelay_tray_platform::FilePicker;
 use modelrelay_ui::{
-    AppState, RelaySnapshot, Tab, UiAction, UiPrefs, WorkerEvent,
+    AppState, DiagnosticsSectionTab, RelaySnapshot, Tab, UiAction, UiPrefs, WorkerEvent,
     popover::render_popover,
     state::{ConfigApplyMode, McpOwnerChoice, SettingsSectionTab},
     theme,
@@ -83,9 +83,16 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
         });
     }
 
-    // 2. Overview tab (blocked + remote backend warning + Copy summary).
+    // 2. Overview tab (expanded & collapsed rail, dark & light, blocked + remote backend warning).
     state.active_tab = Tab::Overview;
+    for collapsed in [false, true] {
+        state.prefs.rail_collapsed = collapsed;
+        run_headless_frame(&ctx, &mut state);
+    }
+    state.prefs.rail_collapsed = false;
+    state.os_dark = false;
     run_headless_frame(&ctx, &mut state);
+    state.os_dark = true;
 
     // 3. Projects tab with one active-batch-blocked project and one clean updatable project.
     state.projects.projects = vec![
@@ -124,6 +131,8 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
 
     // 4. Settings tab across all 4 sub-sections (including schema_form + GuidedManual + plugins).
     state.settings.backend_schema = Some(SettingsSchemaReply {
+        default_endpoint: Some("127.0.0.1:8080".parse().unwrap()),
+        supports_local_desktop: true,
         sections: vec![SettingsSection {
             id: "s1".into(),
             title: "Engine".into(),
@@ -221,7 +230,13 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
         }],
     });
     state.active_tab = Tab::Diagnostics;
-    run_headless_frame(&ctx, &mut state);
+    for sec in [
+        DiagnosticsSectionTab::CaptureReport,
+        DiagnosticsSectionTab::OperatorLogs,
+    ] {
+        state.diagnostics.section = sec;
+        run_headless_frame(&ctx, &mut state);
+    }
 
     // 6. Setup wizard across all 4 steps.
     let _ = state.handle_action(UiAction::OpenSetupWizard);

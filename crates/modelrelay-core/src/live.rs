@@ -34,8 +34,9 @@ use tokio::{
 use windows_sys::Win32::{
     Foundation::WAIT_TIMEOUT,
     System::Threading::{
-        CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CreateProcessW, GetCurrentProcess,
-        GetExitCodeProcess, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW,
+        GetCurrentProcess, GetExitCodeProcess, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW,
+        TerminateProcess, WaitForSingleObject,
     },
     UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId},
 };
@@ -165,6 +166,57 @@ fn outside_jobs(process: windows_sys::Win32::Foundation::HANDLE) -> Result<()> {
 pub fn verify_independent_host() -> Result<()> {
     // SAFETY: borrowed pseudo-handle for the calling process.
     outside_jobs(unsafe { GetCurrentProcess() })
+}
+
+/// Re-launch the current executable detached from a breakaway-permitting launcher job
+/// (such as Windows Explorer's PCA/shell job), verifying job independence before the child runs.
+pub fn relaunch_self_outside_jobs(arguments: &str) -> Result<()> {
+    let exe_path = std::env::current_exe().map_err(|_| Error::Path)?;
+    let exe_name = exe_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("modelrelay-tray.exe");
+    let image: Vec<u16> = exe_path.as_os_str().encode_wide().chain([0]).collect();
+    let cmd = if arguments.is_empty() {
+        format!("\"{exe_name}\"\0")
+    } else {
+        format!("\"{exe_name}\" {arguments}\0")
+    };
+    let mut args: Vec<u16> = cmd.encode_utf16().collect();
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut info = PROCESS_INFORMATION::default();
+    // SAFETY: image and writable command line remain valid throughout CreateProcessW.
+    unsafe {
+        if CreateProcessW(
+            image.as_ptr(),
+            args.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            CREATE_BREAKAWAY_FROM_JOB | CREATE_SUSPENDED,
+            std::ptr::null(),
+            std::ptr::null(),
+            &startup,
+            &mut info,
+        ) == 0
+        {
+            return Err(Error::Launch);
+        }
+        let thread = OwnedHandle::from_raw_handle(info.hThread);
+        let child = OwnedHandle::from_raw_handle(info.hProcess);
+        if outside_jobs(child.as_raw_handle()).is_err() {
+            TerminateProcess(child.as_raw_handle(), 1);
+            return Err(Error::Unverified);
+        }
+        if ResumeThread(thread.as_raw_handle()) == u32::MAX {
+            TerminateProcess(child.as_raw_handle(), 1);
+            return Err(Error::Launch);
+        }
+    }
+    Ok(())
 }
 
 fn spawn_detached_exe(

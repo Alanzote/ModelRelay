@@ -1,13 +1,18 @@
-//! Borderless always-on-top `egui` tray popover view.
+//! Compact borderless always-on-top `egui` tray popover view (Terminal OLED).
 use crate::{
+    icons::Icon,
     state::{AppState, RelaySnapshot, Tab, UiAction},
     theme,
+    widgets::{self, ButtonTone},
 };
-use egui::{Align, CornerRadius, Frame, Layout, Margin, ProgressBar, RichText, Stroke, Ui};
+use egui::{
+    Align, CornerRadius, Frame, Id, LayerId, Layout, Margin, Order, ProgressBar, RichText, Stroke,
+    StrokeKind, Ui,
+};
 use modelrelay_core::control::{self, Diagnostics as DiagOp};
 
-pub const POPOVER_WIDTH: f32 = 316.0;
-pub const POPOVER_ESTIMATED_HEIGHT: f32 = 430.0;
+pub const POPOVER_WIDTH: f32 = 300.0;
+pub const POPOVER_ESTIMATED_HEIGHT: f32 = 404.0;
 
 pub fn render_popover(ctx: &egui::Context, state: &AppState, dark: bool) -> Option<UiAction> {
     let mut action = None;
@@ -15,180 +20,234 @@ pub fn render_popover(ctx: &egui::Context, state: &AppState, dark: bool) -> Opti
     let summary = state.tray_summary();
     let pill_color = theme::state_color(summary.icon, dark);
 
-    egui::CentralPanel::default()
-        .frame(
-            Frame::central_panel(&ctx.style())
-                .inner_margin(Margin::same(12))
-                .stroke(Stroke::new(1.0, pal.border))
-                .corner_radius(CornerRadius::same(8)),
-        )
+    // Bottom-pinned footer so Quit tray never gets pushed out of view.
+    egui::TopBottomPanel::bottom("mr_popover_footer")
+        .show_separator_line(false)
+        .frame(Frame::new().fill(pal.bg_canvas).inner_margin(Margin {
+            left: 11,
+            right: 11,
+            top: 0,
+            bottom: 10,
+        }))
         .show(ctx, |ui| {
-            // Header row: Brand badge, actual state pill, Refresh, Open Window.
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.separator();
+            let quit_w = ui.available_width();
+            if widgets::action_button_sized(
+                ui,
+                Icon::Power,
+                "Quit tray",
+                ButtonTone::Subtle,
+                state.can_quit(),
+                Some(quit_w),
+                26.0,
+                &pal,
+            )
+            .on_hover_text("Closes the tray app while leaving any running relay active")
+            .clicked()
+            {
+                action = Some(UiAction::QuitTray);
+            }
+        });
+
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(pal.bg_canvas).inner_margin(Margin {
+            left: 11,
+            right: 11,
+            top: 10,
+            bottom: 4,
+        }))
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+
+            // Header row: Brand, status pill, and Refresh.
             ui.horizontal(|ui| {
-                ui.label(RichText::new("ModelRelay").strong().size(15.0));
-                ui.add_space(4.0);
-                ui.label(RichText::new("●").color(pill_color).size(12.0));
                 ui.label(
-                    RichText::new(short_pill_label(&summary.label))
-                        .color(pill_color)
+                    RichText::new("ModelRelay")
+                        .color(pal.text_primary)
                         .strong()
-                        .size(12.5),
+                        .size(14.5),
                 );
+                ui.add_space(4.0);
+                widgets::status_pill(ui, short_pill_label(&summary.label), pill_color, true, &pal);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .small_button("↗")
-                        .on_hover_text("Open companion window")
-                        .clicked()
-                    {
-                        action = Some(UiAction::OpenTab(Tab::Overview));
-                    }
-                    if ui
-                        .add_enabled(state.pending.is_none(), egui::Button::new("↻").small())
-                        .on_hover_text("Refresh verified status")
-                        .clicked()
+                    if widgets::icon_button(
+                        ui,
+                        Icon::Refresh,
+                        "Refresh status",
+                        state.pending.is_none(),
+                        24.0,
+                        &pal,
+                    )
+                    .clicked()
                     {
                         action = Some(UiAction::Refresh);
                     }
                 });
             });
 
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(6.0);
+            ui.add_space(2.0);
 
-            // Actual Verified Status Card.
+            // Status card
             Frame::new()
                 .fill(pal.bg_card)
                 .stroke(Stroke::new(1.0, pal.border))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::same(10))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(9))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 3.0;
                     render_status_card(ui, state, &pal, &mut action);
                 });
 
             if let Some(ref err) = state.last_error {
-                ui.add_space(6.0);
-                ui.label(RichText::new(err).color(pal.error).size(11.5));
+                ui.label(RichText::new(err).color(pal.error).size(11.0));
             } else if let Some(ref notice) = state.last_notice {
-                ui.add_space(6.0);
-                ui.label(RichText::new(notice).color(pal.text_muted).size(11.5));
+                ui.label(RichText::new(notice).color(pal.text_muted).size(11.0));
             }
 
-            ui.add_space(8.0);
+            ui.add_space(2.0);
 
-            // Primary relay controls (locked while pending).
-            let start_label = if matches!(state.snapshot, RelaySnapshot::RecoveryRequired) {
-                "Recover & Start"
-            } else {
-                "Start"
-            };
+            // Primary relay controls
+            let recovering = matches!(state.snapshot, RelaySnapshot::RecoveryRequired);
+            let start_label = if recovering { "Recover" } else { "Start" };
             ui.columns(3, |cols| {
-                if cols[0]
-                    .add_enabled(
-                        state.can_start(),
-                        egui::Button::new(start_label)
-                            .min_size(egui::vec2(cols[0].available_width(), 28.0)),
-                    )
-                    .clicked()
+                let start_tone = if state.can_start() {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Default
+                };
+                let w0 = cols[0].available_width();
+                if widgets::action_button_sized(
+                    &mut cols[0],
+                    Icon::Play,
+                    start_label,
+                    start_tone,
+                    state.can_start(),
+                    Some(w0),
+                    26.0,
+                    &pal,
+                )
+                .clicked()
                 {
                     action = Some(UiAction::Start);
                 }
-                if cols[1]
-                    .add_enabled(
-                        state.can_stop(),
-                        egui::Button::new("Stop")
-                            .min_size(egui::vec2(cols[1].available_width(), 28.0)),
-                    )
-                    .clicked()
+                let w1 = cols[1].available_width();
+                if widgets::action_button_sized(
+                    &mut cols[1],
+                    Icon::Stop,
+                    "Stop",
+                    ButtonTone::Default,
+                    state.can_stop(),
+                    Some(w1),
+                    26.0,
+                    &pal,
+                )
+                .clicked()
                 {
                     action = Some(UiAction::Stop);
                 }
-                if cols[2]
-                    .add_enabled(
-                        state.can_restart(),
-                        egui::Button::new("Restart")
-                            .min_size(egui::vec2(cols[2].available_width(), 28.0)),
-                    )
-                    .clicked()
+                let w2 = cols[2].available_width();
+                if widgets::action_button_sized(
+                    &mut cols[2],
+                    Icon::Restart,
+                    "Restart",
+                    ButtonTone::Default,
+                    state.can_restart(),
+                    Some(w2),
+                    26.0,
+                    &pal,
+                )
+                .clicked()
                 {
                     action = Some(UiAction::Restart);
                 }
             });
 
-            // Contextual Diagnostics Strip (running & not draining only).
+            // Contextual Diagnostics Strip (running & not draining only)
             if let RelaySnapshot::Running(ref s) = state.snapshot
                 && !s.draining
                 && !s.diagnostics.is_empty()
             {
-                ui.add_space(8.0);
                 ui.separator();
-                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(format!("Diagnostics: {}", s.diagnostics))
+                        RichText::new(format!("Capture: {}", s.diagnostics))
                             .color(pal.text_muted)
-                            .size(11.5),
+                            .size(11.0),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Open tab ↗").clicked() {
-                            action = Some(UiAction::OpenTab(Tab::Diagnostics));
+                        if state.can_export_diagnostics()
+                            && widgets::icon_button(
+                                ui,
+                                Icon::Export,
+                                "Export capture",
+                                true,
+                                22.0,
+                                &pal,
+                            )
+                            .clicked()
+                        {
+                            action = Some(UiAction::Diagnostics(DiagOp::Export));
+                        }
+                        if state.can_stop_diagnostics()
+                            && widgets::icon_button(
+                                ui,
+                                Icon::Stop,
+                                "Stop capture",
+                                true,
+                                22.0,
+                                &pal,
+                            )
+                            .clicked()
+                        {
+                            action = Some(UiAction::Diagnostics(DiagOp::Stop));
+                        }
+                        if state.can_start_diagnostics() {
+                            if ui.small_button("Detailed").clicked() {
+                                action = Some(UiAction::Diagnostics(DiagOp::Detailed));
+                            }
+                            if ui.small_button("Std").clicked() {
+                                action = Some(UiAction::Diagnostics(DiagOp::Standard));
+                            }
                         }
                     });
                 });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if state.can_start_diagnostics() {
-                        if ui.small_button("Standard").clicked() {
-                            action = Some(UiAction::Diagnostics(DiagOp::Standard));
-                        }
-                        if ui.small_button("Detailed").clicked() {
-                            action = Some(UiAction::Diagnostics(DiagOp::Detailed));
-                        }
-                    }
-                    if state.can_stop_diagnostics() && ui.small_button("Stop capture").clicked() {
-                        action = Some(UiAction::Diagnostics(DiagOp::Stop));
-                    }
-                    if state.can_export_diagnostics() && ui.small_button("Export").clicked() {
-                        action = Some(UiAction::Diagnostics(DiagOp::Export));
-                    }
-                });
             }
 
-            ui.add_space(8.0);
             ui.separator();
-            ui.add_space(4.0);
 
-            // Navigation rows into the tabbed companion window.
-            nav_row(ui, "Overview", None, &pal, &mut action, Tab::Overview);
+            // Navigation rows into the companion window (no scroll area)
+            if widgets::popover_nav_row(ui, Icon::Overview, "Overview", None, &pal).clicked() {
+                action = Some(UiAction::OpenTab(Tab::Overview));
+            }
             let badge_chip = state.projects_badge.summary_chip();
-            nav_row(
-                ui,
-                "Projects",
-                badge_chip.as_deref(),
-                &pal,
-                &mut action,
-                Tab::Projects,
-            );
-            nav_row(ui, "Settings", None, &pal, &mut action, Tab::Settings);
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(4.0);
-
-            // Footer: Quit tray (explicitly leaves relay running, disabled while mutating).
-            if ui
-                .add_enabled(
-                    state.can_quit(),
-                    egui::Button::new("Quit tray (leaves relay running)")
-                        .frame(false)
-                        .min_size(egui::vec2(ui.available_width(), 24.0)),
-                )
+            if widgets::popover_nav_row(ui, Icon::Projects, "Projects", badge_chip.as_deref(), &pal)
                 .clicked()
             {
-                action = Some(UiAction::QuitTray);
+                action = Some(UiAction::OpenTab(Tab::Projects));
+            }
+            if widgets::popover_nav_row(ui, Icon::Settings, "Settings", None, &pal).clicked() {
+                action = Some(UiAction::OpenTab(Tab::Settings));
+            }
+            if widgets::popover_nav_row(ui, Icon::Diagnostics, "Diagnostics", None, &pal).clicked()
+            {
+                action = Some(UiAction::OpenTab(Tab::Diagnostics));
             }
         });
+
+    // Crisp rounded 1px border inset inside all 4 sides of the popover viewport.
+    let screen = ctx.content_rect().shrink(0.5);
+    ctx.layer_painter(LayerId::new(
+        Order::Foreground,
+        Id::new("mr_popover_border"),
+    ))
+    .rect_stroke(
+        screen,
+        CornerRadius::same(6),
+        Stroke::new(1.0, pal.border),
+        StrokeKind::Inside,
+    );
 
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         return Some(UiAction::ClosePopover);
@@ -205,6 +264,15 @@ fn short_pill_label(label: &str) -> &str {
     }
 }
 
+fn kv_row(ui: &mut Ui, key: &str, val: &str, val_color: egui::Color32, pal: &theme::Palette) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(key).color(pal.text_muted).size(11.5));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(val).monospace().color(val_color).size(11.5));
+        });
+    });
+}
+
 fn render_status_card(
     ui: &mut Ui,
     state: &AppState,
@@ -213,164 +281,191 @@ fn render_status_card(
 ) {
     match &state.snapshot {
         RelaySnapshot::Checking => {
-            ui.label(RichText::new("Checking verified relay state...").color(pal.text_muted));
+            ui.label(
+                RichText::new("Checking relay status...")
+                    .color(pal.text_muted)
+                    .size(12.0),
+            );
         }
         RelaySnapshot::Unconfigured => {
-            ui.label(RichText::new("Initial setup required").strong());
             ui.label(
-                RichText::new("config/relay.json or config/pins.json is missing.")
+                RichText::new("Setup required")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(12.5),
+            );
+            ui.label(
+                RichText::new("Connect a backend and choose starter profiles to begin.")
                     .color(pal.text_muted)
                     .size(11.5),
             );
             ui.add_space(4.0);
-            if ui.button("Run Initial Setup…").clicked() {
+            let w = ui.available_width();
+            if widgets::action_button_sized(
+                ui,
+                Icon::Wand,
+                "Run Initial Setup",
+                ButtonTone::Primary,
+                true,
+                Some(w),
+                26.0,
+                pal,
+            )
+            .clicked()
+            {
                 *action = Some(UiAction::OpenSetupWizard);
             }
         }
         RelaySnapshot::Stopped => {
             ui.label(
-                RichText::new("Relay stopped · External backend residency unknown.")
-                    .color(pal.text_muted)
-                    .size(12.0),
+                RichText::new("Relay is stopped")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(12.5),
             );
-            ui.label(
-                RichText::new(format!("Next start port: 127.0.0.1:{}", state.port))
-                    .color(pal.text_muted)
-                    .size(11.5),
+            kv_row(
+                ui,
+                "Next listener",
+                &format!("127.0.0.1:{}", state.port),
+                pal.text_secondary,
+                pal,
             );
         }
         RelaySnapshot::RecoveryRequired => {
-            ui.label(RichText::new("Recovery required").color(pal.error).strong());
+            ui.label(
+                RichText::new("Recovery needed")
+                    .color(pal.error)
+                    .strong()
+                    .size(12.5),
+            );
             ui.label(
                 RichText::new(
-                    "An operator run ended without a receipt. Ensure the backend is idle and empty, then use Recover & Start.",
+                    "The previous run did not finish cleanly. Ensure the backend is idle, then recover.",
                 )
+                .color(pal.text_secondary)
                 .size(11.5),
             );
             ui.add_space(4.0);
-            if ui.button("Inspect & Recover…").clicked() {
+            let w = ui.available_width();
+            if widgets::action_button_sized(
+                ui,
+                Icon::Overview,
+                "Inspect & Recover",
+                ButtonTone::Danger,
+                true,
+                Some(w),
+                26.0,
+                pal,
+            )
+            .clicked()
+            {
                 *action = Some(UiAction::OpenTab(Tab::Overview));
             }
         }
         RelaySnapshot::Unknown(err) => {
             ui.label(
-                RichText::new(format!("Status unverified ({err:?})"))
+                RichText::new(format!("Status unavailable ({err:?})"))
                     .color(pal.error)
-                    .strong(),
+                    .strong()
+                    .size(12.0),
             );
             ui.label(
-                RichText::new("Check modelrelay status with the same executable.")
+                RichText::new("Click Refresh or check `modelrelay status`.")
                     .color(pal.text_muted)
                     .size(11.5),
             );
         }
         RelaySnapshot::Running(s) => {
-            let backend_kind = if !s.backend.ip().is_loopback() {
-                "(remote - unencrypted)"
-            } else if s.desktop_close {
-                "(owned desktop)"
+            let remote = !s.backend.ip().is_loopback();
+            let backend_val = if remote {
+                format!("{} (remote)", s.backend)
             } else {
-                "(external)"
+                s.backend.to_string()
             };
-            ui.label(format!("Listener  {}", s.listener));
-            ui.label(
-                RichText::new(format!("Backend  {} {backend_kind}", s.backend)).color(
-                    if !s.backend.ip().is_loopback() {
-                        pal.pending
-                    } else {
-                        ui.visuals().text_color()
-                    },
-                ),
+            kv_row(
+                ui,
+                "Listener",
+                &s.listener.to_string(),
+                pal.text_primary,
+                pal,
             );
+            kv_row(
+                ui,
+                "Backend",
+                &backend_val,
+                if remote {
+                    pal.pending
+                } else {
+                    pal.text_primary
+                },
+                pal,
+            );
+
             if s.blocked {
-                ui.add_space(4.0);
-                let reason = s
-                    .blocked_reason
-                    .map_or("Blocked (unspecified)", |r| r.label());
+                let reason = s.blocked_reason.map_or("Action required", |r| r.label());
                 ui.label(
                     RichText::new(format!("Blocked: {reason}"))
                         .color(pal.error)
-                        .strong(),
+                        .strong()
+                        .size(11.5),
                 );
                 if let Some(ref detail) = s.blocked_detail {
                     ui.label(
-                        RichText::new(control::truncate_utf16(detail, 96))
+                        RichText::new(control::truncate_utf16(detail, 84))
                             .color(pal.error)
-                            .size(11.5),
+                            .size(11.0),
                     );
                 }
-                ui.add_space(4.0);
-                if ui.button("Inspect & Recover…").clicked() {
+                let w = ui.available_width();
+                if widgets::action_button_sized(
+                    ui,
+                    Icon::Overview,
+                    "Inspect & Recover",
+                    ButtonTone::Danger,
+                    true,
+                    Some(w),
+                    24.0,
+                    pal,
+                )
+                .clicked()
+                {
                     *action = Some(UiAction::OpenTab(Tab::Overview));
                 }
             } else {
-                let phase = control::format_phase(
+                kv_row(
+                    ui,
+                    "Requests",
+                    &format!("{} active · {} queued", s.active, s.queued),
+                    pal.text_secondary,
+                    pal,
+                );
+                kv_row(
+                    ui,
+                    "Last profile",
+                    s.last_verified_profile.as_deref().unwrap_or("none"),
+                    pal.text_secondary,
+                    pal,
+                );
+                if let Some(p) = control::format_phase(
                     s.phase,
                     s.active_profile.as_deref(),
                     s.load_progress,
                     s.phase_chunks,
                     s.phase_elapsed_ms,
                     s.active,
-                );
-                if let Some(p) = phase {
-                    ui.label(RichText::new(format!("Activity  {p}")).size(12.0));
+                ) {
+                    ui.label(RichText::new(p).color(pal.accent).size(11.0));
                     if s.phase == control::Phase::Loading
                         && let Some(pct) = s.load_progress
                     {
-                        ui.add(ProgressBar::new((pct.min(100) as f32) / 100.0).desired_height(6.0));
+                        ui.add(
+                            ProgressBar::new((pct.min(100) as f32) / 100.0)
+                                .desired_height(5.0)
+                                .fill(pal.accent),
+                        );
                     }
-                }
-                ui.label(
-                    RichText::new(format!("Slots  {} active · {} queued", s.active, s.queued))
-                        .color(pal.text_muted)
-                        .size(11.5),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "Last verified: {}",
-                        s.last_verified_profile.as_deref().unwrap_or("none")
-                    ))
-                    .color(pal.text_muted)
-                    .size(11.5),
-                );
-                if s.short_residency_switches > 0 {
-                    ui.label(
-                        RichText::new(format!(
-                            "Short residency switches: {}",
-                            s.short_residency_switches
-                        ))
-                        .color(pal.pending)
-                        .size(11.0),
-                    );
                 }
             }
         }
     }
-}
-
-fn nav_row(
-    ui: &mut Ui,
-    label: &str,
-    chip: Option<&str>,
-    pal: &theme::Palette,
-    action: &mut Option<UiAction>,
-    tab: Tab,
-) {
-    let text = match chip {
-        Some(c) => format!("{label}   [{c}]"),
-        None => label.to_owned(),
-    };
-    ui.horizontal(|ui| {
-        if ui
-            .add(
-                egui::Button::new(text)
-                    .frame(false)
-                    .min_size(egui::vec2(ui.available_width() - 18.0, 22.0)),
-            )
-            .clicked()
-        {
-            *action = Some(UiAction::OpenTab(tab));
-        }
-        ui.label(RichText::new("›").color(pal.text_muted));
-    });
 }

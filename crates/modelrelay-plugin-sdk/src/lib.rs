@@ -97,6 +97,8 @@ mod tests {
     #[test]
     fn settings_schema_and_backend_discovery_round_trip() {
         let schema = SettingsSchemaReply {
+            default_endpoint: Some("127.0.0.1:8080".parse().unwrap()),
+            supports_local_desktop: true,
             sections: vec![SettingsSection {
                 id: "load".into(),
                 title: "Load settings".into(),

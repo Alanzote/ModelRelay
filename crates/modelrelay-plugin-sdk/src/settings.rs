@@ -2,10 +2,15 @@
 //! Content-free and credential-free: plugins declare typed form sections and fields so
 //! `modelrelay-ui` can render validated editors without hardcoding vendor schemas.
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsSchemaReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_endpoint: Option<SocketAddr>,
+    #[serde(default)]
+    pub supports_local_desktop: bool,
     pub sections: Vec<SettingsSection>,
 }
 

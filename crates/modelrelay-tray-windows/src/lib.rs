@@ -6,8 +6,8 @@
 //! focus wake, and recovers cleanly on `TaskbarCreated`.
 use modelrelay_core::{Error, Result};
 use modelrelay_tray_platform::{
-    AnchorRect, FilePicker, HostLifetime, MonitorWorkArea, OsTheme, PlatformTray, SingleInstance,
-    SingleInstanceOutcome, TrayAnchor, TrayEvent, TrayIconState,
+    AnchorRect, FilePicker, HostLifetime, IndependentHostOutcome, MonitorWorkArea, OsTheme,
+    PlatformTray, SingleInstance, SingleInstanceOutcome, TrayAnchor, TrayEvent, TrayIconState,
 };
 use std::{
     path::PathBuf,
@@ -366,6 +366,14 @@ mod imp {
     impl HostLifetime for WindowsHostLifetime {
         fn verify_independent_host() -> Result<()> {
             modelrelay_core::live::verify_independent_host()
+        }
+
+        fn ensure_independent_host(relaunch_args: &str) -> Result<IndependentHostOutcome> {
+            if modelrelay_core::live::verify_independent_host().is_ok() {
+                return Ok(IndependentHostOutcome::AlreadyIndependent);
+            }
+            modelrelay_core::live::relaunch_self_outside_jobs(relaunch_args)?;
+            Ok(IndependentHostOutcome::RelaunchedIndependent)
         }
     }
 

@@ -109,6 +109,8 @@ fn schema() -> SettingsSchemaReply {
         default_value: None,
     };
     SettingsSchemaReply {
+        default_endpoint: Some(SocketAddr::from(([127, 0, 0, 1], 1234))),
+        supports_local_desktop: true,
         sections: vec![
             SettingsSection {
                 id: "load".into(),

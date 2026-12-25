@@ -67,10 +67,26 @@ pub enum SettingsSectionTab {
 impl SettingsSectionTab {
     pub fn label(self) -> &'static str {
         match self {
-            Self::RelayProfiles => "1. Relay & Profiles",
-            Self::BackendDesktop => "2. Backend & Desktop",
-            Self::Integrations => "3. Integrations",
-            Self::PluginsPins => "4. Plugins & Pins",
+            Self::RelayProfiles => "Relay & Profiles",
+            Self::BackendDesktop => "Backend & Desktop",
+            Self::Integrations => "Integrations",
+            Self::PluginsPins => "Plugins & Pins",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiagnosticsSectionTab {
+    #[default]
+    CaptureReport,
+    OperatorLogs,
+}
+
+impl DiagnosticsSectionTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CaptureReport => "Capture & Report",
+            Self::OperatorLogs => "Operator Logs",
         }
     }
 }
@@ -242,6 +258,7 @@ pub struct PendingSkillConfirm {
 pub struct ProjectsState {
     pub projects: Vec<ManagedProjectSummary>,
     pub loading: bool,
+    pub add_drawer_open: Option<bool>,
     pub selected_preview: Option<SkillsPreview>,
     pub pending_confirm: Option<PendingSkillConfirm>,
     pub add_project_path: String,
@@ -249,6 +266,12 @@ pub struct ProjectsState {
     pub add_provider: String,
     pub switch_binding_input: String,
     pub status_msg: Option<(bool, String)>,
+}
+
+impl ProjectsState {
+    pub fn is_add_drawer_open(&self) -> bool {
+        self.add_drawer_open.unwrap_or(self.projects.is_empty())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -325,7 +348,7 @@ impl Default for SettingsState {
             backend_id: "primary".into(),
             backend_plugin: String::new(),
             backend_sha256: String::new(),
-            endpoint_text: "127.0.0.1:1234".into(),
+            endpoint_text: String::new(),
             allow_remote_backend: false,
             hostname_input: String::new(),
             resolved_ip_msg: None,
@@ -536,6 +559,7 @@ impl SettingsState {
 
 #[derive(Clone, Debug)]
 pub struct DiagnosticsState {
+    pub section: DiagnosticsSectionTab,
     pub report_path: Option<PathBuf>,
     pub report: Option<Report>,
     pub report_error: Option<String>,
@@ -550,6 +574,7 @@ pub struct DiagnosticsState {
 impl Default for DiagnosticsState {
     fn default() -> Self {
         Self {
+            section: DiagnosticsSectionTab::CaptureReport,
             report_path: None,
             report: None,
             report_error: None,
@@ -610,7 +635,7 @@ impl Default for SetupWizardState {
             auto_prompted: false,
             step: 1,
             backend_plugin: String::new(),
-            endpoint_text: "127.0.0.1:1234".into(),
+            endpoint_text: String::new(),
             allow_remote_backend: false,
             desktop_enabled: false,
             desktop_image: String::new(),
@@ -1471,14 +1496,51 @@ impl AppState {
                     Ok(None) => {
                         self.settings.loaded = None;
                         self.settings.can_rollback = can_rollback;
+                        let candidate = if !self.setup.backend_plugin.is_empty() {
+                            self.setup.backend_plugin.clone()
+                        } else {
+                            self.settings.backend_plugin.clone()
+                        };
+                        if !candidate.is_empty()
+                            && self.settings.backend_schema.is_none()
+                            && self.settings.discovered_plugins.iter().any(|p| {
+                                p.id == candidate
+                                    && p.status == modelrelay_ops::plugins::PluginPinStatus::PinnedAndVerified
+                            })
+                        {
+                            followup.push(WorkerCommand::LoadBackendSchema {
+                                plugin_id: candidate,
+                            });
+                        }
                     }
                     Err(e) => {
                         self.settings.config_msg = Some((false, e));
                     }
                 }
             }
-            WorkerEvent::BackendSchemaLoaded { result, .. } => {
+            WorkerEvent::BackendSchemaLoaded { plugin_id, result } => {
                 if let Ok(schema) = result {
+                    let prev_default = self
+                        .settings
+                        .backend_schema
+                        .as_ref()
+                        .and_then(|s| s.default_endpoint)
+                        .map(|e| e.to_string());
+                    if let Some(def) = schema.default_endpoint {
+                        let def_str = def.to_string();
+                        if self.settings.endpoint_text.trim().is_empty()
+                            || prev_default.as_deref() == Some(self.settings.endpoint_text.trim())
+                        {
+                            self.settings.endpoint_text = def_str.clone();
+                        }
+                        if (self.setup.backend_plugin.is_empty()
+                            || self.setup.backend_plugin == plugin_id)
+                            && (self.setup.endpoint_text.trim().is_empty()
+                                || prev_default.as_deref() == Some(self.setup.endpoint_text.trim()))
+                        {
+                            self.setup.endpoint_text = def_str;
+                        }
+                    }
                     self.settings.backend_schema = Some(schema);
                 }
             }
@@ -1649,7 +1711,24 @@ impl AppState {
                     Err(e) => self.settings.plugins_msg = Some((false, e)),
                 }
                 if let Ok(list) = plugins {
+                    let newly_approved_backend = list
+                        .iter()
+                        .find(|p| {
+                            p.kind.as_deref() == Some("backend")
+                                && p.status
+                                    == modelrelay_ops::plugins::PluginPinStatus::PinnedAndVerified
+                        })
+                        .map(|p| p.id.clone());
                     self.settings.discovered_plugins = list;
+                    if let Some(id) = newly_approved_backend {
+                        if self.setup.backend_plugin.is_empty() {
+                            self.setup.backend_plugin = id.clone();
+                        }
+                        if self.settings.backend_plugin.is_empty() {
+                            self.settings.backend_plugin = id.clone();
+                        }
+                        followup.push(WorkerCommand::LoadBackendSchema { plugin_id: id });
+                    }
                 }
             }
             WorkerEvent::DiagnosticsReportLoaded { path, result } => {
