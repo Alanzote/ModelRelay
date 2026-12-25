@@ -32,6 +32,11 @@ pub fn safe(p: &str) -> bool {
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn git_in(project: &Path, args: &[&str]) -> Result<String> {
+    let bytes = git_bytes_in(project, args)?;
+    String::from_utf8(bytes).map_err(|_| "encoding")
+}
+
+pub fn git_bytes_in(project: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let mut cmd = Command::new("git");
     cmd.current_dir(project)
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
@@ -43,7 +48,7 @@ pub fn git_in(project: &Path, args: &[&str]) -> Result<String> {
     }
     let out = cmd.output().map_err(|_| "git")?;
     require(out.status.success(), "git")?;
-    String::from_utf8(out.stdout).map_err(|_| "encoding")
+    Ok(out.stdout)
 }
 
 // Drain stdout concurrently with the path list to avoid filling either pipe.

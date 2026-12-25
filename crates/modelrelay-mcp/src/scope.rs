@@ -2,7 +2,7 @@ use crate::{
     Result,
     contract::{Plan, State, Task, identifier, validate_override},
     engine::{AgentError, AgentResult, ValidationIssue, digest_in},
-    git_input_in, regular_in, require, safe,
+    git_bytes_in, git_in, git_input_in, regular_in, require, safe,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -27,7 +27,7 @@ pub struct Workspace {
     pub ops: Vec<String>,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Clone)]
+#[derive(Deserialize, Serialize, PartialEq, Clone, Debug)]
 pub struct Entry {
     pub(crate) hash: String,
     pub(crate) ignored: bool,
@@ -92,28 +92,112 @@ pub fn tasks_disjoint(a: &Task, b: &Task) -> bool {
     true
 }
 
-/// Atomically copy tracked deltas (`base -> target`, optionally filtered to `allowed_paths`)
+/// Normalize CRLF (`\r\n`) to LF (`\n`) for pure text-only EOL equivalence checks.
+fn normalize_crlf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            out.push(b'\n');
+            i += 2;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn is_eol_only_text_match(a: &[u8], b: &[u8]) -> bool {
+    !a.contains(&0) && !b.contains(&0) && normalize_crlf(a) == normalize_crlf(b)
+}
+
+/// Reconcile cross-checkout CRLF/LF checkout differences between `head_base` (captured from
+/// `main`'s on-disk working tree at `HEAD`) and a linked worktree `wt_root` at the same `HEAD`.
+///
+/// For any tracked non-symlink file whose raw hash differs ONLY because `git worktree add`
+/// materialized LF vs CRLF on disk, verifies BOTH that `git diff --name-only -z --no-ext-diff HEAD --`
+/// does not report the path dirty AND that `wt_root/<p>` matches committed `HEAD:<p>` byte-for-byte
+/// after CRLF->LF normalization (rejecting binary files and any real content edit).
+pub fn reconcile_worktree_base(
+    wt_root: &Path,
+    head_base: &Snapshot,
+    wt_files: &Snapshot,
+) -> Result<Snapshot> {
+    let mut base = head_base.clone();
+    let candidates: Vec<String> = head_base
+        .iter()
+        .filter_map(|(p, b)| {
+            if b.ignored || b.is_link() {
+                return None;
+            }
+            let w = wt_files.get(p)?;
+            if !w.ignored && !w.is_link() && b.mode == w.mode && b.hash != w.hash {
+                Some(p.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(base);
+    }
+    let dirty_raw = git_in(
+        wt_root,
+        &["diff", "--name-only", "-z", "--no-ext-diff", "HEAD", "--"],
+    )?;
+    let dirty: BTreeSet<&str> = dirty_raw.split_terminator('\0').collect();
+    for p in candidates {
+        if dirty.contains(p.as_str()) {
+            continue;
+        }
+        if regular_in(wt_root, &p).is_err() {
+            continue;
+        }
+        let Ok(wt_bytes) = fs::read(wt_root.join(&p)) else {
+            continue;
+        };
+        let spec = format!("HEAD:{p}");
+        let Ok(head_bytes) = git_bytes_in(wt_root, &["cat-file", "blob", &spec]) else {
+            continue;
+        };
+        if is_eol_only_text_match(&wt_bytes, &head_bytes)
+            && let Some(w) = wt_files.get(&p)
+        {
+            base.insert(p, w.clone());
+        }
+    }
+    Ok(base)
+}
+
+/// Atomically copy tracked deltas (`src_base -> src_target`, optionally filtered to `allowed_paths`)
 /// from `src_root` into `dst_root`.
 /// Pre-validates every destination path (no symlinks/reparse points, strict hash parity against
-/// `base` -> fails closed with `"integration_conflict"` before ANY write) and rolls back on I/O error.
+/// `dst_expected_base` -> fails closed with `"integration_conflict"` before ANY write) and rolls
+/// back on I/O error.
 pub fn apply_tracked_deltas(
     src_root: &Path,
     dst_root: &Path,
-    base: &Snapshot,
-    target: &Snapshot,
+    src_base: &Snapshot,
+    src_target: &Snapshot,
+    dst_expected_base: &Snapshot,
     allowed_paths: Option<&BTreeSet<String>>,
 ) -> Result<Vec<String>> {
     use std::io::Write;
 
     let mut ops: Vec<(String, &'static str)> = Vec::new();
-    for p in base.keys().chain(target.keys()).collect::<BTreeSet<_>>() {
+    for p in src_base
+        .keys()
+        .chain(src_target.keys())
+        .collect::<BTreeSet<_>>()
+    {
         if let Some(filter) = allowed_paths
             && !filter.contains(p)
         {
             continue;
         }
-        let b = base.get(p);
-        let t = target.get(p);
+        let b = src_base.get(p);
+        let t = src_target.get(p);
         if b == t {
             continue;
         }
@@ -142,7 +226,7 @@ pub fn apply_tracked_deltas(
 
     for (p, op_kind) in &ops {
         regular_in(dst_root, p)?;
-        if dst_snap.get(p) != base.get(p) {
+        if dst_snap.get(p) != dst_expected_base.get(p) {
             return Err("integration_conflict");
         }
         let dst_full = dst_root.join(p);
@@ -806,4 +890,162 @@ pub fn delta(plan: &Plan, t: &Task, base: &Snapshot, now: &Snapshot) -> Vec<Delt
         });
     }
     changes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn reconcile_worktree_base_handles_crlf_main_vs_lf_worktree_without_weakening_protection() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "mr-wt-crlf-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let repo = base_dir.join("main");
+        let wt = base_dir.join("wt1");
+        fs::create_dir_all(&repo).unwrap();
+
+        let git = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["config", "core.autocrlf", "true"]);
+        fs::write(repo.join(".gitignore"), "__pycache__/\r\n*.pyc\r\n").unwrap();
+        fs::write(repo.join("protected.py"), "VALUE = 1\r\n").unwrap();
+        fs::write(repo.join("target.py"), "x = 1\r\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+        let head = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+
+        // Main working tree still has CRLF bytes on disk.
+        let main_base = tracked_only(&snapshot_in(&repo).unwrap());
+
+        // Create linked worktree with core.autocrlf=false so Git materializes LF bytes on disk.
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        git(
+            &repo,
+            &["worktree", "add", "--detach", wt.to_str().unwrap(), &head],
+        );
+        let wt_clean = snapshot_in(&wt).unwrap();
+        assert_ne!(
+            main_base.get(".gitignore"),
+            wt_clean.get(".gitignore"),
+            "test precondition: main (CRLF) and wt (LF) raw hashes must differ"
+        );
+
+        let plan = Plan {
+            schema: crate::store::SCHEMA.into(),
+            batch: "T1".into(),
+            baseline: head.clone(),
+            protected: vec!["protected.py".into()],
+            tasks: vec![Task {
+                read_only: false,
+                id: "T1-1".into(),
+                objective: "edit target".into(),
+                operations: vec![
+                    Grant {
+                        path: "target.py".into(),
+                        op: "modify".into(),
+                        predicate: None,
+                    },
+                    Grant {
+                        path: "new.py".into(),
+                        op: "create".into(),
+                        predicate: None,
+                    },
+                ],
+                needs: vec![],
+                checks: vec![],
+                deliverables: vec![],
+                dependencies: vec![],
+                workspaces: vec![],
+                estimate: 1,
+                attempts: 1,
+                facts: vec![],
+                milestones: vec![],
+                preview_paths: vec![],
+                route_override: None,
+            }],
+        };
+
+        // 1. Clean LF worktree reconciles against CRLF main with ZERO false-positive deltas.
+        let reconciled = reconcile_worktree_base(&wt, &main_base, &wt_clean).unwrap();
+        assert_eq!(tracked_only(&wt_clean), reconciled);
+        assert!(delta(&plan, &plan.tasks[0], &reconciled, &wt_clean).is_empty());
+
+        // 2. Real edit to granted target.py + new.py is detected and integrates into CRLF main
+        //    with ZERO false integration_conflict.
+        fs::write(wt.join("target.py"), "x = 2\n").unwrap();
+        fs::write(wt.join("new.py"), "y = 3\n").unwrap();
+        let wt_after = snapshot_in(&wt).unwrap();
+        let wt_base_at_submit = reconcile_worktree_base(&wt, &main_base, &wt_after).unwrap();
+        let changes = delta(&plan, &plan.tasks[0], &wt_base_at_submit, &wt_after);
+        assert_eq!(changes.len(), 2);
+        assert!(changes.iter().all(|c| c.class == "deliverable"));
+
+        let allowed: BTreeSet<String> = changes.iter().map(|c| c.path.clone()).collect();
+        let applied = apply_tracked_deltas(
+            &wt,
+            &repo,
+            &wt_base_at_submit,
+            &wt_after,
+            &main_base,
+            Some(&allowed),
+        )
+        .unwrap();
+        assert_eq!(applied.len(), 2);
+        assert_eq!(
+            fs::read_to_string(repo.join("target.py")).unwrap(),
+            "x = 2\n"
+        );
+        assert_eq!(fs::read_to_string(repo.join("new.py")).unwrap(), "y = 3\n");
+
+        // 3. Real edit to protected.py in worktree is STILL caught fail-closed as `protected`.
+        fs::write(wt.join("protected.py"), "VALUE = 999\n").unwrap();
+        let wt_bad = snapshot_in(&wt).unwrap();
+        let wt_base_bad = reconcile_worktree_base(&wt, &main_base, &wt_bad).unwrap();
+        let bad_changes = delta(&plan, &plan.tasks[0], &wt_base_bad, &wt_bad);
+        assert!(
+            bad_changes
+                .iter()
+                .any(|c| c.path == "protected.py" && c.class == "protected" && c.op == "modify"),
+            "real protected edit must never be suppressed"
+        );
+
+        let _ = Command::new("git")
+            .current_dir(&repo)
+            .args(["worktree", "remove", "--force", wt.to_str().unwrap()])
+            .status();
+        let _ = fs::remove_dir_all(&base_dir);
+    }
 }

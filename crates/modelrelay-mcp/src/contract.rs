@@ -363,6 +363,8 @@ pub struct Record {
     pub worktree_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_base: Option<Snapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_main_base: Option<Snapshot>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub worktree_synced: bool,
 }
@@ -767,6 +769,7 @@ mod tests {
             isolation: None,
             worktree_path: None,
             worktree_base: None,
+            worktree_main_base: None,
             worktree_synced: false,
         });
         let mut r = Receipt {

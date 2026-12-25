@@ -1992,6 +1992,7 @@ fn reserve_one(
         isolation: assign_worktree.then(|| "worktree".to_owned()),
         worktree_path: None,
         worktree_base: None,
+        worktree_main_base: None,
         worktree_synced: false,
     });
     if let Some(ref p) = prepared_permit {
@@ -2694,7 +2695,8 @@ pub fn sync_worktree(
         .clone()
         .unwrap_or_else(|| scope::tracked_only(&s.base));
     let wt_files = snapshot_in(&wt)?;
-    require_err(scope::tracked_only(&wt_files) == head_base, || {
+    let wt_clean_base = scope::reconcile_worktree_base(&wt, &head_base, &wt_files)?;
+    require_err(scope::tracked_only(&wt_files) == wt_clean_base, || {
         AgentError::detail(
             "drift",
             "linked worktree already has local edits before sync_worktree",
@@ -2702,13 +2704,20 @@ pub fn sync_worktree(
     })?;
 
     let target_tracked = scope::tracked_only(&s.base);
-    let synced_paths =
-        scope::apply_tracked_deltas(&db.project, &wt, &head_base, &target_tracked, None)?;
+    let synced_paths = scope::apply_tracked_deltas(
+        &db.project,
+        &wt,
+        &head_base,
+        &target_tracked,
+        &wt_clean_base,
+        None,
+    )?;
     let wt_after = snapshot_in(&wt)?;
     let eff = scope::effective_task(&s, i);
     let wt_str = wt.to_string_lossy().into_owned();
     s.records[i].worktree_path = Some(wt_str.clone());
     s.records[i].worktree_base = Some(wt_after);
+    s.records[i].worktree_main_base = Some(target_tracked);
     s.records[i].worktree_synced = true;
     s.records[i].before = preview::capture_in(&wt, &eff);
     db.save(&s)?;
@@ -2775,15 +2784,20 @@ pub fn progress(
                 "call mr_submit with action 'sync_worktree' and your worktree path before editing",
             ));
         }
-        let wt_base = s.records[i].worktree_base.clone().unwrap_or_else(|| {
-            s.head_base
-                .clone()
-                .unwrap_or_else(|| scope::tracked_only(&s.base))
-        });
         let wt_head = head_in(&wt)?;
         let wt_staged =
             !git_in(&wt, &["diff", "--cached", "--name-only", "HEAD", "--"])?.is_empty();
         let wt_files = snapshot_in(&wt)?;
+        let wt_base = match s.records[i].worktree_base.clone() {
+            Some(b) => b,
+            None => {
+                let raw_head_base = s
+                    .head_base
+                    .clone()
+                    .unwrap_or_else(|| scope::tracked_only(&s.base));
+                scope::reconcile_worktree_base(&wt, &raw_head_base, &wt_files)?
+            }
+        };
         let changes = delta(&s.plan, &eff, &wt_base, &wt_files);
         let mut findings = Vec::new();
         if wt_staged || wt_head != s.head {
@@ -2899,15 +2913,20 @@ pub fn submit(
                 "call mr_submit with action 'sync_worktree' and your worktree path before editing or submitting",
             ));
         }
-        let wt_base = s.records[i].worktree_base.clone().unwrap_or_else(|| {
-            s.head_base
-                .clone()
-                .unwrap_or_else(|| scope::tracked_only(&s.base))
-        });
         let wt_head = head_in(&wt)?;
         let wt_staged =
             !git_in(&wt, &["diff", "--cached", "--name-only", "HEAD", "--"])?.is_empty();
         let wt_files = snapshot_in(&wt)?;
+        let wt_base = match s.records[i].worktree_base.clone() {
+            Some(b) => b,
+            None => {
+                let raw_head_base = s
+                    .head_base
+                    .clone()
+                    .unwrap_or_else(|| scope::tracked_only(&s.base));
+                scope::reconcile_worktree_base(&wt, &raw_head_base, &wt_files)?
+            }
+        };
         let changes = delta(&s.plan, &eff, &wt_base, &wt_files);
         let mut findings = Vec::new();
         if wt_staged || wt_head != s.head {
@@ -3072,11 +3091,18 @@ pub fn settle(
             !git_in(&wt, &["diff", "--cached", "--name-only", "HEAD", "--"])?.is_empty();
         let wt_files = snapshot_in(&wt)?;
         let main_files = snapshot_in(&db.project)?;
-        let wt_base = s.records[i].worktree_base.clone().unwrap_or_else(|| {
-            s.head_base
-                .clone()
-                .unwrap_or_else(|| scope::tracked_only(&s.base))
-        });
+        let raw_head_base = s
+            .head_base
+            .clone()
+            .unwrap_or_else(|| scope::tracked_only(&s.base));
+        let wt_base = match s.records[i].worktree_base.clone() {
+            Some(b) => b,
+            None => scope::reconcile_worktree_base(&wt, &raw_head_base, &wt_files)?,
+        };
+        let main_expected_base = s.records[i]
+            .worktree_main_base
+            .as_ref()
+            .unwrap_or(&raw_head_base);
 
         let wt_changes = delta(&s.plan, &eff, &wt_base, &wt_files);
         let mut f = Vec::new();
@@ -3125,6 +3151,7 @@ pub fn settle(
                 &db.project,
                 &wt_base,
                 &wt_files,
+                main_expected_base,
                 Some(&deliverable_paths),
             ) {
                 Ok(_) => {
