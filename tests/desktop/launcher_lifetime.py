@@ -69,8 +69,9 @@ class Lifetime(unittest.TestCase):
                             self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
                             self.assertFalse((cli.parent / "runs").exists())
             finally:
+                tray_exe = cli.with_name("modelrelay-tray.exe")
                 h = find(CLASS)
-                if h and image(h) == cli:
+                if h and image(h) in (cli, tray_exe):
                     post(h, 0x10, 0, 0)
                     wait(lambda: not find(CLASS))
                 status = subprocess.run([cli, "status", "--json"], capture_output=True, timeout=6)
@@ -96,8 +97,9 @@ class Lifetime(unittest.TestCase):
                 self.assertEqual(helper.stdout.readline().strip(), b"ready")
                 self.assertIsNone(helper.poll())
                 if mode == "allow":
+                    tray_exe = cli.with_name("modelrelay-tray.exe")
                     h = find(CLASS)
-                    self.assertEqual(image(h), cli)
+                    self.assertEqual(image(h), tray_exe)
                     row = json.loads(invoke(cli, "status", "--json", success=True))
                     self.assertTrue(independent(pid(h)))
                     self.assertTrue(independent(row["pid"]))
@@ -107,7 +109,7 @@ class Lifetime(unittest.TestCase):
             # Windows can report zero when kill-on-close ends a process.
             self.assertNotEqual(helper.wait(timeout=5), 99)
             if mode == "allow":
-                self.assertEqual(image(h), cli)
+                self.assertEqual(image(h), cli.with_name("modelrelay-tray.exe"))
                 query(h, 0)  # WM_NULL must still be serviced
                 after = json.loads(invoke(cli, "status", "--json", success=True))
                 self.assertEqual(after["run_id"], row["run_id"])

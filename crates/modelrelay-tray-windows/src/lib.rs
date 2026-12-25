@@ -54,7 +54,7 @@ mod imp {
         System::{
             LibraryLoader::GetModuleHandleW,
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
-            Threading::CreateMutexW,
+            Threading::{CreateMutexW, GetCurrentProcessId},
         },
         UI::{
             HiDpi::GetDpiForWindow,
@@ -109,7 +109,6 @@ mod imp {
         }
     }
 
-    #[cfg(not(target_env = "msvc"))]
     fn fallback_icon(state: TrayIconState) -> HICON {
         let bytes: &[u8] = match state {
             TrayIconState::Running => include_bytes!("../../../resources/windows/modelrelay.ico"),
@@ -139,14 +138,21 @@ mod imp {
             #[cfg(not(target_env = "msvc"))]
             let icon = fallback_icon(icon_state);
             #[cfg(target_env = "msvc")]
-            let icon = LoadImageW(
-                GetModuleHandleW(null()),
-                icon_state as u16 as usize as *const u16,
-                IMAGE_ICON,
-                GetSystemMetrics(SM_CXSMICON),
-                GetSystemMetrics(SM_CYSMICON),
-                0,
-            ) as HICON;
+            let icon = {
+                let res = LoadImageW(
+                    GetModuleHandleW(null()),
+                    icon_state as u16 as usize as *const u16,
+                    IMAGE_ICON,
+                    GetSystemMetrics(SM_CXSMICON),
+                    GetSystemMetrics(SM_CYSMICON),
+                    0,
+                ) as HICON;
+                if res.is_null() {
+                    fallback_icon(icon_state)
+                } else {
+                    res
+                }
+            };
             if icon.is_null() {
                 return false;
             }
@@ -276,6 +282,7 @@ mod imp {
                 match code {
                     WM_LBUTTONDBLCLK => {
                         LAST_DBLCLK_MS.store(now_ms(), Ordering::Relaxed);
+                        AllowSetForegroundWindow(GetCurrentProcessId());
                         SetForegroundWindow(hwnd);
                         emit_event(TrayEvent::DoubleClick);
                     }
@@ -284,12 +291,14 @@ mod imp {
                             now_ms().saturating_sub(LAST_DBLCLK_MS.load(Ordering::Relaxed));
                         if since_dbl > 400 {
                             let anchor = query_anchor(hwnd, wparam);
+                            AllowSetForegroundWindow(GetCurrentProcessId());
                             SetForegroundWindow(hwnd);
                             emit_event(TrayEvent::LeftClick(anchor));
                         }
                     }
                     WM_CONTEXTMENU => {
                         let anchor = query_anchor(hwnd, wparam);
+                        AllowSetForegroundWindow(GetCurrentProcessId());
                         SetForegroundWindow(hwnd);
                         emit_event(TrayEvent::RightClick(anchor));
                     }
@@ -545,6 +554,11 @@ mod imp {
     }
 
     impl WindowsTray {
+        /// Raw Win32 HWND of the hidden `ModelRelay.Tray.Window` message receiver (for desktop tests).
+        pub fn hwnd_raw(&self) -> usize {
+            self.hwnd
+        }
+
         fn stop_inner(&mut self) {
             if self.hwnd != 0 {
                 unsafe {

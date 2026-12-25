@@ -1,4 +1,6 @@
-"""Opt-in interactive Windows acceptance. Run via isolated_controls.py --tray."""
+"""Opt-in interactive Windows acceptance for standalone modelrelay-tray.exe.
+Run via tests/desktop/isolated_controls.py --tray.
+"""
 import ctypes as c
 from ctypes import wintypes as w
 import json
@@ -30,11 +32,24 @@ thread_id = api("GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINTER(w.DWORD))
 post = api("PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
 send = api("SendMessageTimeoutW", w.LPARAM, w.HWND, w.UINT, w.WPARAM, w.LPARAM,
            w.UINT, w.UINT, c.POINTER(c.c_size_t))
-get_item = api("GetMenuStringW", c.c_int, w.HMENU, w.UINT, w.LPWSTR, c.c_int, w.UINT)
-item_count = api("GetMenuItemCount", c.c_int, w.HMENU)
-get_state = api("GetMenuState", w.UINT, w.HMENU, w.UINT, w.UINT)
 register = api("RegisterWindowMessageW", w.UINT, w.LPCWSTR)
 exists = api("IsWindow", w.BOOL, w.HWND)
+visible = api("IsWindowVisible", w.BOOL, w.HWND)
+
+CLASS = "ModelRelay.Tray.Window"
+POPOVER_TITLE = "ModelRelay Popover"
+MAIN_TITLE = "ModelRelay"
+WM_TRAY_ICON = 0x8001
+NIN_SELECT = 0x0400
+WM_LBUTTONUP = 0x0202
+WM_LBUTTONDBLCLK = 0x0203
+WM_RBUTTONUP = 0x0205
+WM_CONTEXTMENU = 0x007B
+
+kernel = c.WinDLL("kernel32", use_last_error=True)
+kernel.OpenProcess.restype = w.HANDLE
+kernel.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
+kernel.CloseHandle.argtypes = [w.HANDLE]
 
 
 def pid(hwnd):
@@ -49,6 +64,19 @@ def find(name, owner=None):
         hwnd = window(None, hwnd, name, None)
         if not hwnd or owner is None or pid(hwnd) == owner:
             return hwnd
+
+
+def find_by_title(title, owner=None, require_visible=False):
+    hwnd = None
+    while True:
+        hwnd = window(None, hwnd, None, title)
+        if not hwnd:
+            return None
+        if owner is not None and pid(hwnd) != owner:
+            continue
+        if require_visible and not visible(hwnd):
+            continue
+        return hwnd
 
 
 def wait(probe, seconds=6):
@@ -68,26 +96,6 @@ def query(hwnd, message, timeout=600):
     return result.value
 
 
-def labels(menu):
-    # MN_GETHMENU returns a native popup menu. Read by position, including
-    # disabled status rows. Never click the desktop or send global input.
-    entries = []
-    for index in range(item_count(menu)):
-        text = c.create_unicode_buffer(512)
-        get_item(menu, index, text, len(text), 0x400)
-        state = get_state(menu, index, 0x400)
-        entries.append((text.value.replace("&", "").lower(), not state & 0x803))
-    return entries
-
-CLASS = "ModelRelay.Tray.Window"
-get_child = api("GetDlgItem", w.HWND, w.HWND, c.c_int)
-get_text = api("GetWindowTextW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
-kernel = c.WinDLL("kernel32", use_last_error=True)
-kernel.OpenProcess.restype = w.HANDLE
-kernel.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
-kernel.CloseHandle.argtypes = [w.HANDLE]
-
-
 def image(hwnd):
     handle = kernel.OpenProcess(0x1000, False, pid(hwnd))
     if not handle:
@@ -105,128 +113,106 @@ def image(hwnd):
 class Tray(unittest.TestCase):
     def open_tray(self, gui=False):
         self.assertFalse(find(CLASS))
+        self.tray_exe = self.cli.with_name("modelrelay-tray.exe")
+        if not self.tray_exe.exists():
+            shutil.copyfile("target/debug/modelrelay-tray.exe", self.tray_exe)
         if gui:
-            launcher = self.cli.with_name("modelrelay-tray.exe")
-            shutil.copyfile("target/debug/modelrelay-tray.exe", launcher)
-            subprocess.run([launcher], check=True, timeout=12)
+            subprocess.run([self.tray_exe, "--port", "0"], check=True, timeout=12)
         else:
             invoke(self.cli, "tray", "--port", "0", success=True)
         h = wait(lambda: find(CLASS))
-        self.assertEqual(image(h), self.cli)
+        self.assertEqual(image(h), self.tray_exe)
         self.h = h
         self.owner = pid(h)
 
-    def click(self, key=None, state=None):
-        # Simulate a v4 keyboard notification at a fixed menu origin. Send
-        # mnemonics only to the private window and verify enabled items first.
-        for _ in range(12):
-            self.assertEqual(pid(self.h), self.owner)
-            self.assertFalse(find("#32770", self.owner), "unexpected routine dialog")
-            self.assertTrue(post(self.h, 0x8001, 180 | (180 << 16), (1 << 16) | 0x401))
-            popup = wait(lambda: find("#32768", self.owner), 2)
-            items = labels(query(popup, 0x1e1))
-            eligible = (state is None or any(label.startswith("details") and label.endswith(state)
-                                             for label, _ in items))
-            enabled = {label.split("…")[0].split(" ")[0] for label, on in items if on and label}
-            if key:
-                eligible &= key in enabled
-            if key and eligible:
-                ch = {"start":"s", "stop":"t", "restart":"e", "quit":"q",
-                      "refresh":"r", "details":"d"}[key]
-                self.assertTrue(post(self.h, 0x102, ord(ch), 1))
-            else:
-                post(self.h, 0x1f, 0, 0)
-            wait(lambda: not exists(popup), 2)
-            if eligible:
-                return items
-            time.sleep(.25)
-        self.fail(("menu state", state, key, items))
-
-    def answer(self, button, required):
-        dialog = wait(lambda: find("#32770", self.owner))
-        # Windows may give the sole OK button IDCANCEL for Escape handling.
-        def target():
-            return get_child(dialog, button) or (button == 1 and get_child(dialog, 2))
-        wait(target)
-        parts = []
-        part = None
-        while True:
-            part = window(dialog, part, "Static", None)
-            if not part:
-                break
-            text = c.create_unicode_buffer(8192)
-            get_text(part, text, len(text))
-            parts.append(text.value)
-        body = " ".join(parts).lower()
-        for phrase in required:
-            self.assertIn(phrase, body)
-        if button in (6, 7):
-            self.assertEqual(query(dialog, 0x400) & 0xffff, 7)  # DM_GETDEFID
-        query(self.h, 0)  # The tray still pumps messages while Details is open.
-        self.assertTrue(post(target(), 0xf5, 0, 0))  # BM_CLICK
-        wait(lambda: not exists(dialog))
+    def post_tray(self, code):
+        wparam = 1500 | (1020 << 16)
+        lparam = (1 << 16) | code
+        self.assertTrue(post(self.h, WM_TRAY_ICON, wparam, lparam))
 
     def status(self):
         return json.loads(invoke(self.cli, "status", "--json", success=True))
 
     def test_notification_area(self):
         if b'ModelRelay-test-' not in Path('crates/modelrelay-core/src/control.rs').read_bytes():
-            self.fail("Use tests/isolated_controls.py --tray to isolate discovery")
+            self.fail("Use tests/desktop/isolated_controls.py --tray to isolate discovery")
         with package() as (peer, cli, _):
             self.cli = cli
             self.h = None
             self.owner = None
             try:
-                self.open_tray()
-                invoke(cli, "tray", "--port", "0")
+                # 1. Tray-first startup: zero visible UI windows, single-instance lock enforced.
+                self.open_tray(gui=False)
+                self.assertIsNone(find_by_title(POPOVER_TITLE, self.owner, require_visible=True))
+                self.assertIsNone(find_by_title(MAIN_TITLE, self.owner, require_visible=True))
+                invoke(cli, "tray", "--port", "0", success=True)
                 self.assertEqual(pid(find(CLASS)), self.owner)
                 post(self.h, register("TaskbarCreated"), 0, 0)
-                post(self.h, 0x111, 3, 0)  # Untrusted WM_COMMAND must not start.
-                self.click("refresh", "stopped")
+                query(self.h, 0)
                 self.assertEqual((peer.sessions, peer.catalog_sessions), (0, 0))
-                self.click("start", "stopped")
-                self.click("details", "running")
+
+                # 2. v4 LeftClick opens borderless popover and keeps it open past grace window.
+                self.post_tray(WM_LBUTTONUP)
+                self.post_tray(NIN_SELECT)
+                pop = wait(lambda: find_by_title(POPOVER_TITLE, self.owner, require_visible=True))
+                time.sleep(0.65)
+                self.assertTrue(exists(pop) and visible(pop), "popover closed prematurely")
+
+                # 3. Second LeftClick closes popover cleanly without bouncing back open.
+                self.post_tray(WM_LBUTTONUP)
+                self.post_tray(NIN_SELECT)
+                wait(lambda: not exists(pop))
+                time.sleep(0.35)
+                self.assertIsNone(find_by_title(POPOVER_TITLE, self.owner, require_visible=True))
+
+                # 4. RightClick opens popover; DoubleClick switches to main window without stray popover.
+                self.post_tray(WM_RBUTTONUP)
+                self.post_tray(WM_CONTEXTMENU)
+                wait(lambda: find_by_title(POPOVER_TITLE, self.owner, require_visible=True))
+                self.post_tray(WM_LBUTTONDBLCLK)
+                self.post_tray(WM_LBUTTONUP)
+                self.post_tray(NIN_SELECT)
+                main_w = wait(lambda: find_by_title(MAIN_TITLE, self.owner, require_visible=True))
+                time.sleep(0.2)
+                self.assertIsNone(find_by_title(POPOVER_TITLE, self.owner, require_visible=True))
+                post(main_w, 0x10, 0, 0)  # Hide main window back to tray
+                wait(lambda: not exists(main_w))
+
+                # 5. Live sibling relay coexistence + Quit tray leaves relay running.
+                invoke(cli, "start", "--port", "0", success=True)
                 row = self.status()
-                self.answer(1, [row["run_id"], row["listener"], row["backend"], "external"])
                 self.assertEqual(peer.calls.count("loadModel"), 0)
-                self.assertEqual(self.status()["run_id"], row["run_id"])
-                self.click("restart", "running")
-                self.click("quit", "running")
+                post(self.h, 0x10, 0, 0)  # WM_CLOSE quits tray only
                 wait(lambda: not exists(self.h))
-                second = self.status()
-                self.assertNotEqual(row["run_id"], second["run_id"])
-                self.assertEqual(row["listener"], second["listener"])
+                self.assertEqual(self.status()["run_id"], row["run_id"])
+
+                # 6. Direct GUI launch while a stream is held + clean stop drain.
                 self.open_tray(gui=True)
-                client = Client(second["listener"], cli.parent)
+                client = Client(row["listener"], cli.parent)
                 peer.fault = "hold"
                 with client.send("fast", stream=True).getresponse() as response:
                     prefix = response.read(17)
-                    self.click("stop", "busy")
-                    # Drain closes HTTP admission immediately. The authenticated
-                    # control pipe continues serving the held stream's status.
+                    stopper = subprocess.Popen([cli, "stop", "--run", row["run_id"]],
+                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                     wait(lambda: self.status()["draining"], 2)
-                    query(self.h, 0)
+                    query(self.h, 0)  # Tray remains responsive while relay drains
                     self.assertNotIn("unloadModel", peer.calls)
                     peer.release.set()
                     self.assertEqual(prefix + response.read(), EVENTS)
-                self.click("quit", "stopped")
+                    self.assertEqual(stopper.wait(timeout=12), 0)
+                post(self.h, 0x10, 0, 0)
                 wait(lambda: not exists(self.h))
                 self.assertEqual(peer.calls.count("unloadModel"), 1)
                 self.assertIsNone(peer.info)
             finally:
                 peer.release.set()
                 if self.h and pid(self.h) == self.owner:
-                    post(self.h, 0x1f, 0, 0)
                     def closed():
                         if pid(self.h) != self.owner:
                             return True
-                        dlg = find("#32770", self.owner)
-                        if dlg:
-                            post(dlg, 0x10, 0, 0)
                         post(self.h, 0x10, 0, 0)
                         return False
                     wait(closed, 12)
-                # Only the isolated test binary can authenticate this run.
                 listing = subprocess.run([cli, "status", "--json"], capture_output=True, timeout=6)
                 if listing.returncode == 0 and listing.stdout.strip().startswith(b"{"):
                     run = json.loads(listing.stdout)

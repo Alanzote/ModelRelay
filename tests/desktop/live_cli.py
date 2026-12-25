@@ -28,6 +28,9 @@ def package():
         root = argv[2].resolve()
         cli = root / "modelrelay.exe"
         shutil.copyfile(argv[0], cli)
+        tray_src = Path(argv[0]).with_name("modelrelay-tray.exe")
+        if tray_src.exists():
+            shutil.copyfile(tray_src, root / "modelrelay-tray.exe")
         config = root / "config"
         config.mkdir()
         (root / "relay.json").rename(config / "relay.json")
