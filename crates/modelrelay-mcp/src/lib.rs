@@ -52,10 +52,16 @@ pub fn git_bytes_in(project: &Path, args: &[&str]) -> Result<Vec<u8>> {
 }
 
 // Drain stdout concurrently with the path list to avoid filling either pipe.
-pub fn git_input_in(project: &Path, args: &[&str], input: &[u8], no_match: bool) -> Result<String> {
+pub fn git_input_bytes_in(
+    project: &Path,
+    args: &[&str],
+    input: &[u8],
+    no_match: bool,
+) -> Result<Vec<u8>> {
     use std::process::Stdio;
     let mut cmd = Command::new("git");
     cmd.current_dir(project)
+        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -77,7 +83,12 @@ pub fn git_input_in(project: &Path, args: &[&str], input: &[u8], no_match: bool)
         out.status.success() || (no_match && out.status.code() == Some(1) && out.stdout.is_empty()),
         "git",
     )?;
-    String::from_utf8(out.stdout).map_err(|_| "encoding")
+    Ok(out.stdout)
+}
+
+pub fn git_input_in(project: &Path, args: &[&str], input: &[u8], no_match: bool) -> Result<String> {
+    let bytes = git_input_bytes_in(project, args, input, no_match)?;
+    String::from_utf8(bytes).map_err(|_| "encoding")
 }
 
 pub fn pin_in(project: &Path, bytes: &[u8]) -> Result<String> {

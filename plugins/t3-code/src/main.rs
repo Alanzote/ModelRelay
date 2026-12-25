@@ -14,7 +14,7 @@ Check the `ModelRelay v3.4` header, mapped route and full SHA-256 against the di
 
 const DISPATCHER_MD: &str = r#"# Native T3 dispatch
 
-Call `orchestrator_capabilities` once per dispatching thread. Follow `mr_plan.workflow`, `mr_status.researchRouting` and `mr_activate_wave.assignments[].dispatch` verbatim. Forward the brief, route, skill and skillHash unchanged. Include `mr_submit(action: "sync_worktree")` only when instructed by dispatch.brief.
+Call `orchestrator_capabilities` once per dispatching thread—batch it in the same turn as preflight (`mr_status`) or `mr_activate_wave` rather than spending a separate turn. Follow `mr_plan.workflow`, `mr_status.researchRouting` and `mr_activate_wave.assignments[].dispatch` verbatim. Forward the brief, route, skill and skillHash unchanged. Include `mr_submit(action: "sync_worktree")` only when instructed by dispatch.brief.
 
 Complete preparation and register updates before calling `delegate_task` with `mode: "async"`, `isolation: dispatch.isolation` ("shared" or "worktree") and `clientRequestId` equal to the reference. When `dispatch.override` is present, map `provider` to `target.providerInstanceId`, `model` to `target.model` and `options` to `target.options`. Otherwise use `providerInstanceId: "opencode"` with the mapped local `modelrelay/*` model.
 

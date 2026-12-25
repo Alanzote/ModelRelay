@@ -2,7 +2,7 @@ use crate::{
     Result,
     contract::{Plan, State, Task, identifier, validate_override},
     engine::{AgentError, AgentResult, ValidationIssue, digest_in},
-    git_bytes_in, git_in, git_input_in, regular_in, require, safe,
+    git_in, git_input_bytes_in, git_input_in, regular_in, require, safe,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -112,6 +112,39 @@ fn is_eol_only_text_match(a: &[u8], b: &[u8]) -> bool {
     !a.contains(&0) && !b.contains(&0) && normalize_crlf(a) == normalize_crlf(b)
 }
 
+/// Parse `git cat-file --batch` stdout stream for `count` requested `HEAD:<path>` specs.
+/// Returns `Some(blob_bytes)` for each existing blob and `None` for missing/non-blob entries.
+fn parse_cat_file_batch(raw: &[u8], count: usize) -> Result<Vec<Option<Vec<u8>>>> {
+    let mut out = Vec::with_capacity(count);
+    let mut pos = 0;
+    for _ in 0..count {
+        let nl = raw[pos..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .ok_or("inventory")?;
+        let header = std::str::from_utf8(&raw[pos..pos + nl]).map_err(|_| "encoding")?;
+        let header = header.trim_end_matches('\r');
+        pos += nl + 1;
+        let parts: Vec<&str> = header.split_whitespace().collect();
+        if parts.len() == 3 && parts[1] == "blob" {
+            let size: usize = parts[2].parse().map_err(|_| "inventory")?;
+            let end = pos.checked_add(size).ok_or("inventory")?;
+            require(end < raw.len() && raw[end] == b'\n', "inventory")?;
+            out.push(Some(raw[pos..end].to_vec()));
+            pos = end + 1;
+        } else if parts.len() == 3 {
+            let size: usize = parts[2].parse().map_err(|_| "inventory")?;
+            let end = pos.checked_add(size).ok_or("inventory")?;
+            require(end < raw.len() && raw[end] == b'\n', "inventory")?;
+            out.push(None);
+            pos = end + 1;
+        } else {
+            out.push(None);
+        }
+    }
+    Ok(out)
+}
+
 /// Reconcile cross-checkout CRLF/LF checkout differences between `head_base` (captured from
 /// `main`'s on-disk working tree at `HEAD`) and a linked worktree `wt_root` at the same `HEAD`.
 ///
@@ -119,6 +152,7 @@ fn is_eol_only_text_match(a: &[u8], b: &[u8]) -> bool {
 /// materialized LF vs CRLF on disk, verifies BOTH that `git diff --name-only -z --no-ext-diff HEAD --`
 /// does not report the path dirty AND that `wt_root/<p>` matches committed `HEAD:<p>` byte-for-byte
 /// after CRLF->LF normalization (rejecting binary files and any real content edit).
+/// Uses a single batched `git cat-file --batch` invocation so reconciliation stays O(1) subprocesses.
 pub fn reconcile_worktree_base(
     wt_root: &Path,
     head_base: &Snapshot,
@@ -147,18 +181,26 @@ pub fn reconcile_worktree_base(
         &["diff", "--name-only", "-z", "--no-ext-diff", "HEAD", "--"],
     )?;
     let dirty: BTreeSet<&str> = dirty_raw.split_terminator('\0').collect();
-    for p in candidates {
-        if dirty.contains(p.as_str()) {
-            continue;
-        }
-        if regular_in(wt_root, &p).is_err() {
-            continue;
-        }
-        let Ok(wt_bytes) = fs::read(wt_root.join(&p)) else {
+    let clean_candidates: Vec<String> = candidates
+        .into_iter()
+        .filter(|p| !dirty.contains(p.as_str()) && regular_in(wt_root, p).is_ok())
+        .collect();
+    if clean_candidates.is_empty() {
+        return Ok(base);
+    }
+    let mut stdin_buf = Vec::new();
+    for p in &clean_candidates {
+        stdin_buf.extend_from_slice(b"HEAD:");
+        stdin_buf.extend_from_slice(p.as_bytes());
+        stdin_buf.push(b'\n');
+    }
+    let batch_out = git_input_bytes_in(wt_root, &["cat-file", "--batch"], &stdin_buf, false)?;
+    let blobs = parse_cat_file_batch(&batch_out, clean_candidates.len())?;
+    for (p, blob_opt) in clean_candidates.into_iter().zip(blobs) {
+        let Some(head_bytes) = blob_opt else {
             continue;
         };
-        let spec = format!("HEAD:{p}");
-        let Ok(head_bytes) = git_bytes_in(wt_root, &["cat-file", "blob", &spec]) else {
+        let Ok(wt_bytes) = fs::read(wt_root.join(&p)) else {
             continue;
         };
         if is_eol_only_text_match(&wt_bytes, &head_bytes)
