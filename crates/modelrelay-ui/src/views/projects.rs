@@ -6,11 +6,14 @@ use crate::{
     theme::Palette,
     widgets::{self, ButtonTone},
 };
-use egui::{Align, CornerRadius, Frame, Grid, Layout, Margin, RichText, Stroke, Ui};
+use egui::{
+    Align, Color32, CornerRadius, Frame, Grid, Id, Layout, Margin, Modal, RichText, Stroke, Ui,
+};
 use modelrelay_ops::{
     plugins::PluginPinStatus,
     skills::{
         AVAILABLE_VERSION, Action as SkillsAction, Options as SkillsOptions, SkillDriftState,
+        SkillsPreview,
     },
 };
 use modelrelay_tray_platform::FilePicker;
@@ -24,6 +27,26 @@ pub fn render_projects(
     actions: &mut Vec<UiAction>,
 ) {
     let drawer_open = state.projects.is_add_drawer_open();
+    let binding_plugins: Vec<String> = state
+        .settings
+        .discovered_plugins
+        .iter()
+        .filter(|p| {
+            p.status == PluginPinStatus::PinnedAndVerified
+                && p.capabilities.iter().any(|c| c == "skill_binding")
+        })
+        .map(|p| p.id.clone())
+        .collect();
+    let layout_plugins: Vec<String> = state
+        .settings
+        .discovered_plugins
+        .iter()
+        .filter(|p| {
+            p.status == PluginPinStatus::PinnedAndVerified
+                && p.capabilities.iter().any(|c| c == "skills_layout")
+        })
+        .map(|p| p.id.clone())
+        .collect();
 
     // Header row: single-line title + actions, full-width subtitle below (never overlaps).
     ui.horizontal(|ui| {
@@ -75,27 +98,6 @@ pub fn render_projects(
 
     // Collapsible Add Project drawer
     if drawer_open {
-        let binding_plugins: Vec<String> = state
-            .settings
-            .discovered_plugins
-            .iter()
-            .filter(|p| {
-                p.status == PluginPinStatus::PinnedAndVerified
-                    && p.capabilities.iter().any(|c| c == "skill_binding")
-            })
-            .map(|p| p.id.clone())
-            .collect();
-        let layout_plugins: Vec<String> = state
-            .settings
-            .discovered_plugins
-            .iter()
-            .filter(|p| {
-                p.status == PluginPinStatus::PinnedAndVerified
-                    && p.capabilities.iter().any(|c| c == "skills_layout")
-            })
-            .map(|p| p.id.clone())
-            .collect();
-
         if state.projects.add_binding.is_empty()
             && let Some(first) = binding_plugins.first()
         {
@@ -232,86 +234,6 @@ pub fn render_projects(
         ui.add_space(8.0);
     }
 
-    // 2-click inline confirmation bar when a mutation preview is staged
-    if let Some(confirm) = state.projects.pending_confirm.clone() {
-        Frame::new()
-            .fill(pal.tint(pal.pending, 16))
-            .stroke(Stroke::new(1.5, pal.pending))
-            .corner_radius(CornerRadius::same(4))
-            .inner_margin(Margin::same(14))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(format!(
-                        "Confirm {:?} for {}",
-                        confirm.action,
-                        confirm.preview.project.display()
-                    ))
-                    .color(pal.pending)
-                    .strong()
-                    .size(14.0),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Folder: {}  ·  Binding: {}  ·  Version: {}",
-                        confirm.preview.skills_dir_rel,
-                        confirm
-                            .preview
-                            .available_binding
-                            .as_deref()
-                            .unwrap_or("none"),
-                        confirm.preview.available_version
-                    ))
-                    .monospace()
-                    .color(pal.text_secondary)
-                    .size(12.0),
-                );
-                let blocked = confirm.preview.batch_guard.blocks_writes();
-                if blocked {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(
-                            "Changes are locked while an agent batch is active in this project. Finish or close that batch first.",
-                        )
-                        .color(pal.error)
-                        .size(12.5),
-                    );
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if widgets::action_button(
-                        ui,
-                        Icon::Check,
-                        "Confirm",
-                        ButtonTone::Primary,
-                        !blocked && !confirm.preview.is_noop,
-                        pal,
-                    )
-                    .clicked()
-                    {
-                        actions.push(UiAction::Enqueue(WorkerCommand::CommitSkills {
-                            action: confirm.action,
-                            options: confirm.options.clone(),
-                        }));
-                    }
-                    if widgets::action_button(
-                        ui,
-                        Icon::Close,
-                        "Cancel",
-                        ButtonTone::Default,
-                        true,
-                        pal,
-                    )
-                    .clicked()
-                    {
-                        state.projects.pending_confirm = None;
-                    }
-                });
-            });
-        ui.add_space(10.0);
-    }
-
     if state.projects.projects.is_empty() {
         widgets::card(ui, pal, |ui| {
             ui.label(
@@ -334,8 +256,17 @@ pub fn render_projects(
                 proj.drift_state,
                 SkillDriftState::UpToDate | SkillDriftState::Uninstalled
             );
+            let replacement_binding = proj.binding.as_deref().and_then(|cur| {
+                if !binding_plugins.is_empty() && !binding_plugins.iter().any(|id| id == cur) {
+                    binding_plugins.first().cloned()
+                } else {
+                    None
+                }
+            });
+            let effective_binding = replacement_binding.clone().or_else(|| proj.binding.clone());
             let outdated = proj.drift_state == SkillDriftState::UpToDate
-                && proj.installed_version.as_deref() != Some(AVAILABLE_VERSION);
+                && (proj.installed_version.as_deref() != Some(AVAILABLE_VERSION)
+                    || replacement_binding.is_some());
 
             widgets::card(ui, pal, |ui| {
                 ui.horizontal(|ui| {
@@ -367,6 +298,16 @@ pub fn render_projects(
                         SkillDriftState::Uninstalled => ("Not installed".to_owned(), pal.stopped),
                     };
                     widgets::status_pill(ui, &skill_lbl, skill_col, false, pal);
+
+                    if let Some(ref next_b) = replacement_binding {
+                        widgets::status_pill(
+                            ui,
+                            &format!("Binding -> {next_b}"),
+                            pal.pending,
+                            false,
+                            pal,
+                        );
+                    }
 
                     let (guard_lbl, guard_col) = match &proj.batch_guard {
                         modelrelay_ops::BatchGuard::None => ("Ready".to_owned(), pal.running),
@@ -408,7 +349,14 @@ pub fn render_projects(
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let base_opts = SkillsOptions {
+                    let plan_update_opts = SkillsOptions {
+                        project: proj.project.clone(),
+                        binding: effective_binding,
+                        provider: proj.provider.clone(),
+                        plugins_dir: None,
+                        installation_dir: None,
+                    };
+                    let existing_opts = SkillsOptions {
                         project: proj.project.clone(),
                         binding: proj.binding.clone(),
                         provider: proj.provider.clone(),
@@ -420,7 +368,7 @@ pub fn render_projects(
                     {
                         actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
                             action: SkillsAction::Plan,
-                            options: base_opts.clone(),
+                            options: plan_update_opts.clone(),
                             for_confirm: false,
                         }));
                     }
@@ -440,7 +388,7 @@ pub fn render_projects(
                     {
                         actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
                             action: SkillsAction::Update,
-                            options: base_opts.clone(),
+                            options: plan_update_opts,
                             for_confirm: true,
                         }));
                     }
@@ -456,7 +404,7 @@ pub fn render_projects(
                     {
                         actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
                             action: SkillsAction::Rollback,
-                            options: base_opts.clone(),
+                            options: existing_opts.clone(),
                             for_confirm: true,
                         }));
                     }
@@ -472,7 +420,7 @@ pub fn render_projects(
                     {
                         actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
                             action: SkillsAction::Uninstall,
-                            options: base_opts,
+                            options: existing_opts,
                             for_confirm: true,
                         }));
                     }
@@ -482,49 +430,280 @@ pub fn render_projects(
         }
     }
 
-    // Read-only plan preview table
-    if let Some(ref preview) = state.projects.selected_preview {
-        ui.add_space(4.0);
-        widgets::card(ui, pal, |ui| {
-            ui.label(
-                RichText::new(format!(
-                    "Plan Preview — {} ({})",
-                    preview.project.display(),
-                    preview.skills_dir_rel
-                ))
-                .color(pal.text_primary)
-                .strong()
-                .size(13.5),
-            );
-            ui.add_space(6.0);
-            Grid::new("skills_preview_grid")
-                .num_columns(4)
-                .striped(true)
-                .spacing([16.0, 6.0])
-                .show(ui, |ui| {
-                    for hdr in ["Role", "Current Status", "Planned Action", "Digest"] {
-                        ui.label(RichText::new(hdr).color(pal.text_muted).strong().size(12.0));
-                    }
-                    ui.end_row();
-                    for row in &preview.targets {
-                        ui.label(RichText::new(row.role).strong().size(12.5));
-                        ui.label(RichText::new(row.status).size(12.5));
-                        ui.label(RichText::new(row.change).size(12.5));
-                        ui.label(
-                            RichText::new(
-                                row.proposed_sha256
-                                    .as_deref()
-                                    .map(|h| format!("{}…", &h[..12.min(h.len())]))
-                                    .unwrap_or_else(|| "-".into()),
-                            )
-                            .monospace()
-                            .color(pal.text_muted)
-                            .size(12.0),
-                        );
-                        ui.end_row();
+    // Centered modal popup for both confirmation (Install/Update/Rollback/Uninstall) and read-only Plan Preview.
+    render_skills_modal(ui.ctx(), state, pal, actions);
+}
+
+fn render_skills_modal(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    pal: &Palette,
+    actions: &mut Vec<UiAction>,
+) {
+    let confirm = state.projects.pending_confirm.clone();
+    let preview_only = if confirm.is_none() {
+        state.projects.selected_preview.clone()
+    } else {
+        None
+    };
+
+    let (title, accent_col, preview, confirm_meta) = if let Some(c) = confirm {
+        let (title, col) = match c.action {
+            SkillsAction::Uninstall => ("Confirm Uninstall", pal.error),
+            SkillsAction::Update => ("Confirm Update", pal.pending),
+            SkillsAction::Install => ("Confirm Install", pal.pending),
+            SkillsAction::Rollback => ("Confirm Rollback", pal.pending),
+            _ => ("Confirm Skills Change", pal.pending),
+        };
+        (title, col, c.preview, Some((c.action, c.options)))
+    } else if let Some(p) = preview_only {
+        ("Plan Preview", pal.accent, p, None)
+    } else {
+        return;
+    };
+
+    let modal_frame = Frame::new()
+        .fill(pal.bg_card)
+        .stroke(Stroke::new(1.5, accent_col))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(18));
+    let backdrop = if pal.dark {
+        Color32::from_black_alpha(185)
+    } else {
+        Color32::from_black_alpha(110)
+    };
+
+    let mut close_modal = false;
+    let resp = Modal::new(Id::new("projects_skills_modal"))
+        .frame(modal_frame)
+        .backdrop_color(backdrop)
+        .show(ctx, |ui| {
+            ui.set_min_width(520.0);
+            ui.set_max_width(640.0);
+
+            // Modal header
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).color(accent_col).strong().size(15.5));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::icon_button(ui, Icon::Close, "Close", true, 26.0, pal).clicked() {
+                        close_modal = true;
                     }
                 });
+            });
+            ui.add_space(6.0);
+
+            // Project & target summary
+            let binding_summary = format_binding_summary(
+                confirm_meta.as_ref().map(|(a, _)| *a),
+                &preview,
+            );
+            let version_summary = format_version_summary(
+                confirm_meta.as_ref().map(|(a, _)| *a),
+                &preview,
+            );
+            ui.label(
+                RichText::new(preview.project.display().to_string())
+                    .color(pal.text_primary)
+                    .strong()
+                    .monospace()
+                    .size(12.5),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(format!(
+                    "Folder: {}  ·  Binding: {}  ·  Version: {}",
+                    preview.skills_dir_rel, binding_summary, version_summary
+                ))
+                .monospace()
+                .color(pal.text_secondary)
+                .size(12.0),
+            );
+
+            ui.add_space(12.0);
+
+            // Planned file changes table right inside the modal
+            Frame::new()
+                .fill(pal.bg_canvas)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    Grid::new("skills_modal_changes_grid")
+                        .num_columns(4)
+                        .striped(true)
+                        .spacing([18.0, 6.0])
+                        .show(ui, |ui| {
+                            for hdr in ["Role", "Current Status", "Planned Action", "Digest"] {
+                                ui.label(
+                                    RichText::new(hdr)
+                                        .color(pal.text_muted)
+                                        .strong()
+                                        .size(12.0),
+                                );
+                            }
+                            ui.end_row();
+                            for row in &preview.targets {
+                                ui.label(
+                                    RichText::new(row.role)
+                                        .color(pal.text_primary)
+                                        .strong()
+                                        .size(12.5),
+                                );
+                                ui.label(
+                                    RichText::new(row.status)
+                                        .color(pal.text_secondary)
+                                        .size(12.5),
+                                );
+                                let change_col = match row.change {
+                                    "remove" => pal.error,
+                                    "install" | "update" | "restore" => pal.accent,
+                                    _ => pal.text_muted,
+                                };
+                                ui.label(
+                                    RichText::new(row.change)
+                                        .color(change_col)
+                                        .strong()
+                                        .size(12.5),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        row.proposed_sha256
+                                            .as_deref()
+                                            .map(|h| format!("{}…", &h[..12.min(h.len())]))
+                                            .unwrap_or_else(|| "-".into()),
+                                    )
+                                    .monospace()
+                                    .color(pal.text_muted)
+                                    .size(12.0),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+
+            let blocked = preview.batch_guard.blocks_writes();
+            if blocked {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(
+                        "Changes are locked while an agent batch is active in this project. Finish or close that batch first.",
+                    )
+                    .color(pal.error)
+                    .size(12.5),
+                );
+            } else if preview.is_noop && confirm_meta.is_some() {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("No changes are needed for this project.")
+                        .color(pal.text_muted)
+                        .size(12.5),
+                );
+            }
+
+            ui.add_space(14.0);
+
+            // Footer buttons
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some((action, options)) = confirm_meta {
+                        let (confirm_lbl, confirm_icon, confirm_tone) = match action {
+                            SkillsAction::Uninstall => {
+                                ("Confirm Uninstall", Icon::Trash, ButtonTone::Danger)
+                            }
+                            SkillsAction::Update => {
+                                ("Confirm Update", Icon::Update, ButtonTone::Primary)
+                            }
+                            SkillsAction::Install => {
+                                ("Confirm Install", Icon::Check, ButtonTone::Primary)
+                            }
+                            SkillsAction::Rollback => {
+                                ("Confirm Rollback", Icon::Rollback, ButtonTone::Primary)
+                            }
+                            _ => ("Confirm", Icon::Check, ButtonTone::Primary),
+                        };
+                        if widgets::action_button(
+                            ui,
+                            confirm_icon,
+                            confirm_lbl,
+                            confirm_tone,
+                            !blocked && !preview.is_noop,
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            actions.push(UiAction::Enqueue(WorkerCommand::CommitSkills {
+                                action,
+                                options,
+                            }));
+                        }
+                        if widgets::action_button(
+                            ui,
+                            Icon::Close,
+                            "Cancel",
+                            ButtonTone::Default,
+                            true,
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            close_modal = true;
+                        }
+                    } else if widgets::action_button(
+                        ui,
+                        Icon::Close,
+                        "Close",
+                        ButtonTone::Default,
+                        true,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        close_modal = true;
+                    }
+                });
+            });
         });
+
+    if close_modal || resp.should_close() {
+        state.projects.pending_confirm = None;
+        state.projects.selected_preview = None;
+    }
+}
+
+fn format_binding_summary(action: Option<SkillsAction>, preview: &SkillsPreview) -> String {
+    match action {
+        Some(SkillsAction::Uninstall) => preview
+            .installed_binding
+            .as_deref()
+            .map(|b| format!("{b} (removing)"))
+            .unwrap_or_else(|| "removing".into()),
+        _ => match (
+            preview.installed_binding.as_deref(),
+            preview.available_binding.as_deref(),
+        ) {
+            (Some(old), Some(new)) if old != new => format!("{old} -> {new}"),
+            (_, Some(new)) => new.to_owned(),
+            (Some(old), None) => old.to_owned(),
+            (None, None) => "none".into(),
+        },
+    }
+}
+
+fn format_version_summary(action: Option<SkillsAction>, preview: &SkillsPreview) -> String {
+    match action {
+        Some(SkillsAction::Uninstall) => preview
+            .installed_version
+            .as_deref()
+            .map(|v| format!("removing {v}"))
+            .unwrap_or_else(|| "removing".into()),
+        _ => match preview.installed_version.as_deref() {
+            Some(old) if old != preview.available_version => {
+                format!("{old} -> {}", preview.available_version)
+            }
+            Some(same) => same.to_owned(),
+            None => preview.available_version.to_owned(),
+        },
     }
 }
 

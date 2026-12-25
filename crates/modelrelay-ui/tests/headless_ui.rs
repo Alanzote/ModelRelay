@@ -9,7 +9,10 @@ use modelrelay_ops::{
     logs::LogInspectResult,
     plugins::{DiscoveredPlugin, PluginPinStatus},
     provider::{IntegrationDelivery, IntegrationPreview, Target as ProviderTarget},
-    skills::{ManagedProjectSummary, SkillDriftState},
+    skills::{
+        Action as SkillsAction, ManagedProjectSummary, Options as SkillsOptions, SkillDriftState,
+        SkillsPreview, TargetRow as SkillsTargetRow,
+    },
 };
 use modelrelay_plugin_sdk::{
     backend::{StarterPreset, StarterProfileSpec, StarterRoleSpec, StarterRouteSpec},
@@ -128,6 +131,72 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
     ];
     state.active_tab = Tab::Projects;
     run_headless_frame(&ctx, &mut state);
+
+    // 3b. Projects confirmation modal (showing changes + confirm/cancel in-modal) and Plan Preview modal.
+    let sample_preview = SkillsPreview {
+        project: PathBuf::from("C:\\Projects\\Beta"),
+        skills_dir_rel: ".agent/skills".into(),
+        skills_dir_path: PathBuf::from("C:\\Projects\\Beta\\.agent\\skills"),
+        available_version: "v3.4",
+        available_binding: Some("host-platform".into()),
+        available_manifest: Some("c".repeat(64)),
+        installed_version: Some("v3.3".into()),
+        installed_binding: Some("host-a".into()),
+        installed_manifest: Some("b".repeat(64)),
+        transaction: 1,
+        reversible: false,
+        targets: vec![
+            SkillsTargetRow {
+                role: "architect",
+                status: "managed",
+                change: "update",
+                current_sha256: Some("b".repeat(64)),
+                recorded_sha256: Some("b".repeat(64)),
+                proposed_sha256: Some("c".repeat(64)),
+            },
+            SkillsTargetRow {
+                role: "developer",
+                status: "managed",
+                change: "remove",
+                current_sha256: Some("b".repeat(64)),
+                recorded_sha256: Some("b".repeat(64)),
+                proposed_sha256: None,
+            },
+        ],
+        batch_guard: BatchGuard::None,
+        is_noop: false,
+    };
+    state.apply_worker_event(WorkerEvent::SkillsPrepared {
+        action: SkillsAction::Update,
+        options: SkillsOptions {
+            project: PathBuf::from("C:\\Projects\\Beta"),
+            binding: Some("host-platform".into()),
+            provider: Some("agent-a".into()),
+            plugins_dir: None,
+            installation_dir: None,
+        },
+        for_confirm: true,
+        result: Ok(sample_preview.clone()),
+    });
+    assert!(state.projects.pending_confirm.is_some());
+    assert!(state.projects.selected_preview.is_none());
+    run_headless_frame(&ctx, &mut state);
+    state.apply_worker_event(WorkerEvent::SkillsPrepared {
+        action: SkillsAction::Plan,
+        options: SkillsOptions {
+            project: PathBuf::from("C:\\Projects\\Beta"),
+            binding: Some("host-platform".into()),
+            provider: Some("agent-a".into()),
+            plugins_dir: None,
+            installation_dir: None,
+        },
+        for_confirm: false,
+        result: Ok(sample_preview),
+    });
+    assert!(state.projects.pending_confirm.is_none());
+    assert!(state.projects.selected_preview.is_some());
+    run_headless_frame(&ctx, &mut state);
+    state.projects.selected_preview = None;
 
     // 4. Settings tab across all 4 sub-sections (including schema_form + GuidedManual + plugins).
     state.settings.backend_schema = Some(SettingsSchemaReply {

@@ -1506,10 +1506,13 @@ impl AppState {
                         self.projects.pending_confirm = Some(PendingSkillConfirm {
                             action,
                             options,
-                            preview: preview.clone(),
+                            preview,
                         });
+                        self.projects.selected_preview = None;
+                    } else {
+                        self.projects.pending_confirm = None;
+                        self.projects.selected_preview = Some(preview);
                     }
-                    self.projects.selected_preview = Some(preview);
                     self.projects.status_msg = None;
                 }
                 Err(e) => {
