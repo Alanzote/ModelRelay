@@ -6,9 +6,7 @@ use crate::{
     theme::Palette,
     widgets::{self, ButtonTone},
 };
-use egui::{
-    Align, Color32, CornerRadius, Frame, Grid, Id, Layout, Margin, Modal, RichText, Stroke, Ui,
-};
+use egui::{Align, Color32, CornerRadius, Frame, Id, Layout, Margin, Modal, RichText, Stroke, Ui};
 use modelrelay_ops::{
     plugins::PluginPinStatus,
     skills::{
@@ -309,20 +307,26 @@ pub fn render_projects(
                         );
                     }
 
-                    let (guard_lbl, guard_col) = match &proj.batch_guard {
-                        modelrelay_ops::BatchGuard::None => ("Ready".to_owned(), pal.running),
-                        modelrelay_ops::BatchGuard::Closed { batch, .. } => {
-                            (format!("Last batch {batch} closed"), pal.text_muted)
-                        }
-                        modelrelay_ops::BatchGuard::Active { batch, .. } => {
-                            (format!("Active batch {batch} — updates locked"), pal.error)
-                        }
-                        modelrelay_ops::BatchGuard::CorruptOrUnverified { .. } => (
-                            "Batch state unreadable — updates locked".to_owned(),
-                            pal.error,
-                        ),
-                    };
-                    widgets::status_pill(ui, &guard_lbl, guard_col, false, pal);
+                    let folder_usable = !matches!(
+                        proj.drift_state,
+                        SkillDriftState::ProjectMissing | SkillDriftState::CorruptReceipt
+                    );
+                    if folder_usable {
+                        let (guard_lbl, guard_col) = match &proj.batch_guard {
+                            modelrelay_ops::BatchGuard::None => ("Ready".to_owned(), pal.running),
+                            modelrelay_ops::BatchGuard::Closed { batch, .. } => {
+                                (format!("Last batch {batch} closed"), pal.text_muted)
+                            }
+                            modelrelay_ops::BatchGuard::Active { batch, .. } => {
+                                (format!("Active batch {batch} — updates locked"), pal.error)
+                            }
+                            modelrelay_ops::BatchGuard::CorruptOrUnverified { .. } => (
+                                "Batch state unreadable — updates locked".to_owned(),
+                                pal.error,
+                            ),
+                        };
+                        widgets::status_pill(ui, &guard_lbl, guard_col, false, pal);
+                    }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
@@ -348,81 +352,132 @@ pub fn render_projects(
                 );
 
                 ui.add_space(8.0);
+                let can_forget = proj.drift_state != SkillDriftState::PendingLock;
+                let missing_or_corrupt = matches!(
+                    proj.drift_state,
+                    SkillDriftState::ProjectMissing | SkillDriftState::CorruptReceipt
+                );
                 ui.horizontal(|ui| {
-                    let plan_update_opts = SkillsOptions {
-                        project: proj.project.clone(),
-                        binding: effective_binding,
-                        provider: proj.provider.clone(),
-                        plugins_dir: None,
-                        installation_dir: None,
-                    };
-                    let existing_opts = SkillsOptions {
-                        project: proj.project.clone(),
-                        binding: proj.binding.clone(),
-                        provider: proj.provider.clone(),
-                        plugins_dir: None,
-                        installation_dir: None,
-                    };
-                    if widgets::action_button(ui, Icon::Eye, "Plan", ButtonTone::Default, true, pal)
+                    if missing_or_corrupt {
+                        if widgets::action_button(
+                            ui,
+                            Icon::Trash,
+                            "Remove from list…",
+                            ButtonTone::Danger,
+                            can_forget,
+                            pal,
+                        )
+                        .on_hover_text(
+                            "Remove this missing or unreadable entry from ModelRelay's list",
+                        )
                         .clicked()
-                    {
-                        actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
-                            action: SkillsAction::Plan,
-                            options: plan_update_opts.clone(),
-                            for_confirm: false,
-                        }));
-                    }
-                    if widgets::action_button(
-                        ui,
-                        Icon::Update,
-                        "Update…",
-                        if !writes_blocked && !drift_blocked && outdated {
-                            ButtonTone::Primary
-                        } else {
-                            ButtonTone::Default
-                        },
-                        !writes_blocked && !drift_blocked && outdated,
-                        pal,
-                    )
-                    .clicked()
-                    {
-                        actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
-                            action: SkillsAction::Update,
-                            options: plan_update_opts,
-                            for_confirm: true,
-                        }));
-                    }
-                    if widgets::action_button(
-                        ui,
-                        Icon::Rollback,
-                        "Rollback…",
-                        ButtonTone::Default,
-                        !writes_blocked && !drift_blocked && proj.reversible,
-                        pal,
-                    )
-                    .clicked()
-                    {
-                        actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
-                            action: SkillsAction::Rollback,
-                            options: existing_opts.clone(),
-                            for_confirm: true,
-                        }));
-                    }
-                    if widgets::action_button(
-                        ui,
-                        Icon::Trash,
-                        "Uninstall…",
-                        ButtonTone::Danger,
-                        !writes_blocked && !drift_blocked && proj.installed_version.is_some(),
-                        pal,
-                    )
-                    .clicked()
-                    {
-                        actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
-                            action: SkillsAction::Uninstall,
-                            options: existing_opts,
-                            for_confirm: true,
-                        }));
+                        {
+                            state.projects.pending_confirm = None;
+                            state.projects.selected_preview = None;
+                            state.projects.pending_forget = Some(proj.clone());
+                        }
+                    } else {
+                        let plan_update_opts = SkillsOptions {
+                            project: proj.project.clone(),
+                            binding: effective_binding,
+                            provider: proj.provider.clone(),
+                            plugins_dir: None,
+                            installation_dir: None,
+                        };
+                        let existing_opts = SkillsOptions {
+                            project: proj.project.clone(),
+                            binding: proj.binding.clone(),
+                            provider: proj.provider.clone(),
+                            plugins_dir: None,
+                            installation_dir: None,
+                        };
+                        if widgets::action_button(
+                            ui,
+                            Icon::Eye,
+                            "Plan",
+                            ButtonTone::Default,
+                            true,
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
+                                action: SkillsAction::Plan,
+                                options: plan_update_opts.clone(),
+                                for_confirm: false,
+                            }));
+                        }
+                        if widgets::action_button(
+                            ui,
+                            Icon::Update,
+                            "Update…",
+                            if !writes_blocked && !drift_blocked && outdated {
+                                ButtonTone::Primary
+                            } else {
+                                ButtonTone::Default
+                            },
+                            !writes_blocked && !drift_blocked && outdated,
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
+                                action: SkillsAction::Update,
+                                options: plan_update_opts,
+                                for_confirm: true,
+                            }));
+                        }
+                        if widgets::action_button(
+                            ui,
+                            Icon::Rollback,
+                            "Rollback…",
+                            ButtonTone::Default,
+                            !writes_blocked && !drift_blocked && proj.reversible,
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
+                                action: SkillsAction::Rollback,
+                                options: existing_opts.clone(),
+                                for_confirm: true,
+                            }));
+                        }
+                        if widgets::action_button(
+                            ui,
+                            Icon::Trash,
+                            "Uninstall…",
+                            ButtonTone::Danger,
+                            !writes_blocked && !drift_blocked && proj.installed_version.is_some(),
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
+                                action: SkillsAction::Uninstall,
+                                options: existing_opts,
+                                for_confirm: true,
+                            }));
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if widgets::action_button(
+                                ui,
+                                Icon::Close,
+                                "Remove from list…",
+                                ButtonTone::Default,
+                                can_forget,
+                                pal,
+                            )
+                            .on_hover_text(
+                                "Stop tracking this project in ModelRelay without deleting files inside the repository",
+                            )
+                            .clicked()
+                            {
+                                state.projects.pending_confirm = None;
+                                state.projects.selected_preview = None;
+                                state.projects.pending_forget = Some(proj.clone());
+                            }
+                        });
                     }
                 });
             });
@@ -430,8 +485,106 @@ pub fn render_projects(
         }
     }
 
-    // Centered modal popup for both confirmation (Install/Update/Rollback/Uninstall) and read-only Plan Preview.
+    // Centered modal popup for confirmation, read-only Plan Preview, or Remove from list.
+    render_forget_modal(ui.ctx(), state, pal, actions);
     render_skills_modal(ui.ctx(), state, pal, actions);
+}
+
+fn render_forget_modal(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    pal: &Palette,
+    actions: &mut Vec<UiAction>,
+) {
+    let Some(proj) = state.projects.pending_forget.clone() else {
+        return;
+    };
+    let modal_frame = Frame::new()
+        .fill(pal.bg_card)
+        .stroke(Stroke::new(1.5, pal.error))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(18));
+    let backdrop = if pal.dark {
+        Color32::from_black_alpha(185)
+    } else {
+        Color32::from_black_alpha(110)
+    };
+    let mut close_modal = false;
+    let resp = Modal::new(Id::new("projects_forget_modal"))
+        .frame(modal_frame)
+        .backdrop_color(backdrop)
+        .show(ctx, |ui| {
+            ui.set_min_width(480.0);
+            ui.set_max_width(580.0);
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Remove Project from List")
+                        .color(pal.error)
+                        .strong()
+                        .size(15.5),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::icon_button(ui, Icon::Close, "Close", true, 26.0, pal).clicked() {
+                        close_modal = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(proj.project.display().to_string())
+                    .color(pal.text_primary)
+                    .strong()
+                    .monospace()
+                    .size(12.5),
+            );
+            ui.add_space(8.0);
+            let explanation = if proj.drift_state == SkillDriftState::ProjectMissing {
+                "This project folder no longer exists on disk. Removing it clears the stale entry from ModelRelay."
+            } else {
+                "This removes the project from ModelRelay's list. Any skill files already inside the repository are left untouched, and you can re-add the project anytime using Add Project."
+            };
+            ui.label(
+                RichText::new(explanation)
+                    .color(pal.text_secondary)
+                    .size(12.5),
+            );
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::action_button(
+                        ui,
+                        Icon::Trash,
+                        "Confirm Remove",
+                        ButtonTone::Danger,
+                        true,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        actions.push(UiAction::Enqueue(WorkerCommand::ForgetProject {
+                            state_dir: proj.state_dir.clone(),
+                            project: proj.project.clone(),
+                        }));
+                    }
+                    if widgets::action_button(
+                        ui,
+                        Icon::Close,
+                        "Cancel",
+                        ButtonTone::Default,
+                        true,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        close_modal = true;
+                    }
+                });
+            });
+        });
+    if close_modal || resp.should_close() {
+        state.projects.pending_forget = None;
+    }
 }
 
 fn render_skills_modal(
@@ -521,51 +674,67 @@ fn render_skills_modal(
 
             ui.add_space(12.0);
 
-            // Planned file changes table right inside the modal
-            Frame::new()
-                .fill(pal.bg_canvas)
-                .stroke(Stroke::new(1.0, pal.border))
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    Grid::new("skills_modal_changes_grid")
-                        .num_columns(4)
-                        .striped(true)
-                        .spacing([18.0, 6.0])
-                        .show(ui, |ui| {
-                            for hdr in ["Role", "Current Status", "Planned Action", "Digest"] {
-                                ui.label(
-                                    RichText::new(hdr)
-                                        .color(pal.text_muted)
-                                        .strong()
-                                        .size(12.0),
-                                );
-                            }
-                            ui.end_row();
-                            for row in &preview.targets {
+            // Planned file changes table right inside the modal (full-width proportional columns)
+            widgets::table_frame(ui, pal, |ui, full_w| {
+                widgets::table_row_frame(ui, full_w, true, false, pal, |ui, inner_w| {
+                    let cols =
+                        widgets::table_column_widths(inner_w, 12.0, &[0.32, 0.22, 0.22, 0.24]);
+                    for (idx, hdr) in ["Role", "Current Status", "Planned Action", "Digest"]
+                        .iter()
+                        .enumerate()
+                    {
+                        widgets::table_cell(ui, cols[idx], |ui| {
+                            ui.label(
+                                RichText::new(*hdr)
+                                    .color(pal.text_muted)
+                                    .strong()
+                                    .size(12.0),
+                            );
+                        });
+                    }
+                });
+                for (row_idx, row) in preview.targets.iter().enumerate() {
+                    widgets::table_row_frame(
+                        ui,
+                        full_w,
+                        false,
+                        row_idx % 2 == 1,
+                        pal,
+                        |ui, inner_w| {
+                            let cols = widgets::table_column_widths(
+                                inner_w,
+                                12.0,
+                                &[0.32, 0.22, 0.22, 0.24],
+                            );
+                            widgets::table_cell(ui, cols[0], |ui| {
                                 ui.label(
                                     RichText::new(row.role)
                                         .color(pal.text_primary)
                                         .strong()
                                         .size(12.5),
                                 );
+                            });
+                            widgets::table_cell(ui, cols[1], |ui| {
                                 ui.label(
                                     RichText::new(row.status)
                                         .color(pal.text_secondary)
                                         .size(12.5),
                                 );
-                                let change_col = match row.change {
-                                    "remove" => pal.error,
-                                    "install" | "update" | "restore" => pal.accent,
-                                    _ => pal.text_muted,
-                                };
+                            });
+                            let change_col = match row.change {
+                                "remove" => pal.error,
+                                "install" | "update" | "restore" => pal.accent,
+                                _ => pal.text_muted,
+                            };
+                            widgets::table_cell(ui, cols[2], |ui| {
                                 ui.label(
                                     RichText::new(row.change)
                                         .color(change_col)
                                         .strong()
                                         .size(12.5),
                                 );
+                            });
+                            widgets::table_cell(ui, cols[3], |ui| {
                                 ui.label(
                                     RichText::new(
                                         row.proposed_sha256
@@ -577,10 +746,11 @@ fn render_skills_modal(
                                     .color(pal.text_muted)
                                     .size(12.0),
                                 );
-                                ui.end_row();
-                            }
-                        });
-                });
+                            });
+                        },
+                    );
+                }
+            });
 
             let blocked = preview.batch_guard.blocks_writes();
             if blocked {

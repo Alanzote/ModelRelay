@@ -6,7 +6,7 @@ use crate::{
     theme::Palette,
     widgets::{self, ButtonTone},
 };
-use egui::{Align, CornerRadius, Frame, Grid, Layout, Margin, ProgressBar, RichText, Stroke, Ui};
+use egui::{Align, CornerRadius, Frame, Layout, Margin, ProgressBar, RichText, Stroke, Ui};
 use modelrelay_core::control;
 
 pub fn render_overview(
@@ -359,61 +359,91 @@ pub fn render_overview(
                 .size(12.0),
             );
             ui.add_space(8.0);
-            Grid::new("overview_routes_grid")
-                .num_columns(6)
-                .striped(true)
-                .spacing([18.0, 8.0])
-                .show(ui, |ui| {
-                    for hdr in [
+            widgets::table_frame(ui, pal, |ui, full_w| {
+                let weights = [0.20, 0.20, 0.14, 0.16, 0.15, 0.15];
+                widgets::table_row_frame(ui, full_w, true, false, pal, |ui, inner_w| {
+                    let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
+                    for (idx, hdr) in [
                         "Route",
                         "Profile",
                         "Max Parallel",
                         "Context",
                         "Input Limit",
                         "Output Cap",
-                    ] {
-                        ui.label(RichText::new(hdr).color(pal.text_muted).strong().size(12.0));
-                    }
-                    ui.end_row();
-                    for route in &loaded.relay.routes {
-                        let prof = loaded.relay.profiles.iter().find(|p| p.id == route.profile);
-                        ui.label(RichText::new(&route.id).monospace().strong().size(12.5));
-                        ui.label(RichText::new(&route.profile).monospace().size(12.5));
-                        ui.label(
-                            RichText::new(
-                                prof.map(|p| p.max_parallel.to_string())
-                                    .unwrap_or_else(|| "-".into()),
-                            )
-                            .monospace()
-                            .size(12.5),
-                        );
-                        ui.label(
-                            RichText::new(
-                                prof.map(|p| p.context.to_string())
-                                    .unwrap_or_else(|| "-".into()),
-                            )
-                            .monospace()
-                            .size(12.5),
-                        );
-                        ui.label(
-                            RichText::new(
-                                route
-                                    .input_limit
-                                    .map(|v| v.to_string())
-                                    .unwrap_or_else(|| "default".into()),
-                            )
-                            .monospace()
-                            .color(pal.text_secondary)
-                            .size(12.5),
-                        );
-                        ui.label(
-                            RichText::new(route.output_cap.to_string())
-                                .monospace()
-                                .size(12.5),
-                        );
-                        ui.end_row();
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        widgets::table_cell(ui, cols[idx], |ui| {
+                            ui.label(
+                                RichText::new(*hdr)
+                                    .color(pal.text_muted)
+                                    .strong()
+                                    .size(12.0),
+                            );
+                        });
                     }
                 });
+                for (row_idx, route) in loaded.relay.routes.iter().enumerate() {
+                    let prof = loaded.relay.profiles.iter().find(|p| p.id == route.profile);
+                    widgets::table_row_frame(
+                        ui,
+                        full_w,
+                        false,
+                        row_idx % 2 == 1,
+                        pal,
+                        |ui, inner_w| {
+                            let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
+                            widgets::table_cell(ui, cols[0], |ui| {
+                                ui.label(RichText::new(&route.id).monospace().strong().size(12.5));
+                            });
+                            widgets::table_cell(ui, cols[1], |ui| {
+                                ui.label(RichText::new(&route.profile).monospace().size(12.5));
+                            });
+                            widgets::table_cell(ui, cols[2], |ui| {
+                                ui.label(
+                                    RichText::new(
+                                        prof.map(|p| p.max_parallel.to_string())
+                                            .unwrap_or_else(|| "-".into()),
+                                    )
+                                    .monospace()
+                                    .size(12.5),
+                                );
+                            });
+                            widgets::table_cell(ui, cols[3], |ui| {
+                                ui.label(
+                                    RichText::new(
+                                        prof.map(|p| p.context.to_string())
+                                            .unwrap_or_else(|| "-".into()),
+                                    )
+                                    .monospace()
+                                    .size(12.5),
+                                );
+                            });
+                            widgets::table_cell(ui, cols[4], |ui| {
+                                ui.label(
+                                    RichText::new(
+                                        route
+                                            .input_limit
+                                            .map(|v| v.to_string())
+                                            .unwrap_or_else(|| "default".into()),
+                                    )
+                                    .monospace()
+                                    .color(pal.text_secondary)
+                                    .size(12.5),
+                                );
+                            });
+                            widgets::table_cell(ui, cols[5], |ui| {
+                                ui.label(
+                                    RichText::new(route.output_cap.to_string())
+                                        .monospace()
+                                        .size(12.5),
+                                );
+                            });
+                        },
+                    );
+                }
+            });
         });
     }
 

@@ -5,8 +5,8 @@ use crate::{
     theme::Palette,
 };
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Frame, Margin, Rect, Response, RichText, Sense, Stroke,
-    StrokeKind, Ui, Vec2, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Rect, Response, RichText,
+    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -628,4 +628,149 @@ pub fn stepper_item(ui: &mut Ui, num: u8, label: &str, current_step: u8, pal: &P
             txt_col,
         );
     }
+}
+
+/// Compute exact pixel column widths that fill `total_width` cleanly with `gap` between columns.
+pub fn table_column_widths(total_width: f32, gap: f32, weights: &[f32]) -> Vec<f32> {
+    if weights.is_empty() {
+        return Vec::new();
+    }
+    let total_gaps = gap * (weights.len().saturating_sub(1) as f32);
+    let usable = (total_width - total_gaps).max(weights.len() as f32 * 24.0);
+    let sum: f32 = weights.iter().copied().sum::<f32>().max(0.001);
+    let mut out: Vec<f32> = weights
+        .iter()
+        .map(|w| (usable * (*w / sum)).floor().max(24.0))
+        .collect();
+    let used: f32 = out.iter().sum();
+    if let Some(last) = out.last_mut() {
+        *last = (*last + (usable - used)).max(24.0);
+    }
+    out
+}
+
+/// Bordered full-width table box with zero horizontal overflow.
+pub fn table_frame(ui: &mut Ui, pal: &Palette, body: impl FnOnce(&mut Ui, f32)) {
+    Frame::new()
+        .fill(pal.bg_canvas)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::ZERO)
+        .show(ui, |ui| {
+            let full_w = ui.available_width().max(120.0);
+            ui.set_width(full_w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            body(ui, full_w);
+        });
+}
+
+/// Full-width header or striped data row inside `table_frame` with symmetric inner margins.
+pub fn table_row_frame(
+    ui: &mut Ui,
+    full_w: f32,
+    is_header: bool,
+    striped: bool,
+    pal: &Palette,
+    body: impl FnOnce(&mut Ui, f32),
+) {
+    let fill = if is_header {
+        pal.bg_chrome
+    } else if striped {
+        pal.bg_card
+    } else {
+        Color32::TRANSPARENT
+    };
+    let h_pad: i8 = 12;
+    let v_pad: i8 = if is_header { 7 } else { 8 };
+    Frame::new()
+        .fill(fill)
+        .inner_margin(Margin::symmetric(h_pad, v_pad))
+        .show(ui, |ui| {
+            let inner_w = (full_w - f32::from(h_pad) * 2.0).max(80.0);
+            ui.set_width(inner_w);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                body(ui, inner_w);
+            });
+        });
+    if is_header {
+        let (sep_rect, _) = ui.allocate_exact_size(vec2(full_w, 1.0), Sense::hover());
+        ui.painter()
+            .rect_filled(sep_rect, CornerRadius::ZERO, pal.border);
+    }
+}
+
+/// Bounded left-aligned cell of exact width `col_w` (wraps text cleanly inside `col_w`).
+pub fn table_cell(ui: &mut Ui, col_w: f32, body: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
+        ui.set_min_width(col_w);
+        ui.set_max_width(col_w);
+        body(ui);
+    });
+}
+
+/// Bounded right-aligned cell of exact width `col_w` (ideal for action buttons and delete icons).
+pub fn table_cell_right(ui: &mut Ui, col_w: f32, body: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        vec2(col_w, 0.0),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            ui.set_min_width(col_w);
+            ui.set_max_width(col_w);
+            body(ui);
+        },
+    );
+}
+
+/// Render a clean label-above-control profile/form field with subtle muted caption.
+pub fn field_label(ui: &mut Ui, text: &str, pal: &Palette) {
+    ui.label(
+        egui::RichText::new(text)
+            .color(pal.text_muted)
+            .strong()
+            .size(11.5),
+    );
+    ui.add_space(3.0);
+}
+
+/// Styled selectable chip button (e.g., for profile tabs or theme switcher).
+pub fn chip_tab(ui: &mut Ui, label: &str, selected: bool, pal: &Palette) -> Response {
+    let font = FontId::proportional(12.5);
+    let fg = if selected {
+        pal.accent
+    } else {
+        pal.text_secondary
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
+    let size = vec2((galley.size().x + 22.0).max(64.0), 28.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let (bg, border, text_col) = if selected {
+            (pal.accent_soft, pal.accent_border, pal.accent)
+        } else if hovered {
+            (pal.bg_button_hover, pal.border, pal.text_primary)
+        } else {
+            (pal.bg_button, pal.border_soft, pal.text_secondary)
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(4),
+            bg,
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
+        let text_galley =
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), text_col);
+        ui.painter().galley(
+            pos2(
+                rect.center().x - text_galley.size().x * 0.5,
+                rect.center().y - text_galley.size().y * 0.5,
+            ),
+            text_galley,
+            text_col,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

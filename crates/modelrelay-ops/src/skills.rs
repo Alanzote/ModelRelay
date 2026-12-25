@@ -857,3 +857,123 @@ pub fn list_managed_projects(install_dir: &Path) -> OpsResult<Vec<ManagedProject
     out.sort_by(|a, b| a.project.cmp(&b.project));
     Ok(out)
 }
+
+fn remove_state_entry_checked(parent: &Path, name: &str, depth: u8) -> OpsResult<()> {
+    let path = parent.join(name);
+    let meta =
+        fs::symlink_metadata(&path).map_err(|e| format!("cannot inspect state entry: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err("refusing to remove symbolic link inside skill-state".to_owned());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & REPARSE_POINT != 0 {
+            return Err("refusing to remove reparse point inside skill-state".to_owned());
+        }
+    }
+    if meta.is_file() {
+        fs::remove_file(&path).map_err(|e| format!("cannot remove state file: {e}"))?;
+    } else if meta.is_dir() {
+        if depth == 0 {
+            return Err("unexpected nested directory inside skill-state".to_owned());
+        }
+        for entry in fs::read_dir(&path).map_err(|e| format!("cannot read state dir: {e}"))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let child_name = entry
+                .file_name()
+                .to_str()
+                .ok_or_else(|| "invalid filename in skill-state".to_owned())?
+                .to_owned();
+            remove_state_entry_checked(&path, &child_name, depth - 1)?;
+        }
+        fs::remove_dir(&path).map_err(|e| format!("cannot remove state dir: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Remove a project's tracking entry from `<install_dir>/skill-state/` without modifying
+/// any files inside the project repository itself. Refuses if a transaction lock (`pending.json`)
+/// is present or if `state_dir` is not a direct child of `<install_dir>/skill-state/`.
+pub fn forget_project(install_dir: &Path, state_dir: &Path) -> OpsResult<()> {
+    let state_root = install_dir.join("skill-state");
+    if !check_directory_chain(&state_root)? {
+        return Err("skill-state directory does not exist".to_owned());
+    }
+    let canonical_root = state_root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve skill-state: {e}"))?;
+    if !check_directory_chain(state_dir)? {
+        return Err("project entry no longer exists".to_owned());
+    }
+    let canonical_target = state_dir
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve project entry: {e}"))?;
+    if canonical_target.parent() != Some(canonical_root.as_path()) {
+        return Err("refusing to remove path outside skill-state".to_owned());
+    }
+    let entry_name = canonical_target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "invalid skill-state entry name".to_owned())?;
+    if read_regular_text(&canonical_target.join("pending.json"), MAX_DOC_BYTES)?.is_some() {
+        return Err(
+            "active or interrupted transaction lock present; resolve recovery before removing"
+                .to_owned(),
+        );
+    }
+    remove_state_entry_checked(&canonical_root, entry_name, 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "modelrelay-ops-skills-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn forget_project_removes_state_only_and_enforces_guards() {
+        let root = temp_dir("forget");
+        let install = root.join("install");
+        let project = root.join("repo");
+        let state_a = install.join("skill-state/entry-a");
+        let state_locked = install.join("skill-state/entry-locked");
+        let outside = root.join("outside");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&state_a).unwrap();
+        fs::create_dir_all(&state_locked).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        fs::write(project.join("keep.txt"), b"user-file").unwrap();
+        fs::write(state_a.join("receipt.json"), b"{}").unwrap();
+        fs::write(state_locked.join("receipt.json"), b"{}").unwrap();
+        fs::write(state_locked.join("pending.json"), b"{}").unwrap();
+
+        // Refuses path outside skill-state.
+        assert!(forget_project(&install, &outside).is_err());
+        assert!(outside.is_dir());
+
+        // Refuses locked transaction.
+        assert!(forget_project(&install, &state_locked).is_err());
+        assert!(state_locked.is_dir());
+
+        // Removes valid skill-state entry without touching project directory.
+        forget_project(&install, &state_a).unwrap();
+        assert!(!state_a.exists());
+        assert!(project.join("keep.txt").is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

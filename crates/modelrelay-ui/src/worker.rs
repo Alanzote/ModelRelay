@@ -269,6 +269,11 @@ async fn handle_command(install_dir: &Path, cmd: WorkerCommand) -> WorkerEvent {
                 });
             WorkerEvent::SkillsCommitted(result)
         }
+        WorkerCommand::ForgetProject { state_dir, project } => {
+            let result = skills::forget_project(install_dir, &state_dir)
+                .map(|()| format!("Removed '{}' from the projects list.", project.display()));
+            WorkerEvent::ProjectForgotten(result)
+        }
         WorkerCommand::LoadSettingsData => {
             let config = config_mgr::load_operator_config(install_dir);
             let can_rollback = config_mgr::can_rollback(install_dir);

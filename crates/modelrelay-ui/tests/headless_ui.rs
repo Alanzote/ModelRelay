@@ -128,9 +128,28 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
             drift_state: SkillDriftState::UpToDate,
             batch_guard: BatchGuard::None,
         },
+        ManagedProjectSummary {
+            project: PathBuf::from("C:\\Projects\\Gone"),
+            state_dir: PathBuf::from("C:\\Install\\skill-state\\gone"),
+            installed_version: Some("v3.4".into()),
+            binding: Some("host-platform".into()),
+            provider: Some("agent-a".into()),
+            skills_dir: Some(".agent/skills".into()),
+            manifest_sha256: Some("d".repeat(64)),
+            transaction: 1,
+            reversible: false,
+            drift_state: SkillDriftState::ProjectMissing,
+            batch_guard: BatchGuard::None,
+        },
     ];
     state.active_tab = Tab::Projects;
     run_headless_frame(&ctx, &mut state);
+
+    // 3a. Remove-from-list confirmation modal renders cleanly.
+    state.projects.pending_forget = state.projects.projects.last().cloned();
+    run_headless_frame(&ctx, &mut state);
+    state.apply_worker_event(WorkerEvent::ProjectForgotten(Ok("Removed.".into())));
+    assert!(state.projects.pending_forget.is_none());
 
     // 3b. Projects confirmation modal (showing changes + confirm/cancel in-modal) and Plan Preview modal.
     let sample_preview = SkillsPreview {

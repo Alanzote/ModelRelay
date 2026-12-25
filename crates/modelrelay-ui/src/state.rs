@@ -261,6 +261,7 @@ pub struct ProjectsState {
     pub add_drawer_open: Option<bool>,
     pub selected_preview: Option<SkillsPreview>,
     pub pending_confirm: Option<PendingSkillConfirm>,
+    pub pending_forget: Option<ManagedProjectSummary>,
     pub add_project_path: String,
     pub add_binding: String,
     pub add_provider: String,
@@ -882,6 +883,10 @@ pub enum WorkerCommand {
         action: SkillsAction,
         options: SkillsOptions,
     },
+    ForgetProject {
+        state_dir: PathBuf,
+        project: PathBuf,
+    },
     // Settings & Setup
     LoadSettingsData,
     LoadBackendSchema {
@@ -991,6 +996,7 @@ pub enum WorkerEvent {
         result: Result<SkillsPreview, String>,
     },
     SkillsCommitted(Result<String, String>),
+    ProjectForgotten(Result<String, String>),
     SettingsDataLoaded {
         config: Result<Option<LoadedOperatorConfig>, String>,
         can_rollback: bool,
@@ -1526,6 +1532,19 @@ impl AppState {
                     Ok(msg) => {
                         self.projects.status_msg = Some((true, msg));
                         self.projects.selected_preview = None;
+                        followup.push(WorkerCommand::LoadProjects);
+                        followup.push(WorkerCommand::RefreshProjectsBadge);
+                    }
+                    Err(e) => {
+                        self.projects.status_msg = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::ProjectForgotten(res) => {
+                self.projects.pending_forget = None;
+                match res {
+                    Ok(msg) => {
+                        self.projects.status_msg = Some((true, msg));
                         followup.push(WorkerCommand::LoadProjects);
                         followup.push(WorkerCommand::RefreshProjectsBadge);
                     }

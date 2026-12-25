@@ -6,7 +6,7 @@ use crate::{
     theme::Palette,
     widgets::{self, ButtonTone},
 };
-use egui::{Align, Grid, Layout, RichText, Ui};
+use egui::{Align, Layout, RichText, Ui};
 use modelrelay_core::{control::Diagnostics as DiagOp, logging::LogLevel};
 use modelrelay_ops::logs::LogQuery;
 use modelrelay_tray_platform::FilePicker;
@@ -285,51 +285,82 @@ fn render_capture_and_report(
             );
             if !rep.profiles.is_empty() {
                 ui.add_space(8.0);
-                Grid::new("diag_profiles_grid")
-                    .num_columns(6)
-                    .striped(true)
-                    .spacing([16.0, 6.0])
-                    .show(ui, |ui| {
-                        for h in [
+                widgets::table_frame(ui, pal, |ui, full_w| {
+                    let weights = [0.14, 0.18, 0.17, 0.17, 0.17, 0.17];
+                    widgets::table_row_frame(ui, full_w, true, false, pal, |ui, inner_w| {
+                        let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
+                        for (idx, h) in [
                             "Profile #",
                             "Context",
                             "Completed",
                             "Med TTFT (ms)",
                             "Med Gen (ms)",
                             "Med Gen tok/s",
-                        ] {
-                            ui.label(RichText::new(h).color(pal.text_muted).strong().size(12.0));
-                        }
-                        ui.end_row();
-                        for p in &rep.profiles {
-                            ui.label(RichText::new(p.profile.to_string()).monospace().size(12.5));
-                            ui.label(RichText::new(p.context.to_string()).monospace().size(12.5));
-                            ui.label(
-                                RichText::new(format!("{}/{}", p.completed, p.requests))
-                                    .monospace()
-                                    .size(12.5),
-                            );
-                            ui.label(
-                                RichText::new(opt_f64(p.median_ttft_ms))
-                                    .monospace()
-                                    .size(12.5),
-                            );
-                            ui.label(
-                                RichText::new(opt_f64(p.median_generation_ms))
-                                    .monospace()
-                                    .size(12.5),
-                            );
-                            ui.label(
-                                RichText::new(opt_f64(
-                                    p.median_engine_generation_tps
-                                        .or(p.median_estimated_generation_tps),
-                                ))
-                                .monospace()
-                                .size(12.5),
-                            );
-                            ui.end_row();
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            widgets::table_cell(ui, cols[idx], |ui| {
+                                ui.label(
+                                    RichText::new(*h).color(pal.text_muted).strong().size(12.0),
+                                );
+                            });
                         }
                     });
+                    for (row_idx, p) in rep.profiles.iter().enumerate() {
+                        widgets::table_row_frame(
+                            ui,
+                            full_w,
+                            false,
+                            row_idx % 2 == 1,
+                            pal,
+                            |ui, inner_w| {
+                                let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
+                                widgets::table_cell(ui, cols[0], |ui| {
+                                    ui.label(
+                                        RichText::new(p.profile.to_string()).monospace().size(12.5),
+                                    );
+                                });
+                                widgets::table_cell(ui, cols[1], |ui| {
+                                    ui.label(
+                                        RichText::new(p.context.to_string()).monospace().size(12.5),
+                                    );
+                                });
+                                widgets::table_cell(ui, cols[2], |ui| {
+                                    ui.label(
+                                        RichText::new(format!("{}/{}", p.completed, p.requests))
+                                            .monospace()
+                                            .size(12.5),
+                                    );
+                                });
+                                widgets::table_cell(ui, cols[3], |ui| {
+                                    ui.label(
+                                        RichText::new(opt_f64(p.median_ttft_ms))
+                                            .monospace()
+                                            .size(12.5),
+                                    );
+                                });
+                                widgets::table_cell(ui, cols[4], |ui| {
+                                    ui.label(
+                                        RichText::new(opt_f64(p.median_generation_ms))
+                                            .monospace()
+                                            .size(12.5),
+                                    );
+                                });
+                                widgets::table_cell(ui, cols[5], |ui| {
+                                    ui.label(
+                                        RichText::new(opt_f64(
+                                            p.median_engine_generation_tps
+                                                .or(p.median_estimated_generation_tps),
+                                        ))
+                                        .monospace()
+                                        .size(12.5),
+                                    );
+                                });
+                            },
+                        );
+                    }
+                });
             }
             if let Some(ref hw) = rep.hardware {
                 ui.add_space(8.0);
@@ -466,42 +497,69 @@ fn render_operator_logs(
                         .size(12.5),
                 );
             } else {
-                Grid::new("diag_logs_grid")
-                    .num_columns(5)
-                    .striped(true)
-                    .spacing([14.0, 6.0])
-                    .show(ui, |ui| {
-                        for h in ["UTC Time", "Level", "Component", "Event", "Detail"] {
-                            ui.label(RichText::new(h).color(pal.text_muted).strong().size(12.0));
-                        }
-                        ui.end_row();
-                        for rec in &logs.entries {
-                            let lvl_col = match rec.level {
-                                LogLevel::Error => pal.error,
-                                LogLevel::Warn => pal.pending,
-                                LogLevel::Info => pal.running,
-                                LogLevel::Debug => pal.text_muted,
-                            };
-                            ui.label(RichText::new(&rec.ts).monospace().size(11.5));
-                            ui.label(
-                                RichText::new(rec.level.as_str().to_ascii_uppercase())
-                                    .monospace()
-                                    .color(lvl_col)
-                                    .strong()
-                                    .size(11.5),
-                            );
-                            ui.label(RichText::new(&rec.component).monospace().size(12.0));
-                            ui.label(RichText::new(&rec.event).monospace().size(12.0));
-                            let info = match (&rec.reason, &rec.detail) {
-                                (Some(r), Some(d)) => format!("{r}: {d}"),
-                                (Some(r), None) => r.clone(),
-                                (None, Some(d)) => d.clone(),
-                                (None, None) => String::new(),
-                            };
-                            ui.label(RichText::new(info).color(pal.text_secondary).size(12.0));
-                            ui.end_row();
+                widgets::table_frame(ui, pal, |ui, full_w| {
+                    let weights = [0.22, 0.09, 0.14, 0.22, 0.33];
+                    widgets::table_row_frame(ui, full_w, true, false, pal, |ui, inner_w| {
+                        let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
+                        for (idx, h) in ["UTC Time", "Level", "Component", "Event", "Detail"]
+                            .iter()
+                            .enumerate()
+                        {
+                            widgets::table_cell(ui, cols[idx], |ui| {
+                                ui.label(
+                                    RichText::new(*h).color(pal.text_muted).strong().size(12.0),
+                                );
+                            });
                         }
                     });
+                    for (row_idx, rec) in logs.entries.iter().enumerate() {
+                        widgets::table_row_frame(
+                            ui,
+                            full_w,
+                            false,
+                            row_idx % 2 == 1,
+                            pal,
+                            |ui, inner_w| {
+                                let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
+                                let lvl_col = match rec.level {
+                                    LogLevel::Error => pal.error,
+                                    LogLevel::Warn => pal.pending,
+                                    LogLevel::Info => pal.running,
+                                    LogLevel::Debug => pal.text_muted,
+                                };
+                                widgets::table_cell(ui, cols[0], |ui| {
+                                    ui.label(RichText::new(&rec.ts).monospace().size(11.5));
+                                });
+                                widgets::table_cell(ui, cols[1], |ui| {
+                                    ui.label(
+                                        RichText::new(rec.level.as_str().to_ascii_uppercase())
+                                            .monospace()
+                                            .color(lvl_col)
+                                            .strong()
+                                            .size(11.5),
+                                    );
+                                });
+                                widgets::table_cell(ui, cols[2], |ui| {
+                                    ui.label(RichText::new(&rec.component).monospace().size(12.0));
+                                });
+                                widgets::table_cell(ui, cols[3], |ui| {
+                                    ui.label(RichText::new(&rec.event).monospace().size(12.0));
+                                });
+                                let info = match (&rec.reason, &rec.detail) {
+                                    (Some(r), Some(d)) => format!("{r}: {d}"),
+                                    (Some(r), None) => r.clone(),
+                                    (None, Some(d)) => d.clone(),
+                                    (None, None) => String::new(),
+                                };
+                                widgets::table_cell(ui, cols[4], |ui| {
+                                    ui.label(
+                                        RichText::new(info).color(pal.text_secondary).size(12.0),
+                                    );
+                                });
+                            },
+                        );
+                    }
+                });
             }
         } else {
             ui.label(
