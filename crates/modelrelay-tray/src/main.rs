@@ -1,32 +1,63 @@
-//! Standalone ModelRelay `eframe` + `glow` tray & desktop companion binary.
+//! Standalone ModelRelay `winit` + `egui_glow` tray & desktop companion binary.
 //!
-//! Runs a persistent sleeping event loop with zero continuous redraws when hidden:
-//! repaints are driven exclusively by OS tray events, background worker completions,
-//! and bounded status-poll timers (`2 s` visible/busy, `5 s` hidden+idle).
+//! Starts with ZERO visible windows and ZERO OpenGL contexts allocated (0% CPU,
+//! 0% GPU, 0 MiB VRAM while sitting in the notification area). Windows and their
+//! GL surfaces are created lazily ONLY when the user opens the borderless tray
+//! popover or the main companion window, and destroyed completely on dismiss/close.
+//!
+//! `WindowsTray` and `WorkerHandle` wake the sleeping `winit` event loop directly
+//! via `EventLoopProxy::send_event(AppEvent::Wake)` — never depending on `WM_PAINT`
+//! of a hidden root window.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use eframe::egui;
+use glutin::{
+    config::ConfigTemplateBuilder,
+    context::{ContextApi, ContextAttributesBuilder, PossiblyCurrentContext},
+    display::{GetGlDisplay, GlDisplay},
+    prelude::*,
+    surface::{Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface},
+};
+use glutin_winit::DisplayBuilder;
 use modelrelay_tray_platform::{
-    HostLifetime, OsTheme, PlatformTray, SingleInstance, SingleInstanceOutcome, compute_popover_pos,
+    HostLifetime, OsTheme, PlatformTray, SingleInstance, SingleInstanceOutcome, TrayAnchor,
+    TrayIconState, compute_popover_pos,
 };
 use modelrelay_tray_windows::{
     RfdFilePicker, WindowsHostLifetime, WindowsOsTheme, WindowsSingleInstance,
     WindowsSingleInstanceGuard, WindowsTray,
 };
 use modelrelay_ui::{
-    AppState, UiPrefs, WorkerCommand, WorkerHandle,
+    AppState, UiAction, UiPrefs, WorkerCommand, WorkerHandle,
     popover::{POPOVER_ESTIMATED_HEIGHT, POPOVER_WIDTH, render_popover},
     prefs::MIN_WINDOW_SIZE,
     theme,
     window::render_main_window,
 };
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     env,
+    ffi::CString,
+    num::NonZeroU32,
     path::PathBuf,
     process::ExitCode,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
+use winit::{
+    application::ApplicationHandler,
+    dpi::{LogicalPosition, LogicalSize, PhysicalSize},
+    event::{StartCause, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    window::{Window, WindowAttributes, WindowId, WindowLevel},
+};
+
+#[cfg(windows)]
+use winit::platform::windows::WindowAttributesExtWindows;
+
+#[derive(Clone, Copy, Debug)]
+enum AppEvent {
+    Wake,
+}
 
 #[cfg(windows)]
 fn fatal_dialog(message: &str) {
@@ -49,6 +80,30 @@ fn fatal_dialog(message: &str) {
 #[cfg(not(windows))]
 fn fatal_dialog(message: &str) {
     eprintln!("ModelRelay: {message}");
+}
+
+#[cfg(windows)]
+fn bring_to_foreground(window: &Window) {
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow},
+    };
+    if let Ok(handle) = window.window_handle()
+        && let RawWindowHandle::Win32(win32) = handle.as_raw()
+    {
+        let hwnd = win32.hwnd.get() as HWND;
+        // SAFETY: hwnd is a valid live window owned by this process on the UI thread.
+        unsafe {
+            ShowWindow(hwnd, SW_SHOW);
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn bring_to_foreground(window: &Window) {
+    window.focus_window();
 }
 
 fn parse_cli_port() -> Option<u16> {
@@ -76,42 +131,223 @@ fn install_dir() -> Result<PathBuf, &'static str> {
         .ok_or("Could not resolve the ModelRelay installation directory.")
 }
 
-struct CompanionApp {
-    state: AppState,
-    tray: WindowsTray,
-    worker: WorkerHandle,
-    picker: RfdFilePicker,
-    _instance_guard: WindowsSingleInstanceGuard,
+/// Self-contained on-demand `winit` + `glutin` + `egui_glow` window surface.
+/// Destroyed completely when hidden/closed so idle tray holds 0 GL surfaces / 0 VRAM.
+struct GlEguiWindow {
+    window: Window,
+    gl_ctx: PossiblyCurrentContext,
+    gl_surface: Surface<WindowSurface>,
+    egui_ctx: egui::Context,
+    egui_state: egui_winit::State,
+    painter: egui_glow::Painter,
+    revealed: bool,
     dark: bool,
-    was_main_visible: bool,
-    was_popover_open: bool,
-    popover_opened_at: Option<Instant>,
-    popover_saw_focus: bool,
-    last_poll: Instant,
-    last_icon_state: Option<(modelrelay_tray_platform::TrayIconState, String)>,
+    opened_at: Instant,
+    saw_focus: bool,
 }
 
-impl CompanionApp {
+impl GlEguiWindow {
+    fn create(
+        event_loop: &ActiveEventLoop,
+        attrs: WindowAttributes,
+        theme_pref: modelrelay_ui::ThemePreference,
+        os_dark: bool,
+        proxy: EventLoopProxy<AppEvent>,
+    ) -> Result<Self, String> {
+        let template = ConfigTemplateBuilder::new()
+            .with_alpha_size(8)
+            .with_depth_size(0)
+            .with_stencil_size(0);
+        let display_builder = DisplayBuilder::new()
+            .with_preference(glutin_winit::ApiPreference::FallbackEgl)
+            .with_window_attributes(Some(attrs.with_visible(false)));
+
+        let (window_opt, gl_config) = display_builder
+            .build(event_loop, template, |mut configs| {
+                configs.next().expect("no OpenGL config available")
+            })
+            .map_err(|e| format!("failed to build GL display/window: {e}"))?;
+        let window = window_opt.ok_or_else(|| "window creation returned None".to_owned())?;
+        let raw_handle = window
+            .window_handle()
+            .map_err(|e| format!("window handle error: {e}"))?
+            .as_raw();
+
+        let gl_display = gl_config.display();
+        let ctx_attrs = ContextAttributesBuilder::new().build(Some(raw_handle));
+        let fallback_attrs = ContextAttributesBuilder::new()
+            .with_context_api(ContextApi::Gles(None))
+            .build(Some(raw_handle));
+        let not_current = unsafe {
+            gl_display
+                .create_context(&gl_config, &ctx_attrs)
+                .or_else(|_| gl_display.create_context(&gl_config, &fallback_attrs))
+        }
+        .map_err(|e| format!("failed to create OpenGL context: {e}"))?;
+
+        let size = window.inner_size();
+        let width = NonZeroU32::new(size.width.max(1)).expect("non-zero");
+        let height = NonZeroU32::new(size.height.max(1)).expect("non-zero");
+        let surface_attrs =
+            SurfaceAttributesBuilder::<WindowSurface>::new().build(raw_handle, width, height);
+        let gl_surface = unsafe { gl_display.create_window_surface(&gl_config, &surface_attrs) }
+            .map_err(|e| format!("failed to create OpenGL surface: {e}"))?;
+
+        let gl_ctx = not_current
+            .make_current(&gl_surface)
+            .map_err(|e| format!("failed to activate OpenGL context: {e}"))?;
+        let _ = gl_surface.set_swap_interval(&gl_ctx, SwapInterval::DontWait);
+
+        let gl = Arc::new(unsafe {
+            glow::Context::from_loader_function(|sym| {
+                CString::new(sym)
+                    .ok()
+                    .map_or(std::ptr::null(), |s| gl_display.get_proc_address(&s))
+            })
+        });
+        let painter = egui_glow::Painter::new(gl, "", None, true)
+            .map_err(|e| format!("failed to initialize egui_glow painter: {e}"))?;
+
+        let egui_ctx = egui::Context::default();
+        let dark = theme::apply_theme(&egui_ctx, theme_pref, os_dark);
+        egui_ctx.set_request_repaint_callback(move |_info| {
+            let _ = proxy.send_event(AppEvent::Wake);
+        });
+        let egui_state = egui_winit::State::new(
+            egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            event_loop,
+            Some(window.scale_factor() as f32),
+            None,
+            Some(painter.max_texture_side()),
+        );
+
+        Ok(Self {
+            window,
+            gl_ctx,
+            gl_surface,
+            egui_ctx,
+            egui_state,
+            painter,
+            revealed: false,
+            dark,
+            opened_at: Instant::now(),
+            saw_focus: false,
+        })
+    }
+
+    fn id(&self) -> WindowId {
+        self.window.id()
+    }
+
+    fn resize(&mut self, size: PhysicalSize<u32>) {
+        if size.width > 0 && size.height > 0 && self.gl_ctx.make_current(&self.gl_surface).is_ok() {
+            self.gl_surface.resize(
+                &self.gl_ctx,
+                NonZeroU32::new(size.width).expect("non-zero"),
+                NonZeroU32::new(size.height).expect("non-zero"),
+            );
+        }
+    }
+
+    fn apply_theme(&mut self, pref: modelrelay_ui::ThemePreference, os_dark: bool) {
+        self.dark = theme::apply_theme(&self.egui_ctx, pref, os_dark);
+    }
+
+    fn render(&mut self, build_ui: impl FnMut(&egui::Context, bool)) {
+        if self.gl_ctx.make_current(&self.gl_surface).is_err() {
+            return;
+        }
+        let raw_input = self.egui_state.take_egui_input(&self.window);
+        let dark = self.dark;
+        let mut build_ui = build_ui;
+        let full_output = self.egui_ctx.run(raw_input, |ctx| {
+            build_ui(ctx, dark);
+        });
+        self.egui_state
+            .handle_platform_output(&self.window, full_output.platform_output);
+        let clipped = self
+            .egui_ctx
+            .tessellate(full_output.shapes, full_output.pixels_per_point);
+        let size = self.window.inner_size();
+        let dims = [size.width.max(1), size.height.max(1)];
+        let bg = self
+            .egui_ctx
+            .style()
+            .visuals
+            .panel_fill
+            .to_normalized_gamma_f32();
+        self.painter.clear(dims, bg);
+        self.painter.paint_and_update_textures(
+            dims,
+            full_output.pixels_per_point,
+            &clipped,
+            &full_output.textures_delta,
+        );
+        let _ = self.gl_surface.swap_buffers(&self.gl_ctx);
+
+        if !self.revealed {
+            self.revealed = true;
+            self.window.set_visible(true);
+            bring_to_foreground(&self.window);
+            self.window.focus_window();
+            self.window.request_redraw();
+        } else if full_output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|v| v.repaint_delay.is_zero())
+        {
+            self.window.request_redraw();
+        }
+    }
+}
+
+impl Drop for GlEguiWindow {
+    fn drop(&mut self) {
+        if self.gl_ctx.make_current(&self.gl_surface).is_ok() {
+            self.painter.destroy();
+        }
+    }
+}
+
+struct TrayHostApp {
+    state: AppState,
+    tray: Option<WindowsTray>,
+    worker: WorkerHandle,
+    picker: RfdFilePicker,
+    proxy: EventLoopProxy<AppEvent>,
+    _instance_guard: WindowsSingleInstanceGuard,
+    main_win: Option<GlEguiWindow>,
+    popover_win: Option<GlEguiWindow>,
+    last_poll: Instant,
+    last_icon_state: Option<(TrayIconState, String)>,
+    pending_focus_main: bool,
+}
+
+impl TrayHostApp {
     fn sync_tray_icon(&mut self) {
         let sum = self.state.tray_summary();
         let next = (sum.icon, sum.tooltip);
         if self.last_icon_state.as_ref() != Some(&next) {
-            let _ = self.tray.set_state(next.0, &next.1);
+            if let Some(ref tray) = self.tray {
+                let _ = tray.set_state(next.0, &next.1);
+            }
             self.last_icon_state = Some(next);
         }
     }
 
     fn drain_events(&mut self) {
-        let tray_events: Vec<_> = self.tray.events().try_iter().collect();
-        for ev in tray_events {
-            let was_open = self.state.popover_open;
-            let cmds = self.state.handle_tray_event(ev);
-            if !was_open && self.state.popover_open {
-                self.popover_opened_at = Some(Instant::now());
-                self.popover_saw_focus = false;
-            }
-            for cmd in cmds {
-                let _ = self.worker.send(cmd);
+        if let Some(ref tray) = self.tray {
+            let tray_events: Vec<_> = tray.events().try_iter().collect();
+            for ev in tray_events {
+                let was_main = self.state.main_visible;
+                let cmds = self.state.handle_tray_event(ev);
+                if self.state.main_visible && (!was_main || self.main_win.is_some()) {
+                    self.pending_focus_main = true;
+                }
+                for cmd in cmds {
+                    let _ = self.worker.send(cmd);
+                }
             }
         }
         let worker_events: Vec<_> = self.worker.events().try_iter().collect();
@@ -119,6 +355,17 @@ impl CompanionApp {
             for cmd in self.state.apply_worker_event(ev) {
                 let _ = self.worker.send(cmd);
             }
+        }
+        self.sync_tray_icon();
+    }
+
+    fn dispatch_action(&mut self, action: UiAction) {
+        let was_main = self.state.main_visible;
+        for cmd in self.state.handle_action(action) {
+            let _ = self.worker.send(cmd);
+        }
+        if self.state.main_visible && !was_main {
+            self.pending_focus_main = true;
         }
         self.sync_tray_icon();
     }
@@ -133,125 +380,295 @@ impl CompanionApp {
         }
     }
 
-    fn dispatch_action(&mut self, action: modelrelay_ui::UiAction) {
-        for cmd in self.state.handle_action(action) {
-            let _ = self.worker.send(cmd);
-        }
-        self.sync_tray_icon();
-    }
-}
-
-impl eframe::App for CompanionApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.drain_events();
-        self.maybe_poll();
-
-        // Handle OS close button (`X`) on the main companion window:
-        // hide back to tray without stopping the relay or exiting the tray host.
-        if ctx.input(|i| i.viewport().close_requested()) && !self.state.quit_requested {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.state.main_visible = false;
-        }
-
+    fn reconcile_windows(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.quit_requested {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.popover_win = None;
+            self.main_win = None;
+            if let Some(tray) = self.tray.take() {
+                tray.shutdown();
+            }
+            event_loop.exit();
             return;
         }
 
-        // Apply visibility transitions on the main companion window cleanly.
-        if self.state.main_visible != self.was_main_visible {
-            self.was_main_visible = self.state.main_visible;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(self.state.main_visible));
-            if self.state.main_visible {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
-        }
-
-        // Render main companion window only when visible.
-        if self.state.main_visible {
-            let output = render_main_window(ctx, &mut self.state, self.dark, &self.picker);
-            let mut save_prefs = false;
-            if let Some(pref) = output.theme_changed {
-                self.state.prefs.theme = pref;
-                self.dark = theme::apply_theme(ctx, pref, self.state.os_dark);
-                save_prefs = true;
-            }
-            if let Some(port) = output.port_changed {
-                self.state.port = port;
-                self.state.prefs.default_port = Some(port);
-                save_prefs = true;
-            }
-            if save_prefs {
-                let _ = self.state.prefs.save(&self.state.install_dir);
-            }
-            for act in output.actions {
-                self.dispatch_action(act);
-            }
-        }
-
-        // Render borderless always-on-top tray popover viewport when open.
-        let popover_id = egui::ViewportId::from_hash_of("modelrelay_tray_popover");
+        // 1. Popover window lifecycle
         if self.state.popover_open {
-            let mut builder = egui::ViewportBuilder::default()
-                .with_title("ModelRelay Popover")
-                .with_decorations(false)
-                .with_always_on_top()
-                .with_taskbar(false)
-                .with_resizable(false)
-                .with_inner_size([POPOVER_WIDTH, POPOVER_ESTIMATED_HEIGHT]);
-            if let Some(anchor) = self.state.popover_anchor {
-                let pos = compute_popover_pos(anchor, [POPOVER_WIDTH, POPOVER_ESTIMATED_HEIGHT]);
-                builder = builder.with_position(pos);
-            }
-            let just_opened = !self.was_popover_open;
-            self.was_popover_open = true;
-
-            let mut pop_action = None;
-            let mut dismiss = false;
-            let opened_at = self.popover_opened_at;
-            let mut saw_focus = self.popover_saw_focus;
-            ctx.show_viewport_immediate(popover_id, builder, |pop_ctx, _class| {
-                if just_opened {
-                    pop_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                let focused = pop_ctx.input(|i| i.focused);
-                if focused {
-                    saw_focus = true;
-                }
-                if pop_ctx.input(|i| i.viewport().close_requested())
-                    || (saw_focus
-                        && !focused
-                        && opened_at.is_some_and(|t| t.elapsed() > Duration::from_millis(180)))
+            if self.popover_win.is_none() {
+                let anchor = self.state.popover_anchor.unwrap_or(TrayAnchor {
+                    rect: modelrelay_tray_platform::AnchorRect {
+                        x: 1600.0,
+                        y: 1000.0,
+                        width: 24.0,
+                        height: 24.0,
+                    },
+                    work_area: modelrelay_tray_platform::MonitorWorkArea::default(),
+                });
+                let [px, py] =
+                    compute_popover_pos(anchor, [POPOVER_WIDTH, POPOVER_ESTIMATED_HEIGHT]);
+                let mut attrs = WindowAttributes::default()
+                    .with_title("ModelRelay Popover")
+                    .with_decorations(false)
+                    .with_resizable(false)
+                    .with_window_level(WindowLevel::AlwaysOnTop)
+                    .with_inner_size(LogicalSize::new(POPOVER_WIDTH, POPOVER_ESTIMATED_HEIGHT))
+                    .with_position(LogicalPosition::new(px, py));
+                #[cfg(windows)]
                 {
-                    dismiss = true;
+                    attrs = attrs.with_skip_taskbar(true);
                 }
-                if let Some(act) = render_popover(pop_ctx, &self.state, self.dark) {
-                    pop_action = Some(act);
+                match GlEguiWindow::create(
+                    event_loop,
+                    attrs,
+                    self.state.prefs.theme,
+                    self.state.os_dark,
+                    self.proxy.clone(),
+                ) {
+                    Ok(mut win) => {
+                        let mut pop_action = None;
+                        win.render(|ctx, dark| {
+                            pop_action = render_popover(ctx, &self.state, dark);
+                        });
+                        self.popover_win = Some(win);
+                        if let Some(act) = pop_action {
+                            self.dispatch_action(act);
+                        }
+                    }
+                    Err(_) => {
+                        self.state.popover_open = false;
+                    }
                 }
-            });
-            self.popover_saw_focus = saw_focus;
-
-            if let Some(act) = pop_action {
-                self.dispatch_action(act);
-            } else if dismiss {
-                self.state.popover_open = false;
+            } else if let Some(ref win) = self.popover_win {
+                win.window.request_redraw();
             }
-            if self.state.quit_requested {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                return;
-            }
-        } else if self.was_popover_open {
-            self.was_popover_open = false;
-            self.popover_saw_focus = false;
-            ctx.send_viewport_cmd_to(popover_id, egui::ViewportCommand::Close);
+        } else if self.popover_win.is_some() {
+            self.popover_win = None;
         }
 
-        // Sleep with ZERO continuous redraws until next poll interval or event wake.
-        let interval = Duration::from_secs(self.state.poll_interval_secs());
-        let wait = interval.saturating_sub(self.last_poll.elapsed());
-        ctx.request_repaint_after(wait.max(Duration::from_millis(250)));
+        // 2. Main companion window lifecycle
+        if self.state.main_visible {
+            if self.main_win.is_none() {
+                let [w, h] = self.state.prefs.effective_window_size();
+                let attrs = WindowAttributes::default()
+                    .with_title("ModelRelay")
+                    .with_inner_size(LogicalSize::new(w, h))
+                    .with_min_inner_size(LogicalSize::new(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]));
+                match GlEguiWindow::create(
+                    event_loop,
+                    attrs,
+                    self.state.prefs.theme,
+                    self.state.os_dark,
+                    self.proxy.clone(),
+                ) {
+                    Ok(mut win) => {
+                        let picker = &self.picker;
+                        let mut actions = Vec::new();
+                        win.render(|ctx, dark| {
+                            let out = render_main_window(ctx, &mut self.state, dark, picker);
+                            actions = out.actions;
+                        });
+                        self.main_win = Some(win);
+                        self.pending_focus_main = false;
+                        for act in actions {
+                            self.dispatch_action(act);
+                        }
+                    }
+                    Err(_) => {
+                        self.state.main_visible = false;
+                    }
+                }
+            } else if let Some(ref win) = self.main_win {
+                if self.pending_focus_main {
+                    self.pending_focus_main = false;
+                    win.window.set_minimized(false);
+                    bring_to_foreground(&win.window);
+                    win.window.focus_window();
+                }
+                win.window.request_redraw();
+            }
+        } else if self.main_win.is_some() {
+            self.main_win = None;
+        }
     }
+}
+
+impl ApplicationHandler<AppEvent> for TrayHostApp {
+    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
+        // Tray-first: create ZERO windows on startup.
+    }
+
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            self.drain_events();
+            self.maybe_poll();
+            self.reconcile_windows(event_loop);
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: AppEvent) {
+        self.drain_events();
+        self.maybe_poll();
+        self.reconcile_windows(event_loop);
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        if self
+            .popover_win
+            .as_ref()
+            .is_some_and(|w| w.id() == window_id)
+        {
+            match event {
+                WindowEvent::CloseRequested => {
+                    self.state.popover_open = false;
+                    self.reconcile_windows(event_loop);
+                    return;
+                }
+                WindowEvent::Focused(focused) => {
+                    if let Some(ref mut win) = self.popover_win {
+                        if focused {
+                            win.saw_focus = true;
+                        } else if win.saw_focus
+                            && win.opened_at.elapsed() > Duration::from_millis(180)
+                        {
+                            self.state.popover_open = false;
+                            self.reconcile_windows(event_loop);
+                            return;
+                        }
+                    }
+                }
+                WindowEvent::Resized(size) => {
+                    if let Some(ref mut win) = self.popover_win {
+                        win.resize(size);
+                    }
+                }
+                WindowEvent::RedrawRequested => {
+                    self.drain_events();
+                    let mut pop_action = None;
+                    if let Some(ref mut win) = self.popover_win {
+                        win.render(|ctx, dark| {
+                            pop_action = render_popover(ctx, &self.state, dark);
+                        });
+                    }
+                    if let Some(act) = pop_action {
+                        self.dispatch_action(act);
+                        self.reconcile_windows(event_loop);
+                    }
+                    return;
+                }
+                other => {
+                    if let Some(ref mut win) = self.popover_win {
+                        let resp = win.egui_state.on_window_event(&win.window, &other);
+                        if resp.repaint {
+                            win.window.request_redraw();
+                        }
+                    }
+                    return;
+                }
+            }
+            return;
+        }
+
+        if self.main_win.as_ref().is_some_and(|w| w.id() == window_id) {
+            match event {
+                WindowEvent::CloseRequested => {
+                    // Hide/destroy main window back to tray without stopping relay or exiting tray.
+                    self.state.main_visible = false;
+                    self.reconcile_windows(event_loop);
+                }
+                WindowEvent::Resized(size) => {
+                    if let Some(ref mut win) = self.main_win {
+                        win.resize(size);
+                        let scale = win.window.scale_factor() as f32;
+                        if size.width > 0 && size.height > 0 && scale > 0.25 {
+                            self.state.prefs.window_size =
+                                Some([size.width as f32 / scale, size.height as f32 / scale]);
+                        }
+                    }
+                }
+                WindowEvent::RedrawRequested => {
+                    self.drain_events();
+                    let mut actions = Vec::new();
+                    let mut theme_changed = None;
+                    let mut port_changed = None;
+                    if let Some(ref mut win) = self.main_win {
+                        let picker = &self.picker;
+                        win.render(|ctx, dark| {
+                            let out = render_main_window(ctx, &mut self.state, dark, picker);
+                            actions = out.actions;
+                            theme_changed = out.theme_changed;
+                            port_changed = out.port_changed;
+                        });
+                    }
+                    let mut save_prefs = false;
+                    if let Some(pref) = theme_changed {
+                        self.state.prefs.theme = pref;
+                        if let Some(ref mut win) = self.main_win {
+                            win.apply_theme(pref, self.state.os_dark);
+                        }
+                        if let Some(ref mut win) = self.popover_win {
+                            win.apply_theme(pref, self.state.os_dark);
+                        }
+                        save_prefs = true;
+                    }
+                    if let Some(port) = port_changed {
+                        self.state.port = port;
+                        self.state.prefs.default_port = Some(port);
+                        save_prefs = true;
+                    }
+                    if save_prefs {
+                        let _ = self.state.prefs.save(&self.state.install_dir);
+                    }
+                    let had_actions = !actions.is_empty();
+                    for act in actions {
+                        self.dispatch_action(act);
+                    }
+                    if !actions_empty_or_changed(
+                        self.state.main_visible,
+                        self.state.popover_open,
+                        self.state.quit_requested,
+                        self.main_win.is_some(),
+                        self.popover_win.is_some(),
+                    ) {
+                        self.reconcile_windows(event_loop);
+                    } else if had_actions && let Some(ref win) = self.main_win {
+                        win.window.request_redraw();
+                    }
+                }
+                other => {
+                    if let Some(ref mut win) = self.main_win {
+                        let resp = win.egui_state.on_window_event(&win.window, &other);
+                        if resp.repaint {
+                            win.window.request_redraw();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.state.quit_requested {
+            self.reconcile_windows(event_loop);
+            return;
+        }
+        let interval = Duration::from_secs(self.state.poll_interval_secs());
+        let next_poll = self.last_poll + interval;
+        event_loop.set_control_flow(ControlFlow::WaitUntil(next_poll));
+    }
+}
+
+fn actions_empty_or_changed(
+    main_visible: bool,
+    popover_open: bool,
+    quit_requested: bool,
+    has_main: bool,
+    has_popover: bool,
+) -> bool {
+    !quit_requested && main_visible == has_main && popover_open == has_popover
 }
 
 fn run() -> Result<(), String> {
@@ -272,17 +689,16 @@ fn run() -> Result<(), String> {
     let cli_port = parse_cli_port();
     let os_dark = WindowsOsTheme::is_dark_mode();
     let state = AppState::new(dir.clone(), cli_port, prefs, os_dark);
-    let initial_size = state.prefs.effective_window_size();
     let initial_summary = state.tray_summary();
 
-    let egui_ctx_slot: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
-    let wake_ctx = egui_ctx_slot.clone();
+    let event_loop = EventLoop::<AppEvent>::with_user_event()
+        .build()
+        .map_err(|e| format!("Could not initialize the Windows event loop: {e}"))?;
+    let proxy = event_loop.create_proxy();
+
+    let wake_proxy = proxy.clone();
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-        if let Ok(guard) = wake_ctx.lock()
-            && let Some(ctx) = guard.as_ref()
-        {
-            ctx.request_repaint();
-        }
+        let _ = wake_proxy.send_event(AppEvent::Wake);
     });
 
     let tray = WindowsTray::start(initial_summary.icon, initial_summary.tooltip, wake.clone())
@@ -292,40 +708,23 @@ fn run() -> Result<(), String> {
     let _ = worker.send(WorkerCommand::Inspect);
     let _ = worker.send(WorkerCommand::RefreshProjectsBadge);
 
-    let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("ModelRelay")
-            .with_visible(false)
-            .with_inner_size(initial_size)
-            .with_min_inner_size(MIN_WINDOW_SIZE),
-        ..Default::default()
+    let mut app = TrayHostApp {
+        state,
+        tray: Some(tray),
+        worker,
+        picker: RfdFilePicker,
+        proxy,
+        _instance_guard: instance_guard,
+        main_win: None,
+        popover_win: None,
+        last_poll: Instant::now(),
+        last_icon_state: None,
+        pending_focus_main: false,
     };
 
-    eframe::run_native(
-        "ModelRelay",
-        native_options,
-        Box::new(move |cc| {
-            if let Ok(mut guard) = egui_ctx_slot.lock() {
-                *guard = Some(cc.egui_ctx.clone());
-            }
-            let dark = theme::apply_theme(&cc.egui_ctx, state.prefs.theme, state.os_dark);
-            Ok(Box::new(CompanionApp {
-                state,
-                tray,
-                worker,
-                picker: RfdFilePicker,
-                _instance_guard: instance_guard,
-                dark,
-                was_main_visible: false,
-                was_popover_open: false,
-                popover_opened_at: None,
-                popover_saw_focus: false,
-                last_poll: Instant::now(),
-                last_icon_state: None,
-            }))
-        }),
-    )
-    .map_err(|e| format!("Could not initialize the ModelRelay desktop UI renderer: {e}"))
+    event_loop
+        .run_app(&mut app)
+        .map_err(|e| format!("ModelRelay desktop event loop exited with error: {e}"))
 }
 
 fn main() -> ExitCode {

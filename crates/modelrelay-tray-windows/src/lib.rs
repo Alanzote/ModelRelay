@@ -83,19 +83,29 @@ mod imp {
 
     static TASKBAR_MSG: AtomicU32 = AtomicU32::new(0);
     static FOCUS_MSG: AtomicU32 = AtomicU32::new(0);
+    static LAST_DBLCLK_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static SHARED: OnceLock<Mutex<Option<SharedTrayState>>> = OnceLock::new();
+
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    }
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain([0]).collect()
     }
 
     fn emit_event(ev: TrayEvent) {
-        if let Some(lock) = SHARED.get()
-            && let Ok(guard) = lock.lock()
-            && let Some(state) = guard.as_ref()
-        {
-            let _ = state.events.send(ev);
-            (state.wake)();
+        let target = SHARED.get().and_then(|lock| {
+            let guard = lock.lock().ok()?;
+            let state = guard.as_ref()?;
+            Some((state.events.clone(), state.wake.clone()))
+        });
+        if let Some((tx, wake)) = target {
+            let _ = tx.send(ev);
+            wake();
         }
     }
 
@@ -242,11 +252,13 @@ mod imp {
         unsafe {
             let taskbar = TASKBAR_MSG.load(Ordering::Relaxed);
             if taskbar != 0 && msg == taskbar {
-                if let Some(lock) = SHARED.get()
-                    && let Ok(guard) = lock.lock()
-                    && let Some(state) = guard.as_ref()
-                {
-                    let _ = apply_notify_icon(hwnd, NIM_ADD, state.icon, &state.tooltip);
+                let snap = SHARED.get().and_then(|lock| {
+                    let guard = lock.lock().ok()?;
+                    let state = guard.as_ref()?;
+                    Some((state.icon, state.tooltip.clone()))
+                });
+                if let Some((icon, tooltip)) = snap {
+                    let _ = apply_notify_icon(hwnd, NIM_ADD, icon, &tooltip);
                 }
                 emit_event(TrayEvent::TaskbarRestored);
                 return 0;
@@ -257,14 +269,24 @@ mod imp {
                 return 0;
             }
             if msg == WM_TRAY_ICON {
+                // Under NOTIFYICON_VERSION_4, Windows delivers WM_LBUTTONUP followed immediately
+                // by NIN_SELECT (and WM_RBUTTONUP followed by WM_CONTEXTMENU). Handle ONLY the
+                // canonical v4 notifications so a single click never double-fires open+close.
                 let code = (lparam & 0xFFFF) as u32;
                 match code {
-                    WM_LBUTTONDBLCLK => emit_event(TrayEvent::DoubleClick),
-                    NIN_SELECT | NIN_KEYSELECT | WM_LBUTTONUP => {
-                        let anchor = query_anchor(hwnd, wparam);
-                        emit_event(TrayEvent::LeftClick(anchor));
+                    WM_LBUTTONDBLCLK => {
+                        LAST_DBLCLK_MS.store(now_ms(), Ordering::Relaxed);
+                        emit_event(TrayEvent::DoubleClick);
                     }
-                    WM_CONTEXTMENU | WM_RBUTTONUP => {
+                    NIN_SELECT | NIN_KEYSELECT => {
+                        let since_dbl =
+                            now_ms().saturating_sub(LAST_DBLCLK_MS.load(Ordering::Relaxed));
+                        if since_dbl > 400 {
+                            let anchor = query_anchor(hwnd, wparam);
+                            emit_event(TrayEvent::LeftClick(anchor));
+                        }
+                    }
+                    WM_CONTEXTMENU => {
                         let anchor = query_anchor(hwnd, wparam);
                         emit_event(TrayEvent::RightClick(anchor));
                     }
@@ -273,11 +295,13 @@ mod imp {
                 return 0;
             }
             if msg == WM_TRAY_UPDATE {
-                if let Some(lock) = SHARED.get()
-                    && let Ok(guard) = lock.lock()
-                    && let Some(state) = guard.as_ref()
-                {
-                    let _ = apply_notify_icon(hwnd, NIM_MODIFY, state.icon, &state.tooltip);
+                let snap = SHARED.get().and_then(|lock| {
+                    let guard = lock.lock().ok()?;
+                    let state = guard.as_ref()?;
+                    Some((state.icon, state.tooltip.clone()))
+                });
+                if let Some((icon, tooltip)) = snap {
+                    let _ = apply_notify_icon(hwnd, NIM_MODIFY, icon, &tooltip);
                 }
                 return 0;
             }

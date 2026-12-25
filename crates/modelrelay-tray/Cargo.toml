@@ -9,14 +9,21 @@ name = "modelrelay-tray"
 path = "src/main.rs"
 
 [dependencies]
-eframe.workspace = true
 egui.workspace = true
+egui-winit.workspace = true
+egui_glow.workspace = true
+glow.workspace = true
+glutin.workspace = true
+glutin-winit.workspace = true
 modelrelay-core.workspace = true
 modelrelay-tray-platform.workspace = true
 modelrelay-tray-windows.workspace = true
 modelrelay-ui.workspace = true
+raw-window-handle.workspace = true
+winit.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
 ] }
