@@ -1294,13 +1294,15 @@ fn resolve_worktree_root(
     })
 }
 
-fn inline_brief(s: &State, i: usize) -> String {
+fn inline_brief(s: &State, i: usize, main_repo: &Path) -> String {
     let t = scope::effective_task(s, i);
     let hash = s.skill(i);
     let reference = s.assignment(i);
     let route = s.expected_route(i);
     let is_wt = s.records[i].is_worktree();
     let sync_req = is_wt && needs_worktree_sync(s);
+    let main_display = main_repo.to_string_lossy();
+    let main_display = main_display.strip_prefix(r"\\?\").unwrap_or(&main_display);
     let ops = t
         .operations
         .iter()
@@ -1339,10 +1341,9 @@ fn inline_brief(s: &State, i: usize) -> String {
                     .to_owned(),
             );
         }
-        lines.push(
-            "isolation: worktree. Edit and run checks strictly inside your linked worktree and pass your worktree path on mr_submit. Never edit the main checkout."
-                .to_owned(),
-        );
+        lines.push(format!(
+            "isolation: worktree. Main repo: {main_display}. Edit and run checks strictly inside your linked worktree and pass your worktree path on mr_submit. Never edit the main checkout."
+        ));
     } else {
         lines.push(format!(
             "Call mr_status for batch {} before edits. No checkout mutation until every readOnly sibling has settled.",
@@ -1896,7 +1897,7 @@ fn validate_worker_skill_hash(
     }
 }
 
-fn build_dispatch_brief(s: &State, i: usize) -> DispatchBrief {
+fn build_dispatch_brief(s: &State, i: usize, main_repo: &Path) -> DispatchBrief {
     let is_wt = s.records[i].is_worktree();
     DispatchBrief {
         role: "developer",
@@ -1906,7 +1907,7 @@ fn build_dispatch_brief(s: &State, i: usize) -> DispatchBrief {
         isolation: if is_wt { "worktree" } else { "shared" },
         route_override: s.plan.tasks[i].route_override.clone(),
         sync_worktree_required: is_wt && needs_worktree_sync(s),
-        brief: inline_brief(s, i),
+        brief: inline_brief(s, i, main_repo),
     }
 }
 
@@ -2005,7 +2006,7 @@ fn reserve_one(
         f.sync_all().map_err(|_| "storage")?;
     }
     let reference = s.assignment(i);
-    let dispatch = build_dispatch_brief(s, i);
+    let dispatch = build_dispatch_brief(s, i, &db.project);
     let item = ActivatedAssignment {
         assignment: reference,
         read_only: s.plan.tasks[i].read_only,
@@ -2598,7 +2599,7 @@ pub fn replace_pre_ready(
     }
     let old_deleted = old_permit_path.as_ref().map(|p| fs::remove_file(p).is_ok());
 
-    let dispatch = build_dispatch_brief(&s, i);
+    let dispatch = build_dispatch_brief(&s, i, &db.project);
     let pf_string = new_permit_path.map(|p| p.to_string_lossy().into_owned());
     let item = ActivatedAssignment {
         assignment: s.assignment(i),
