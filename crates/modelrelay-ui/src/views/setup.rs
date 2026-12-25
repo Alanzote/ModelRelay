@@ -220,6 +220,16 @@ fn render_step1(
                 state.setup.desktop_sha256.clear();
             }
         });
+        let desktop_preset = state
+            .settings
+            .backend_schema
+            .as_ref()
+            .and_then(|s| s.desktop_preset.clone());
+        let default_ep = state
+            .settings
+            .backend_schema
+            .as_ref()
+            .and_then(|s| s.default_endpoint);
         let supports_desktop = state
             .settings
             .backend_schema
@@ -238,12 +248,42 @@ fn render_step1(
             ui.horizontal(|ui| {
                 ui.checkbox(
                     &mut state.setup.desktop_enabled,
-                    "Optional: let ModelRelay launch local backend app",
+                    "Optional: auto-start & stop local backend app",
                 );
-                if state.setup.desktop_enabled {
+                if let Some(ref preset) = desktop_preset
+                    && widgets::action_button(
+                        ui,
+                        Icon::Search,
+                        "Auto-Detect",
+                        ButtonTone::Default,
+                        true,
+                        pal,
+                    )
+                    .on_hover_text(
+                        "Automatically find the backend app and CLI and fill in auto-start/stop settings",
+                    )
+                    .clicked()
+                {
+                    let ep = state
+                        .setup
+                        .endpoint_text
+                        .trim()
+                        .parse::<SocketAddr>()
+                        .ok()
+                        .or(default_ep);
+                    actions.push(UiAction::Enqueue(WorkerCommand::AutoDetectDesktop {
+                        preset: preset.clone(),
+                        endpoint: ep,
+                        for_setup: true,
+                    }));
+                }
+            });
+            if state.setup.desktop_enabled {
+                ui.horizontal(|ui| {
+                    ui.label("App executable:");
                     ui.add(
                         egui::TextEdit::singleline(&mut state.setup.desktop_image)
-                            .desired_width(240.0),
+                            .desired_width(280.0),
                     );
                     if widgets::action_button(
                         ui,
@@ -262,8 +302,15 @@ fn render_step1(
                             target: HashTarget::SetupDesktop,
                         }));
                     }
-                }
-            });
+                });
+            }
+            if let Some((ok, ref msg)) = state.setup.desktop_detect_msg {
+                ui.label(
+                    RichText::new(msg)
+                        .color(if ok { pal.running } else { pal.error })
+                        .size(12.0),
+                );
+            }
         }
 
         ui.add_space(8.0);

@@ -355,6 +355,7 @@ mod tests {
         let schema = SettingsSchemaReply {
             default_endpoint: None,
             supports_local_desktop: false,
+            desktop_preset: None,
             sections: vec![SettingsSection {
                 id: "load".into(),
                 title: "Load Parameters".into(),

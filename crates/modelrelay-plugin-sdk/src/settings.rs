@@ -4,6 +4,33 @@
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopServicePreset {
+    pub status_args: Vec<String>,
+    pub start_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_args: Vec<String>,
+}
+
+/// Optional read-only auto-detection hints advertised by a backend plugin so the UI can
+/// locate and SHA-256 hash a local desktop backend + probe CLI without hardcoding vendors.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopAutoConfigSpec {
+    pub image_candidates: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probe_candidates: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probe_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<DesktopServicePreset>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsSchemaReply {
@@ -11,6 +38,8 @@ pub struct SettingsSchemaReply {
     pub default_endpoint: Option<SocketAddr>,
     #[serde(default)]
     pub supports_local_desktop: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_preset: Option<DesktopAutoConfigSpec>,
     pub sections: Vec<SettingsSection>,
 }
 

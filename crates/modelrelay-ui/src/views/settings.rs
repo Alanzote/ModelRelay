@@ -697,6 +697,11 @@ fn render_backend_desktop(
         .backend_schema
         .as_ref()
         .and_then(|s| s.default_endpoint);
+    let plugin_desktop_preset = state
+        .settings
+        .backend_schema
+        .as_ref()
+        .and_then(|s| s.desktop_preset.clone());
     let plugin_supports_desktop = state
         .settings
         .backend_schema
@@ -883,14 +888,52 @@ fn render_backend_desktop(
                 );
                 ui.add_space(4.0);
             }
-            if ui
-                .checkbox(
-                    &mut state.settings.desktop_enabled,
-                    "Auto-launch local backend app on Start",
-                )
-                .changed()
-            {
-                state.settings.dirty = true;
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(
+                        &mut state.settings.desktop_enabled,
+                        "Auto-launch local backend app on Start",
+                    )
+                    .changed()
+                {
+                    state.settings.dirty = true;
+                }
+                if let Some(ref preset) = plugin_desktop_preset {
+                    ui.add_space(10.0);
+                    if widgets::action_button(
+                        ui,
+                        Icon::Search,
+                        "Auto-Detect",
+                        ButtonTone::Primary,
+                        true,
+                        pal,
+                    )
+                    .on_hover_text(
+                        "Locate the backend app and CLI automatically, compute digests, and fill in launch/stop settings",
+                    )
+                    .clicked()
+                    {
+                        let ep = state
+                            .settings
+                            .endpoint_text
+                            .trim()
+                            .parse::<SocketAddr>()
+                            .ok()
+                            .or(plugin_default_ep);
+                        actions.push(UiAction::Enqueue(WorkerCommand::AutoDetectDesktop {
+                            preset: preset.clone(),
+                            endpoint: ep,
+                            for_setup: false,
+                        }));
+                    }
+                }
+            });
+            if let Some((ok, ref msg)) = state.settings.desktop_detect_msg {
+                ui.label(
+                    RichText::new(msg)
+                        .color(if ok { pal.running } else { pal.error })
+                        .size(12.0),
+                );
             }
             if state.settings.desktop_enabled {
                 ui.add_space(4.0);
@@ -1011,6 +1054,54 @@ fn render_backend_desktop(
                             state.settings.dirty = true;
                         }
                     });
+                    ui.add_space(4.0);
+                    Grid::new("settings_desktop_service_grid")
+                        .num_columns(2)
+                        .spacing([10.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label("Service status args:");
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(
+                                        &mut state.settings.desktop_service_status,
+                                    )
+                                    .desired_width(300.0)
+                                    .hint_text("optional CLI status command"),
+                                )
+                                .changed()
+                            {
+                                state.settings.dirty = true;
+                            }
+                            ui.end_row();
+                            ui.label("Service start args:");
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(
+                                        &mut state.settings.desktop_service_start,
+                                    )
+                                    .desired_width(300.0)
+                                    .hint_text("optional CLI server start command"),
+                                )
+                                .changed()
+                            {
+                                state.settings.dirty = true;
+                            }
+                            ui.end_row();
+                            ui.label("Service stop args:");
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(
+                                        &mut state.settings.desktop_service_stop,
+                                    )
+                                    .desired_width(300.0)
+                                    .hint_text("optional CLI server stop command"),
+                                )
+                                .changed()
+                            {
+                                state.settings.dirty = true;
+                            }
+                            ui.end_row();
+                        });
                 }
             }
         });

@@ -217,6 +217,7 @@ impl ProviderPlugin for OpenCodeProvider {
         Ok(SettingsSchemaReply {
             default_endpoint: None,
             supports_local_desktop: false,
+            desktop_preset: None,
             sections: vec![SettingsSection {
                 id: self.id().into(),
                 title: "OpenCode Provider & MCP".into(),

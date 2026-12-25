@@ -28,7 +28,7 @@ use modelrelay_ops::{
 };
 use modelrelay_plugin_sdk::{
     backend::{DiscoveredModel, StarterPreset},
-    settings::SettingsSchemaReply,
+    settings::{DesktopAutoConfigSpec, SettingsSchemaReply},
 };
 use modelrelay_tray_platform::{TrayAnchor, TrayEvent, TrayIconState};
 use serde_json::{Map, Value, value::RawValue};
@@ -314,6 +314,7 @@ pub struct SettingsState {
     pub desktop_service_status: String,
     pub desktop_service_start: String,
     pub desktop_service_stop: String,
+    pub desktop_detect_msg: Option<(bool, String)>,
     // Backend declarative settings_schema
     pub backend_schema: Option<SettingsSchemaReply>,
     pub show_advanced_schema: bool,
@@ -369,6 +370,7 @@ impl Default for SettingsState {
             desktop_service_status: String::new(),
             desktop_service_start: String::new(),
             desktop_service_stop: String::new(),
+            desktop_detect_msg: None,
             backend_schema: None,
             show_advanced_schema: false,
             pending_plan: None,
@@ -608,6 +610,16 @@ pub struct SetupWizardState {
     pub desktop_enabled: bool,
     pub desktop_image: String,
     pub desktop_sha256: String,
+    pub desktop_launch_args: String,
+    pub desktop_close_enabled: bool,
+    pub desktop_window_class: String,
+    pub desktop_probe_image: String,
+    pub desktop_probe_sha256: String,
+    pub desktop_probe_args: String,
+    pub desktop_service_status: String,
+    pub desktop_service_start: String,
+    pub desktop_service_stop: String,
+    pub desktop_detect_msg: Option<(bool, String)>,
     pub discovered_models: Vec<DiscoveredModel>,
     pub model_key: String,
     pub discovery_msg: Option<(bool, String)>,
@@ -640,6 +652,16 @@ impl Default for SetupWizardState {
             desktop_enabled: false,
             desktop_image: String::new(),
             desktop_sha256: String::new(),
+            desktop_launch_args: String::new(),
+            desktop_close_enabled: false,
+            desktop_window_class: String::new(),
+            desktop_probe_image: String::new(),
+            desktop_probe_sha256: String::new(),
+            desktop_probe_args: String::new(),
+            desktop_service_status: String::new(),
+            desktop_service_start: String::new(),
+            desktop_service_stop: String::new(),
+            desktop_detect_msg: None,
             discovered_models: Vec::new(),
             model_key: String::new(),
             discovery_msg: None,
@@ -768,11 +790,57 @@ impl SetupWizardState {
             && self.desktop_enabled
             && !self.desktop_image.trim().is_empty()
         {
+            let launch_args: Vec<String> = self
+                .desktop_launch_args
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
+            let close = if self.desktop_close_enabled && !self.desktop_probe_image.trim().is_empty()
+            {
+                let service = if !self.desktop_service_status.trim().is_empty()
+                    && !self.desktop_service_start.trim().is_empty()
+                {
+                    let stop: Vec<String> = self
+                        .desktop_service_stop
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect();
+                    Some(ServicePolicyDoc {
+                        status_args: self
+                            .desktop_service_status
+                            .split_whitespace()
+                            .map(str::to_owned)
+                            .collect(),
+                        start_args: self
+                            .desktop_service_start
+                            .split_whitespace()
+                            .map(str::to_owned)
+                            .collect(),
+                        stop_args: (!stop.is_empty()).then_some(stop),
+                    })
+                } else {
+                    None
+                };
+                Some(ClosePolicyDoc {
+                    window_class: (!self.desktop_window_class.trim().is_empty())
+                        .then(|| self.desktop_window_class.trim().to_owned()),
+                    service,
+                    probe_image: PathBuf::from(self.desktop_probe_image.trim()),
+                    probe_sha256: self.desktop_probe_sha256.trim().to_owned(),
+                    probe_args: self
+                        .desktop_probe_args
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect(),
+                })
+            } else {
+                None
+            };
             Some(DesktopPolicyDoc {
                 image: PathBuf::from(self.desktop_image.trim()),
                 sha256: self.desktop_sha256.trim().to_owned(),
-                launch_args: Vec::new(),
-                close: None,
+                launch_args,
+                close,
             })
         } else {
             None
@@ -826,6 +894,11 @@ pub enum WorkerCommand {
     HashExecutable {
         path: PathBuf,
         target: HashTarget,
+    },
+    AutoDetectDesktop {
+        preset: DesktopAutoConfigSpec,
+        endpoint: Option<SocketAddr>,
+        for_setup: bool,
     },
     PlanConfig {
         relay: RelayConfigDoc,
@@ -882,6 +955,20 @@ pub enum HashTarget {
     SetupDesktop,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetectedDesktopConfig {
+    pub image: PathBuf,
+    pub sha256: String,
+    pub launch_args: String,
+    pub window_class: String,
+    pub probe_image: Option<PathBuf>,
+    pub probe_sha256: Option<String>,
+    pub probe_args: String,
+    pub service_status: String,
+    pub service_start: String,
+    pub service_stop: String,
+}
+
 /// Completion messages returned asynchronously from the background worker.
 #[derive(Clone, Debug)]
 pub enum WorkerEvent {
@@ -918,6 +1005,10 @@ pub enum WorkerEvent {
         target: HashTarget,
         path: PathBuf,
         result: Result<String, String>,
+    },
+    DesktopAutoDetected {
+        for_setup: bool,
+        result: Result<DetectedDesktopConfig, String>,
     },
     ConfigPlanned {
         for_setup: bool,
@@ -1585,6 +1676,58 @@ impl AppState {
                     }
                 }
             }
+            WorkerEvent::DesktopAutoDetected { for_setup, result } => match result {
+                Ok(det) => {
+                    let has_probe = det.probe_image.is_some();
+                    let msg = if has_probe {
+                        "Auto-detected local backend app and CLI with verified digests.".to_owned()
+                    } else {
+                        "Auto-detected local backend app (probe CLI not found in default path)."
+                            .to_owned()
+                    };
+                    if for_setup {
+                        self.setup.desktop_enabled = true;
+                        self.setup.desktop_image = det.image.display().to_string();
+                        self.setup.desktop_sha256 = det.sha256;
+                        self.setup.desktop_launch_args = det.launch_args;
+                        self.setup.desktop_window_class = det.window_class;
+                        if let (Some(pi), Some(ps)) = (det.probe_image, det.probe_sha256) {
+                            self.setup.desktop_close_enabled = true;
+                            self.setup.desktop_probe_image = pi.display().to_string();
+                            self.setup.desktop_probe_sha256 = ps;
+                            self.setup.desktop_probe_args = det.probe_args;
+                            self.setup.desktop_service_status = det.service_status;
+                            self.setup.desktop_service_start = det.service_start;
+                            self.setup.desktop_service_stop = det.service_stop;
+                        }
+                        self.setup.desktop_detect_msg = Some((true, msg));
+                    } else {
+                        self.settings.desktop_enabled = true;
+                        self.settings.desktop_image = det.image.display().to_string();
+                        self.settings.desktop_sha256 = det.sha256;
+                        self.settings.desktop_launch_args = det.launch_args;
+                        self.settings.desktop_window_class = det.window_class;
+                        if let (Some(pi), Some(ps)) = (det.probe_image, det.probe_sha256) {
+                            self.settings.desktop_close_enabled = true;
+                            self.settings.desktop_probe_image = pi.display().to_string();
+                            self.settings.desktop_probe_sha256 = ps;
+                            self.settings.desktop_probe_args = det.probe_args;
+                            self.settings.desktop_service_status = det.service_status;
+                            self.settings.desktop_service_start = det.service_start;
+                            self.settings.desktop_service_stop = det.service_stop;
+                        }
+                        self.settings.dirty = true;
+                        self.settings.desktop_detect_msg = Some((true, msg));
+                    }
+                }
+                Err(e) => {
+                    if for_setup {
+                        self.setup.desktop_detect_msg = Some((false, e));
+                    } else {
+                        self.settings.desktop_detect_msg = Some((false, e));
+                    }
+                }
+            },
             WorkerEvent::ConfigPlanned { for_setup, result } => {
                 if for_setup {
                     match result {

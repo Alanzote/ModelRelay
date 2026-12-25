@@ -3,7 +3,9 @@
 //! Runs all named-pipe IPC, lifecycle mutations, plugin queries (`settings_schema`,
 //! `discover_models`, `starter_presets`), transactional `modelrelay-ops` commands,
 //! offline diagnostics/log reads, and one-time hostname resolution off the UI thread.
-use crate::state::{LifecycleOp, ProjectsBadge, RelaySnapshot, WorkerCommand, WorkerEvent};
+use crate::state::{
+    DetectedDesktopConfig, LifecycleOp, ProjectsBadge, RelaySnapshot, WorkerCommand, WorkerEvent,
+};
 use modelrelay_core::{
     Error, Result,
     control::{self, Diagnostics as DiagOp},
@@ -17,7 +19,7 @@ use modelrelay_plugin_sdk::{
         DiscoverModelsParams, DiscoverModelsReply, DiscoveredModel, StarterPreset,
         StarterPresetsReply,
     },
-    settings::SettingsSchemaReply,
+    settings::{DesktopAutoConfigSpec, SettingsSchemaReply},
 };
 use std::{
     fs,
@@ -296,6 +298,14 @@ async fn handle_command(install_dir: &Path, cmd: WorkerCommand) -> WorkerEvent {
                 path,
                 result,
             }
+        }
+        WorkerCommand::AutoDetectDesktop {
+            preset,
+            endpoint,
+            for_setup,
+        } => {
+            let result = auto_detect_desktop(&preset, endpoint);
+            WorkerEvent::DesktopAutoDetected { for_setup, result }
         }
         WorkerCommand::PlanConfig {
             relay,
@@ -631,9 +641,115 @@ fn scan_projects_badge(install_dir: &Path) -> ProjectsBadge {
     badge
 }
 
+fn expand_allowed_candidate(template: &str) -> Option<PathBuf> {
+    let trimmed = template.trim();
+    let prefixes = [
+        ("%LOCALAPPDATA%\\", "LOCALAPPDATA"),
+        ("%USERPROFILE%\\", "USERPROFILE"),
+        ("%ProgramFiles%\\", "ProgramFiles"),
+        ("%ProgramFiles(x86)%\\", "ProgramFiles(x86)"),
+    ];
+    for (prefix, var) in prefixes {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let base = PathBuf::from(std::env::var_os(var)?);
+            let rel = Path::new(rest);
+            if rel.is_absolute()
+                || rel.components().any(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::ParentDir
+                            | std::path::Component::RootDir
+                            | std::path::Component::Prefix(_)
+                    )
+                })
+            {
+                return None;
+            }
+            let full = base.join(rel);
+            let meta = fs::symlink_metadata(&full).ok()?;
+            if meta.file_type().is_file() && !meta.file_type().is_symlink() {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
+fn auto_detect_desktop(
+    preset: &DesktopAutoConfigSpec,
+    endpoint: Option<SocketAddr>,
+) -> std::result::Result<DetectedDesktopConfig, String> {
+    let image = preset
+        .image_candidates
+        .iter()
+        .find_map(|c| expand_allowed_candidate(c))
+        .ok_or_else(|| {
+            "Could not find the backend app in its default install folder. Use Browse… to pick the executable."
+                .to_owned()
+        })?;
+    let sha256 = executable_hash(&image)
+        .map_err(|e| format!("Could not hash {}: {e:?}", image.display()))?;
+
+    let probe_image = preset
+        .probe_candidates
+        .iter()
+        .find_map(|c| expand_allowed_candidate(c));
+    let probe_sha256 = match &probe_image {
+        Some(p) => {
+            Some(executable_hash(p).map_err(|e| format!("Could not hash {}: {e:?}", p.display()))?)
+        }
+        None => None,
+    };
+
+    let host = endpoint
+        .map(|e| e.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_owned());
+    let port = endpoint.map(|e| e.port().to_string()).unwrap_or_default();
+    let subst = |args: &[String]| -> String {
+        args.iter()
+            .map(|a| a.replace("{host}", &host).replace("{port}", &port))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    let (service_status, service_start, service_stop) = match &preset.service {
+        Some(svc) => (
+            subst(&svc.status_args),
+            subst(&svc.start_args),
+            subst(&svc.stop_args),
+        ),
+        None => (String::new(), String::new(), String::new()),
+    };
+
+    Ok(DetectedDesktopConfig {
+        image,
+        sha256,
+        launch_args: preset.launch_args.join(" "),
+        window_class: preset.window_class.clone().unwrap_or_default(),
+        probe_image,
+        probe_sha256,
+        probe_args: preset.probe_args.join(" "),
+        service_status,
+        service_start,
+        service_stop,
+    })
+}
+
 fn format_op_error(label: &str, err: Error, detail: Option<&str>) -> String {
     match detail.map(str::trim).filter(|d| !d.is_empty()) {
         Some(d) => format!("{label} failed ({err:?}): {d}"),
         None => format!("{label} failed ({err:?}). Check modelrelay logs or run Doctor."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_allowed_candidate_rejects_traversal_and_unknown_prefixes() {
+        assert!(expand_allowed_candidate(r"C:\Windows\System32\cmd.exe").is_none());
+        assert!(expand_allowed_candidate(r"%LOCALAPPDATA%\..\Windows\System32\cmd.exe").is_none());
+        assert!(expand_allowed_candidate(r"%TEMP%\foo.exe").is_none());
     }
 }

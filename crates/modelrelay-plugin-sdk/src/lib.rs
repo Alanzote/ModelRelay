@@ -99,6 +99,7 @@ mod tests {
         let schema = SettingsSchemaReply {
             default_endpoint: Some("127.0.0.1:8080".parse().unwrap()),
             supports_local_desktop: true,
+            desktop_preset: None,
             sections: vec![SettingsSection {
                 id: "load".into(),
                 title: "Load settings".into(),

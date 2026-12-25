@@ -5,7 +5,10 @@ use modelrelay_plugin_sdk::{
         DiscoverModelsParams, DiscoverModelsReply, DiscoveredModel, StarterPreset,
         StarterPresetsReply, StarterProfileSpec, StarterRoleSpec, StarterRouteSpec,
     },
-    settings::{FieldKind, SettingField, SettingsSchemaReply, SettingsSection},
+    settings::{
+        DesktopAutoConfigSpec, DesktopServicePreset, FieldKind, SettingField, SettingsSchemaReply,
+        SettingsSection,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -111,6 +114,28 @@ fn schema() -> SettingsSchemaReply {
     SettingsSchemaReply {
         default_endpoint: Some(SocketAddr::from(([127, 0, 0, 1], 1234))),
         supports_local_desktop: true,
+        desktop_preset: Some(DesktopAutoConfigSpec {
+            image_candidates: vec![
+                r"%LOCALAPPDATA%\Programs\LM Studio\LM Studio.exe".into(),
+                r"%ProgramFiles%\LM Studio\LM Studio.exe".into(),
+            ],
+            launch_args: vec!["--run-as-service".into()],
+            window_class: Some("Chrome_WidgetWin_1".into()),
+            probe_candidates: vec![r"%USERPROFILE%\.lmstudio\bin\lms.exe".into()],
+            probe_args: vec!["ps".into(), "--json".into()],
+            service: Some(DesktopServicePreset {
+                status_args: vec!["daemon".into(), "status".into(), "--json".into()],
+                start_args: vec![
+                    "server".into(),
+                    "start".into(),
+                    "--bind".into(),
+                    "{host}".into(),
+                    "--port".into(),
+                    "{port}".into(),
+                ],
+                stop_args: vec!["server".into(), "stop".into()],
+            }),
+        }),
         sections: vec![
             SettingsSection {
                 id: "load".into(),

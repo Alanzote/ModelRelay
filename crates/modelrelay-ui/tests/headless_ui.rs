@@ -133,6 +133,7 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
     state.settings.backend_schema = Some(SettingsSchemaReply {
         default_endpoint: Some("127.0.0.1:8080".parse().unwrap()),
         supports_local_desktop: true,
+        desktop_preset: None,
         sections: vec![SettingsSection {
             id: "s1".into(),
             title: "Engine".into(),
