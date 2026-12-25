@@ -1,10 +1,11 @@
-use super::{Error, File, Path, PathBuf, Result, Write, write_receipt};
-use crate::recovery::{Stage, history_hash};
+use super::{Error, File, Path, PathBuf, Result, write_receipt};
+use crate::{
+    logging::{self, LogLevel},
+    recovery::{Stage, history_hash},
+};
 use std::{
     io::{BufRead, BufReader, Read, Seek},
     os::windows::fs::OpenOptionsExt,
-    sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub(super) struct Pending {
@@ -70,56 +71,48 @@ fn validate(input: impl Read, header: &str) -> Result<()> {
     unreachable!()
 }
 
-static LOG: OnceLock<File> = OnceLock::new();
-fn now() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-}
 pub(super) fn init(base: &Path) -> Result<()> {
-    let path = base.join(format!("operator-{}-{}.log", now(), std::process::id()));
-    LOG.set(File::create_new(path).map_err(|_| Error::File)?)
-        .map_err(|_| Error::File)?;
-    std::panic::set_hook(Box::new(|info| {
-        if let Some(loc) = info.location() {
-            record(&format!("panic {}:{}", loc.file(), loc.line()));
-        } else {
-            event("panic")
-        }
-    }));
+    logging::init(base)?;
     event("startup");
     Ok(())
 }
-fn record(code: &str) {
-    if let Some(mut f) = LOG.get() {
-        let _ = f
-            .write_all(format!("{} {code}\n", now()).as_bytes())
-            .and_then(|_| f.sync_data());
-    }
-}
+
 pub(crate) fn event(code: &'static str) {
-    record(code)
-}
-pub(crate) fn blocked(reason: crate::control::BlockReason, detail: Option<&str>) {
-    if LOG.get().is_some() {
-        match detail.and_then(crate::ipc::sanitize_detail) {
-            Some(d) => record(&format!("blocked_{reason:?} {d}")),
-            None => record(&format!("blocked_{reason:?}")),
+    let (level, component) = match code {
+        "control_failure" => (LogLevel::Error, "control"),
+        "interrupt" | "client_disconnected" | "recovery_requires_service_reset" => {
+            (LogLevel::Warn, "operator")
         }
-    }
+        "cancellation_settled" => (LogLevel::Info, "scheduler"),
+        _ => (LogLevel::Info, "operator"),
+    };
+    logging::emit(level, component, code, None);
 }
+
+pub(crate) fn blocked(reason: crate::control::BlockReason, detail: Option<&str>) {
+    logging::emit_reason(
+        LogLevel::Error,
+        "scheduler",
+        "blocked",
+        &format!("{reason:?}"),
+        detail,
+    );
+}
+
 pub(crate) fn preflight_failed(detail: Option<&str>) {
-    if LOG.get().is_some()
-        && let Some(d) = detail.and_then(crate::ipc::sanitize_detail)
-    {
-        record(&format!("preflight_failed {d}"));
-    }
+    logging::emit(LogLevel::Error, "operator", "preflight_failed", detail);
 }
+
 pub(super) fn finish(result: &Result<()>) {
     match result {
         Ok(()) => event("exit_ok"),
-        Err(e) => record(&format!("exit_{e:?}")),
+        Err(e) => logging::emit_reason(
+            LogLevel::Error,
+            "operator",
+            "exit_error",
+            &format!("{e:?}"),
+            None,
+        ),
     }
 }
 

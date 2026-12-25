@@ -657,6 +657,7 @@ impl Simulation {
         let address = self.address()?;
         let control = Control::start(self.scheduler.clone(), address)?;
         let root = if let Some((root, mut launch)) = operator {
+            crate::logging::set_run_id(&control.id);
             launch.ready().await?;
             crate::live::diagnostic("ready");
             Some((root, launch.1))

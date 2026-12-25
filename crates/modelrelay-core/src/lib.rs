@@ -5,6 +5,7 @@ mod diagnostics;
 pub use modelrelay_monitor as hardware;
 mod ipc;
 pub mod live;
+pub mod logging;
 pub mod plugin_host;
 pub mod proxy;
 mod recovery;

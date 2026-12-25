@@ -1171,5 +1171,145 @@ class V34Phase3bWorktreeAcceptance(unittest.TestCase):
         self.assertEqual((self.repo / "src.txt").read_text(encoding="utf-8"), "v0\n")
 
 
+class V34Phase4LoggingAcceptance(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir="local")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.cli = skills_cli.package(self.root / "portable", binary=CLI)
+        self.logs_dir = self.cli.parent / "logs"
+
+    def run_cli(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [str(self.cli), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+
+    def test_modelrelay_logs_cli_filtering_tail_malformed_and_size_bound(self):
+        # Empty logs directory returns clean empty result.
+        empty = self.run_cli("logs", "--json")
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        empty_data = json.loads(empty.stdout)
+        self.assertIsNone(empty_data["file"])
+        self.assertEqual(empty_data["entries"], [])
+
+        # Populate two structured JSONL operator logs (older & newer) + one malformed line.
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        old_log = self.logs_dir / "operator-20260101T000001Z-100.jsonl"
+        new_log = self.logs_dir / "operator-20260102T000002Z-200.jsonl"
+        old_log.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "ts": "2026-01-01T00:00:01.000Z",
+                    "level": "info",
+                    "component": "operator",
+                    "event": "startup",
+                    "pid": 100,
+                    "run_id": "run-old",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        records = [
+            {
+                "schema": 1,
+                "ts": "2026-01-02T00:00:02.001Z",
+                "level": "debug",
+                "component": "proxy",
+                "event": "accept",
+                "pid": 200,
+                "run_id": "run-new",
+            },
+            {
+                "schema": 1,
+                "ts": "2026-01-02T00:00:02.100Z",
+                "level": "info",
+                "component": "operator",
+                "event": "ready",
+                "pid": 200,
+                "run_id": "run-new",
+            },
+            {
+                "schema": 1,
+                "ts": "2026-01-02T00:00:03.250Z",
+                "level": "warn",
+                "component": "operator",
+                "event": "client_disconnected",
+                "pid": 200,
+                "run_id": "run-new",
+            },
+            {
+                "schema": 1,
+                "ts": "2026-01-02T00:00:04.500Z",
+                "level": "error",
+                "component": "scheduler",
+                "event": "blocked",
+                "pid": 200,
+                "run_id": "run-new",
+                "reason": "QuiescenceUnverified",
+                "detail": "prediction config drift",
+            },
+        ]
+        new_log.write_text(
+            "\n".join(json.dumps(r) for r in records) + "\n{corrupt-json-line\n",
+            encoding="utf-8",
+        )
+
+        # Default selects newest log, counts malformed lines, preserves all 4 valid entries.
+        res = self.run_cli("logs", "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertTrue(data["file"].endswith("operator-20260102T000002Z-200.jsonl"))
+        self.assertEqual(len(data["available_files"]), 2)
+        self.assertEqual(data["total_parsed"], 4)
+        self.assertEqual(data["malformed_lines"], 1)
+        self.assertEqual(len(data["entries"]), 4)
+
+        # Filter by --level warn --component scheduler --run run-new --tail 1.
+        filt = self.run_cli(
+            "logs",
+            "--json",
+            "--level",
+            "warn",
+            "--component",
+            "scheduler",
+            "--run",
+            "run-new",
+            "--tail",
+            "1",
+        )
+        self.assertEqual(filt.returncode, 0, filt.stderr)
+        fdata = json.loads(filt.stdout)
+        self.assertEqual(len(fdata["entries"]), 1)
+        self.assertEqual(fdata["entries"][0]["event"], "blocked")
+        self.assertEqual(fdata["entries"][0]["reason"], "QuiescenceUnverified")
+
+        # Human-readable output includes structured fields and malformed summary.
+        text_res = self.run_cli("logs", "--level", "warn")
+        self.assertEqual(text_res.returncode, 0, text_res.stderr)
+        self.assertIn("client_disconnected", text_res.stdout)
+        self.assertIn("QuiescenceUnverified", text_res.stdout)
+        self.assertIn("1 malformed lines skipped", text_res.stdout)
+
+        # Explicit --file reads older log cleanly.
+        old_res = self.run_cli("logs", "--json", "--file", str(old_log))
+        self.assertEqual(old_res.returncode, 0, old_res.stderr)
+        odata = json.loads(old_res.stdout)
+        self.assertEqual(len(odata["entries"]), 1)
+        self.assertEqual(odata["entries"][0]["run_id"], "run-old")
+
+        # Oversized (> 16 MiB) log file is refused fail-closed.
+        big = self.root / "huge.jsonl"
+        with big.open("wb") as f:
+            f.truncate(16 * 1024 * 1024 + 1)
+        bad_big = self.run_cli("logs", "--file", str(big))
+        self.assertNotEqual(bad_big.returncode, 0)
+        self.assertIn("16 MiB", bad_big.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

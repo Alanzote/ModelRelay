@@ -290,7 +290,7 @@ class Direct(unittest.TestCase):
             c.read(c.send("deep"))
             c.until(completed=1, reused=1)
             invoke(cli, "stop", success=True)
-            log = next(cli.parent.glob("operator-*.log")).read_text()
+            log = next((cli.parent / "logs").glob("operator-*.jsonl")).read_text()
             self.assertIn("client_disconnected", log)
             self.assertIn("cancellation_settled", log)
             self.assertNotIn("call_7", log)

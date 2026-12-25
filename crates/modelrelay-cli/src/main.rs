@@ -303,8 +303,46 @@ fn simulate(root: &Path, port: u16) -> Result<(), Error> {
     })
 }
 
+fn logs_cmd(
+    tail: usize,
+    level: Option<cli::LogLevelArg>,
+    component: Option<String>,
+    run: Option<String>,
+    file: Option<std::path::PathBuf>,
+    json: bool,
+) -> Result<(), Error> {
+    let exe = std::env::current_exe().map_err(|_| Error::Path)?;
+    let install_dir = exe.parent().ok_or(Error::Path)?;
+    let query = modelrelay_ops::logs::LogQuery {
+        tail,
+        min_level: level.map(Into::into),
+        component,
+        run_id: run,
+        file,
+    };
+    let res = modelrelay_ops::logs::inspect_logs(install_dir, &query).map_err(|error| {
+        eprintln!("Logs inspection failed: {error}");
+        Error::Cancelled
+    })?;
+    if json {
+        let formatted = serde_json::to_string_pretty(&res).map_err(|_| Error::Protocol)?;
+        println!("{formatted}");
+    } else {
+        print!("{}", modelrelay_ops::logs::format_logs_text(&res));
+    }
+    Ok(())
+}
+
 fn run(command: Command) -> Result<(), Error> {
     let summary = match command {
+        Command::Logs {
+            tail,
+            level,
+            component,
+            run,
+            file,
+            json,
+        } => return logs_cmd(tail, level, component, run, file, json),
         Command::Diagnostics { action, run, json } => return diagnostics(action, run, json),
         Command::Mcp { role, relay_url } => {
             return modelrelay_mcp::mcp::Server::new(role.map(Into::into), relay_url)

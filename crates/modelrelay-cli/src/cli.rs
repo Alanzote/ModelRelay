@@ -39,6 +39,25 @@ pub enum Level {
     Detailed,
 }
 
+#[derive(clap::ValueEnum, Clone, Copy)]
+pub enum LogLevelArg {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl From<LogLevelArg> for modelrelay_core::logging::LogLevel {
+    fn from(value: LogLevelArg) -> Self {
+        match value {
+            LogLevelArg::Debug => Self::Debug,
+            LogLevelArg::Info => Self::Info,
+            LogLevelArg::Warn => Self::Warn,
+            LogLevelArg::Error => Self::Error,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum DiagnosticAction {
     /// Begin local capture. Detailed adds hardware sampling during active work.
@@ -78,6 +97,27 @@ impl From<McpRole> for modelrelay_mcp::mcp::RoleScope {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Inspect structured operator JSONL logs under logs/ (read-only)
+    Logs {
+        /// Number of most recent matching entries to show (max 2000)
+        #[arg(long, default_value_t = 50)]
+        tail: usize,
+        /// Minimum log severity level to include
+        #[arg(long, value_enum)]
+        level: Option<LogLevelArg>,
+        /// Filter by component name (e.g. operator, scheduler, control, panic)
+        #[arg(long)]
+        component: Option<String>,
+        /// Filter by operator run ID
+        #[arg(long, value_name = "ID")]
+        run: Option<String>,
+        /// Explicit JSONL log file path (defaults to newest logs/operator-*.jsonl)
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Print machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage opt-in local performance diagnostics on a running relay or report a saved capture
     Diagnostics {
         #[command(subcommand)]

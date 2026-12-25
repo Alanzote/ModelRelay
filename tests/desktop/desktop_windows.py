@@ -161,7 +161,7 @@ class Desktop(unittest.TestCase):
                     self.assertEqual(journal.read_bytes(), original)
                     self.assertNotIn("loadModel", peer.calls)
                     invoke(cli, "stop", "--run", client.run_id, success=True)
-                logs = "".join(f.read_text() for f in root.glob("operator-*.log"))
+                logs = "".join(f.read_text() for f in (root / "logs").glob("operator-*.jsonl"))
                 for event in ("ready", "recovery_requires_service_reset", "recovery_verified",
                               "stop_requested", "drain_complete", "exit_ok"):
                     self.assertIn(event, logs)

@@ -541,7 +541,7 @@ pub async fn run_guarded(
     let address = socket.local_addr().map_err(|_| Error::Endpoint)?;
     let recover = !doctor && pins.desktop.as_ref().is_some_and(desktop::Desktop::service);
     let check_runs = || {
-        history(base, &header(&preset, &pins), recover).inspect_err(|_| eprintln!("Active, blocked, interrupted or unverifiable run under runs/. Check modelrelay status. Preserve history. Start can recover a single matching interruption with a cold pinned service. Check operator-*.log for details."))
+        history(base, &header(&preset, &pins), recover).inspect_err(|_| eprintln!("Active, blocked, interrupted or unverifiable run under runs/. Check modelrelay status. Preserve history. Start can recover a single matching interruption with a cold pinned service. Check logs/operator-*.jsonl (or run modelrelay logs) for details."))
     };
     check_runs()?;
     let _desktop = pins

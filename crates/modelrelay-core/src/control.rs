@@ -197,13 +197,13 @@ impl BlockReason {
     pub fn next_steps(self) -> &'static str {
         match self {
             Self::StartupResidencyOrJournal => {
-                "Stop the relay, inspect runs/ and operator-*.log, ensure the backend is idle and empty (no loaded models), then Start a fresh run."
+                "Stop the relay, inspect runs/ and logs/operator-*.jsonl (or run modelrelay logs), ensure the backend is idle and empty (no loaded models), then Start a fresh run."
             }
             Self::QualificationLimit => {
                 "Stop this qualification run when ready; start a fresh run if further work is needed."
             }
             Self::PreparationFailedOrCancelled => {
-                "Stop the relay, check operator-*.log, verify the configured model in relay.json is present on the backend and that the backend is idle and empty (no unexpected resident or conflicting client), then Start again."
+                "Stop the relay, check logs/operator-*.jsonl (or run modelrelay logs), verify the configured model in relay.json is present on the backend and that the backend is idle and empty (no unexpected resident or conflicting client), then Start again."
             }
             Self::InferenceFailedOrCancelled => {
                 "Stop the relay, check backend logs and context/output limits (avoid oversized prompts or malformed responses), verify the backend is idle and empty, then Start again."
@@ -270,7 +270,7 @@ pub fn format_blocked_details(reason: Option<BlockReason>, detail: Option<&str>)
         BlockReason::explanation,
     );
     let next = reason.map_or(
-        "Stop the relay, inspect runs/ and operator-*.log, verify the backend is idle and empty, then Start again.",
+        "Stop the relay, inspect runs/ and logs/operator-*.jsonl (or run modelrelay logs), verify the backend is idle and empty, then Start again.",
         BlockReason::next_steps,
     );
     let mut out = format!("Blocked details:\n  Reason: {reason_line}");
@@ -291,7 +291,7 @@ pub fn format_blocked_provider_message(
         None => "fail-closed safety block".to_owned(),
     };
     let next = reason.map_or(
-        "Stop the relay, inspect runs/ and operator-*.log, verify the backend is idle and empty, then Start again.",
+        "Stop the relay, inspect runs/ and logs/operator-*.jsonl (or run modelrelay logs), verify the backend is idle and empty, then Start again.",
         BlockReason::next_steps,
     );
     match detail.map(str::trim).filter(|d| !d.is_empty()) {
