@@ -10,8 +10,8 @@ use modelrelay_tray_platform::{
     HostLifetime, OsTheme, PlatformTray, SingleInstance, SingleInstanceOutcome, compute_popover_pos,
 };
 use modelrelay_tray_windows::{
-    WindowsHostLifetime, WindowsOsTheme, WindowsSingleInstance, WindowsSingleInstanceGuard,
-    WindowsTray,
+    RfdFilePicker, WindowsHostLifetime, WindowsOsTheme, WindowsSingleInstance,
+    WindowsSingleInstanceGuard, WindowsTray,
 };
 use modelrelay_ui::{
     AppState, UiPrefs, WorkerCommand, WorkerHandle,
@@ -80,6 +80,7 @@ struct CompanionApp {
     state: AppState,
     tray: WindowsTray,
     worker: WorkerHandle,
+    picker: RfdFilePicker,
     _instance_guard: WindowsSingleInstanceGuard,
     dark: bool,
     was_main_visible: bool,
@@ -115,7 +116,9 @@ impl CompanionApp {
         }
         let worker_events: Vec<_> = self.worker.events().try_iter().collect();
         for ev in worker_events {
-            self.state.apply_worker_event(ev);
+            for cmd in self.state.apply_worker_event(ev) {
+                let _ = self.worker.send(cmd);
+            }
         }
         self.sync_tray_icon();
     }
@@ -131,7 +134,7 @@ impl CompanionApp {
     }
 
     fn dispatch_action(&mut self, action: modelrelay_ui::UiAction) {
-        if let Some(cmd) = self.state.handle_action(action) {
+        for cmd in self.state.handle_action(action) {
             let _ = self.worker.send(cmd);
         }
         self.sync_tray_icon();
@@ -167,13 +170,22 @@ impl eframe::App for CompanionApp {
 
         // Render main companion window only when visible.
         if self.state.main_visible {
-            let output = render_main_window(ctx, &self.state, self.dark);
+            let output = render_main_window(ctx, &mut self.state, self.dark, &self.picker);
+            let mut save_prefs = false;
             if let Some(pref) = output.theme_changed {
                 self.state.prefs.theme = pref;
                 self.dark = theme::apply_theme(ctx, pref, self.state.os_dark);
+                save_prefs = true;
+            }
+            if let Some(port) = output.port_changed {
+                self.state.port = port;
+                self.state.prefs.default_port = Some(port);
+                save_prefs = true;
+            }
+            if save_prefs {
                 let _ = self.state.prefs.save(&self.state.install_dir);
             }
-            if let Some(act) = output.action {
+            for act in output.actions {
                 self.dispatch_action(act);
             }
         }
@@ -301,6 +313,7 @@ fn run() -> Result<(), String> {
                 state,
                 tray,
                 worker,
+                picker: RfdFilePicker,
                 _instance_guard: instance_guard,
                 dark,
                 was_main_visible: false,

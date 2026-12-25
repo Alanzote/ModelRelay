@@ -1,0 +1,270 @@
+//! Headless `egui` render-pass and state-machine integration tests for `modelrelay-ui`.
+//! Runs completely offline with zero display, GPU, or OS windowing required.
+use modelrelay_core::{
+    control::{BlockReason, Phase, Status},
+    logging::{LogLevel, LogRecord},
+};
+use modelrelay_ops::{
+    BatchGuard,
+    logs::LogInspectResult,
+    plugins::{DiscoveredPlugin, PluginPinStatus},
+    provider::{IntegrationDelivery, IntegrationPreview, Target as ProviderTarget},
+    skills::{ManagedProjectSummary, SkillDriftState},
+};
+use modelrelay_plugin_sdk::{
+    backend::{StarterPreset, StarterProfileSpec, StarterRoleSpec, StarterRouteSpec},
+    provider::McpDeliveryMode,
+    settings::{FieldKind, SettingField, SettingValue, SettingsSchemaReply, SettingsSection},
+};
+use modelrelay_tray_platform::FilePicker;
+use modelrelay_ui::{
+    AppState, RelaySnapshot, Tab, UiAction, UiPrefs, WorkerEvent,
+    popover::render_popover,
+    state::{ConfigApplyMode, McpOwnerChoice, SettingsSectionTab},
+    theme,
+    window::render_main_window,
+};
+use std::{collections::BTreeMap, path::PathBuf};
+
+struct MockPicker;
+impl FilePicker for MockPicker {
+    fn pick_folder(&self, _title: &str) -> Option<PathBuf> {
+        None
+    }
+    fn pick_file(&self, _title: &str, _filter_name: &str, _extensions: &[&str]) -> Option<PathBuf> {
+        None
+    }
+}
+
+fn sample_running_status(blocked: bool) -> Status {
+    Status {
+        run_id: "run-99".into(),
+        diagnostics: "off".into(),
+        pid: 1234,
+        mode: "operator".into(),
+        listener: "127.0.0.1:1236".parse().unwrap(),
+        backend: "10.10.0.5:1234".parse().unwrap(),
+        desktop_close: false,
+        last_verified_profile: Some("developer".into()),
+        active_profile: Some("developer".into()),
+        phase: Phase::Loading,
+        load_progress: Some(50),
+        phase_chunks: 0,
+        phase_elapsed_ms: 4_000,
+        short_residency_switches: 1,
+        capacity: serde_json::Value::Null,
+        active: 1,
+        queued: 0,
+        blocked,
+        blocked_reason: blocked.then_some(BlockReason::QuiescenceUnverified),
+        blocked_detail: blocked.then_some("sample drift detail".into()),
+        draining: false,
+    }
+}
+
+fn run_headless_frame(ctx: &egui::Context, state: &mut AppState) {
+    let dark = theme::apply_theme(ctx, state.prefs.theme, state.os_dark);
+    let _ = ctx.run(egui::RawInput::default(), |c| {
+        let _ = render_main_window(c, state, dark, &MockPicker);
+    });
+}
+
+#[test]
+fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(PathBuf::from("."), None, UiPrefs::default(), true);
+    state.snapshot = RelaySnapshot::Running(Box::new(sample_running_status(true)));
+    state.pending = None;
+
+    // 1. Popover renders cleanly in dark and light modes.
+    for dark in [true, false] {
+        let _ = ctx.run(egui::RawInput::default(), |c| {
+            let _ = render_popover(c, &state, dark);
+        });
+    }
+
+    // 2. Overview tab (blocked + remote backend warning + Copy summary).
+    state.active_tab = Tab::Overview;
+    run_headless_frame(&ctx, &mut state);
+
+    // 3. Projects tab with one active-batch-blocked project and one clean updatable project.
+    state.projects.projects = vec![
+        ManagedProjectSummary {
+            project: PathBuf::from("C:\\Projects\\Alpha"),
+            state_dir: PathBuf::from("C:\\Install\\skill-state\\alpha"),
+            installed_version: Some("v3.3".into()),
+            binding: Some("host-a".into()),
+            provider: Some("agent-a".into()),
+            skills_dir: Some(".agent/skills".into()),
+            manifest_sha256: Some("a".repeat(64)),
+            transaction: 2,
+            reversible: true,
+            drift_state: SkillDriftState::UpToDate,
+            batch_guard: BatchGuard::Active {
+                batch: "B1".into(),
+                state: "active".into(),
+            },
+        },
+        ManagedProjectSummary {
+            project: PathBuf::from("C:\\Projects\\Beta"),
+            state_dir: PathBuf::from("C:\\Install\\skill-state\\beta"),
+            installed_version: Some("v3.3".into()),
+            binding: Some("host-a".into()),
+            provider: Some("agent-a".into()),
+            skills_dir: Some(".agent/skills".into()),
+            manifest_sha256: Some("b".repeat(64)),
+            transaction: 1,
+            reversible: false,
+            drift_state: SkillDriftState::UpToDate,
+            batch_guard: BatchGuard::None,
+        },
+    ];
+    state.active_tab = Tab::Projects;
+    run_headless_frame(&ctx, &mut state);
+
+    // 4. Settings tab across all 4 sub-sections (including schema_form + GuidedManual + plugins).
+    state.settings.backend_schema = Some(SettingsSchemaReply {
+        sections: vec![SettingsSection {
+            id: "s1".into(),
+            title: "Engine".into(),
+            description: Some("Declarative fields".into()),
+            fields: vec![SettingField {
+                key: "engine.threads".into(),
+                label: "Threads".into(),
+                help: None,
+                advanced: false,
+                required: false,
+                kind: FieldKind::Integer {
+                    min: Some(1),
+                    max: Some(64),
+                    step: Some(1),
+                    unit: None,
+                },
+                default_value: Some(SettingValue::Int(8)),
+            }],
+        }],
+    });
+    state.settings.discovered_plugins = vec![
+        DiscoveredPlugin {
+            id: "mock-backend".into(),
+            kind: Some("backend".into()),
+            executable: Some("mock-backend.exe".into()),
+            capabilities: vec!["inspect".into(), "validate".into(), "lifecycle".into()],
+            manifest_sha256: Some("1".repeat(64)),
+            executable_sha256: Some("2".repeat(64)),
+            pinned_kind: Some("backend".into()),
+            pinned_manifest_sha256: Some("1".repeat(64)),
+            pinned_executable_sha256: Some("2".repeat(64)),
+            status: PluginPinStatus::PinnedAndVerified,
+            detail: None,
+        },
+        DiscoveredPlugin {
+            id: "host-platform".into(),
+            kind: Some("platform".into()),
+            executable: Some("host-platform.exe".into()),
+            capabilities: vec!["skill_binding".into(), "mcp_config".into()],
+            manifest_sha256: Some("3".repeat(64)),
+            executable_sha256: Some("4".repeat(64)),
+            pinned_kind: Some("platform".into()),
+            pinned_manifest_sha256: Some("3".repeat(64)),
+            pinned_executable_sha256: Some("4".repeat(64)),
+            status: PluginPinStatus::PinnedAndVerified,
+            detail: None,
+        },
+    ];
+    state.settings.integration_preview = Some(IntegrationPreview {
+        plugin: "host-platform".into(),
+        kind: "platform".into(),
+        effective_target: ProviderTarget::Mcp,
+        delivery: IntegrationDelivery::GuidedManual(McpDeliveryMode::GuidedManual {
+            title: "Shared Host MCP".into(),
+            steps: vec!["Open settings".into(), "Paste snippet".into()],
+            command_args: vec!["C:\\ModelRelay\\modelrelay.exe".into(), "mcp".into()],
+            snippet_json: Some("{\"command\":\"modelrelay.exe\"}".into()),
+            cli_command: None,
+            verify_hint: Some("Check status".into()),
+        }),
+        duplicate_mcp_advisory: None,
+    });
+    state.active_tab = Tab::Settings;
+    for sec in [
+        SettingsSectionTab::RelayProfiles,
+        SettingsSectionTab::BackendDesktop,
+        SettingsSectionTab::Integrations,
+        SettingsSectionTab::PluginsPins,
+    ] {
+        state.settings.section = sec;
+        run_headless_frame(&ctx, &mut state);
+    }
+
+    // 5. Diagnostics tab with structured operator logs loaded.
+    state.diagnostics.logs_result = Some(LogInspectResult {
+        file: Some("logs/operator-20260101T000000Z-1.jsonl".into()),
+        available_files: vec!["logs/operator-20260101T000000Z-1.jsonl".into()],
+        total_parsed: 1,
+        matched: 1,
+        malformed_lines: 0,
+        truncated_tail: false,
+        entries: vec![LogRecord {
+            schema: 1,
+            ts: "2026-01-01T00:00:00.000Z".into(),
+            level: LogLevel::Info,
+            component: "operator".into(),
+            event: "ready".into(),
+            pid: 1,
+            run_id: Some("run-99".into()),
+            request_id: None,
+            plugin_id: None,
+            reason: None,
+            detail: Some("listener active".into()),
+            fields: BTreeMap::new(),
+        }],
+    });
+    state.active_tab = Tab::Diagnostics;
+    run_headless_frame(&ctx, &mut state);
+
+    // 6. Setup wizard across all 4 steps.
+    let _ = state.handle_action(UiAction::OpenSetupWizard);
+    state.apply_worker_event(WorkerEvent::StarterPresetsLoaded(Ok(vec![StarterPreset {
+        id: "starter".into(),
+        name: "Balanced Starter".into(),
+        description: "Dual-role template".into(),
+        profiles: vec![StarterProfileSpec {
+            id: "default".into(),
+            context: 32_768,
+            max_parallel: 2,
+            unified_kv_cache: true,
+            switch_grace_ms: 5_000,
+            settings: serde_json::Value::Object(Default::default()),
+        }],
+        routes: vec![StarterRouteSpec {
+            id: "developer".into(),
+            profile: "default".into(),
+            input_limit: Some(24_576),
+            output_cap: 8_192,
+        }],
+        roles: vec![StarterRoleSpec {
+            id: "developer".into(),
+            route: "developer".into(),
+        }],
+    }])));
+    state.setup.mcp_owner = McpOwnerChoice::SharedPlatform("host-platform".into());
+    for step in 1..=4 {
+        state.setup.step = step;
+        run_headless_frame(&ctx, &mut state);
+    }
+}
+
+#[test]
+fn unconfigured_snapshot_auto_opens_setup_wizard_and_allows_direct_config_apply() {
+    let mut state = AppState::new(PathBuf::from("."), None, UiPrefs::default(), true);
+    state.apply_worker_event(WorkerEvent::Snapshot {
+        snapshot: RelaySnapshot::Unconfigured,
+        finished_op: Some(modelrelay_ui::LifecycleOp::Refresh),
+        notice: None,
+        error: None,
+    });
+    assert!(state.setup.active);
+    assert_eq!(state.setup.step, 1);
+    assert_eq!(state.config_apply_mode(), ConfigApplyMode::DirectStopped);
+}

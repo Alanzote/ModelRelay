@@ -224,7 +224,7 @@ fn render_status_card(
             );
             ui.add_space(4.0);
             if ui.button("Run Initial Setup…").clicked() {
-                *action = Some(UiAction::OpenTab(Tab::Settings));
+                *action = Some(UiAction::OpenSetupWizard);
             }
         }
         RelaySnapshot::Stopped => {

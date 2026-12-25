@@ -1402,6 +1402,7 @@ dependencies = [
  "egui",
  "modelrelay-core",
  "modelrelay-ops",
+ "modelrelay-plugin-sdk",
  "modelrelay-tray-platform",
  "serde",
  "serde_json",

@@ -1,14 +1,38 @@
-//! Headless-testable state machine and view models for ModelRelay's tray popover and main window.
+//! Headless-testable state machine and view models for ModelRelay's tray popover,
+//! 4-tab companion window (`Overview`, `Projects`, `Settings`, `Diagnostics`), and
+//! 4-step `Initial Setup` wizard.
 //!
-//! Enforces actual-state-only reporting: every badge, icon, tooltip, and button enablement
-//! is derived strictly from verified named-pipe `Status` snapshots and completed worker results.
+//! Enforces actual-state-only reporting, zero vendor hardcoding, and fail-closed
+//! active-batch / busy / remote-backend safety rules.
 use crate::prefs::UiPrefs;
 use modelrelay_core::{
     Error,
     control::{self, Diagnostics as DiagOp, Status},
+    logging::LogLevel,
+};
+use modelrelay_ops::{
+    config_mgr::{
+        BackendDoc, ClosePolicyDoc, ConfigPlan, DesktopPolicyDoc, LoadedOperatorConfig, ModelDoc,
+        ProfileDoc, RelayConfigDoc, RoleDoc, RouteDoc, ServicePolicyDoc,
+    },
+    diagnostics_report::Report,
+    logs::{LogInspectResult, LogQuery},
+    plugins::DiscoveredPlugin,
+    provider::{
+        Action as ProviderAction, IntegrationPreview, Options as ProviderOptions,
+        Target as ProviderTarget,
+    },
+    skills::{
+        Action as SkillsAction, ManagedProjectSummary, Options as SkillsOptions, SkillsPreview,
+    },
+};
+use modelrelay_plugin_sdk::{
+    backend::{DiscoveredModel, StarterPreset},
+    settings::SettingsSchemaReply,
 };
 use modelrelay_tray_platform::{TrayAnchor, TrayEvent, TrayIconState};
-use std::path::PathBuf;
+use serde_json::{Map, Value, value::RawValue};
+use std::{net::SocketAddr, path::PathBuf};
 
 pub const TIP_PREFIX: &str = "ModelRelay — ";
 pub const MAX_TIP_UTF16: usize = 127;
@@ -33,6 +57,25 @@ impl Tab {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsSectionTab {
+    RelayProfiles,
+    BackendDesktop,
+    Integrations,
+    PluginsPins,
+}
+
+impl SettingsSectionTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RelayProfiles => "1. Relay & Profiles",
+            Self::BackendDesktop => "2. Backend & Desktop",
+            Self::Integrations => "3. Integrations",
+            Self::PluginsPins => "4. Plugins & Pins",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LifecycleOp {
     Refresh,
     Start,
@@ -40,6 +83,8 @@ pub enum LifecycleOp {
     Restart,
     Diagnostics(DiagOp),
     Doctor,
+    ApplyConfig,
+    RollbackConfig,
 }
 
 impl LifecycleOp {
@@ -56,6 +101,8 @@ impl LifecycleOp {
             Self::Restart => "Restart pending",
             Self::Diagnostics(_) => "Diagnostics pending",
             Self::Doctor => "Doctor check pending",
+            Self::ApplyConfig => "Applying config",
+            Self::RollbackConfig => "Rolling back config",
         }
     }
 }
@@ -104,16 +151,710 @@ pub struct TraySummary {
     pub tooltip: String,
 }
 
+/// Editable draft for one profile including parsed settings map and raw-JSON fallback.
+#[derive(Clone, Debug)]
+pub struct ProfileDraft {
+    pub id: String,
+    pub model: String,
+    pub backend: String,
+    pub context: u32,
+    pub max_parallel: u32,
+    pub unified_kv_cache: bool,
+    pub switch_grace_ms: u64,
+    pub settings_map: Map<String, Value>,
+    pub raw_json: String,
+    pub use_raw_json: bool,
+}
+
+impl ProfileDraft {
+    pub fn from_doc(doc: &ProfileDoc) -> Self {
+        let raw_text = doc.settings.get().to_owned();
+        let map = serde_json::from_str::<Value>(&raw_text)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        let pretty = serde_json::to_string_pretty(&Value::Object(map.clone()))
+            .unwrap_or_else(|_| raw_text.clone());
+        Self {
+            id: doc.id.clone(),
+            model: doc.model.clone(),
+            backend: doc.backend.clone(),
+            context: doc.context,
+            max_parallel: doc.max_parallel,
+            unified_kv_cache: doc.unified_kv_cache,
+            switch_grace_ms: doc.switch_grace_ms,
+            settings_map: map,
+            raw_json: pretty,
+            use_raw_json: false,
+        }
+    }
+
+    pub fn sync_raw_from_map(&mut self) {
+        if let Ok(pretty) = serde_json::to_string_pretty(&Value::Object(self.settings_map.clone()))
+        {
+            self.raw_json = pretty;
+        }
+    }
+
+    pub fn to_doc(&self) -> Result<ProfileDoc, String> {
+        let raw_val = if self.use_raw_json {
+            let parsed: Value = serde_json::from_str(&self.raw_json)
+                .map_err(|e| format!("profile '{}' invalid settings JSON: {e}", self.id))?;
+            if !parsed.is_object() {
+                return Err(format!(
+                    "profile '{}' settings must be a JSON object",
+                    self.id
+                ));
+            }
+            RawValue::from_string(
+                serde_json::to_string(&parsed)
+                    .map_err(|e| format!("profile '{}' serialize settings: {e}", self.id))?,
+            )
+            .map_err(|e| format!("profile '{}' raw settings: {e}", self.id))?
+        } else {
+            RawValue::from_string(
+                serde_json::to_string(&Value::Object(self.settings_map.clone()))
+                    .map_err(|e| format!("profile '{}' serialize settings: {e}", self.id))?,
+            )
+            .map_err(|e| format!("profile '{}' raw settings: {e}", self.id))?
+        };
+        Ok(ProfileDoc {
+            id: self.id.trim().to_owned(),
+            model: self.model.trim().to_owned(),
+            backend: self.backend.trim().to_owned(),
+            context: self.context,
+            max_parallel: self.max_parallel.max(1),
+            unified_kv_cache: self.unified_kv_cache,
+            switch_grace_ms: self.switch_grace_ms,
+            settings: raw_val,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingSkillConfirm {
+    pub action: SkillsAction,
+    pub options: SkillsOptions,
+    pub preview: SkillsPreview,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProjectsState {
+    pub projects: Vec<ManagedProjectSummary>,
+    pub loading: bool,
+    pub selected_preview: Option<SkillsPreview>,
+    pub pending_confirm: Option<PendingSkillConfirm>,
+    pub add_project_path: String,
+    pub add_binding: String,
+    pub add_provider: String,
+    pub switch_binding_input: String,
+    pub status_msg: Option<(bool, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingIntegrationConfirm {
+    pub action: ProviderAction,
+    pub options: ProviderOptions,
+    pub preview: IntegrationPreview,
+}
+
+#[derive(Clone, Debug)]
+pub struct SettingsState {
+    pub section: SettingsSectionTab,
+    pub loaded: Option<LoadedOperatorConfig>,
+    pub can_rollback: bool,
+    pub dirty: bool,
+    // Draft Relay & Profiles
+    pub port_text: String,
+    pub backend_id: String,
+    pub backend_plugin: String,
+    pub backend_sha256: String,
+    pub endpoint_text: String,
+    pub allow_remote_backend: bool,
+    pub hostname_input: String,
+    pub resolved_ip_msg: Option<(bool, String)>,
+    pub models: Vec<ModelDoc>,
+    pub profiles: Vec<ProfileDraft>,
+    pub selected_profile: usize,
+    pub routes: Vec<RouteDoc>,
+    pub roles: Vec<RoleDoc>,
+    // Local desktop policy (loopback only)
+    pub desktop_enabled: bool,
+    pub desktop_image: String,
+    pub desktop_sha256: String,
+    pub desktop_launch_args: String,
+    pub desktop_close_enabled: bool,
+    pub desktop_window_class: String,
+    pub desktop_probe_image: String,
+    pub desktop_probe_sha256: String,
+    pub desktop_probe_args: String,
+    pub desktop_service_status: String,
+    pub desktop_service_start: String,
+    pub desktop_service_stop: String,
+    // Backend declarative settings_schema
+    pub backend_schema: Option<SettingsSchemaReply>,
+    pub show_advanced_schema: bool,
+    // Safe apply & rollback
+    pub pending_plan: Option<ConfigPlan>,
+    pub start_after_apply: bool,
+    pub pending_rollback_confirm: bool,
+    pub config_msg: Option<(bool, String)>,
+    // Integrations (Section 3)
+    pub selected_integration: String,
+    pub integration_target: ProviderTarget,
+    pub integration_relay_url: String,
+    pub integration_mcp_role: String,
+    pub integration_config_path: String,
+    pub integration_preview: Option<IntegrationPreview>,
+    pub pending_integration_confirm: Option<PendingIntegrationConfirm>,
+    pub integration_msg: Option<(bool, String)>,
+    // Plugins & Pins (Section 4)
+    pub discovered_plugins: Vec<DiscoveredPlugin>,
+    pub pending_pin_confirm: Option<(String, bool)>,
+    pub plugins_msg: Option<(bool, String)>,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            section: SettingsSectionTab::RelayProfiles,
+            loaded: None,
+            can_rollback: false,
+            dirty: false,
+            port_text: "1236".into(),
+            backend_id: "primary".into(),
+            backend_plugin: String::new(),
+            backend_sha256: String::new(),
+            endpoint_text: "127.0.0.1:1234".into(),
+            allow_remote_backend: false,
+            hostname_input: String::new(),
+            resolved_ip_msg: None,
+            models: Vec::new(),
+            profiles: Vec::new(),
+            selected_profile: 0,
+            routes: Vec::new(),
+            roles: Vec::new(),
+            desktop_enabled: false,
+            desktop_image: String::new(),
+            desktop_sha256: String::new(),
+            desktop_launch_args: String::new(),
+            desktop_close_enabled: false,
+            desktop_window_class: String::new(),
+            desktop_probe_image: String::new(),
+            desktop_probe_sha256: String::new(),
+            desktop_probe_args: String::new(),
+            desktop_service_status: String::new(),
+            desktop_service_start: String::new(),
+            desktop_service_stop: String::new(),
+            backend_schema: None,
+            show_advanced_schema: false,
+            pending_plan: None,
+            start_after_apply: false,
+            pending_rollback_confirm: false,
+            config_msg: None,
+            selected_integration: String::new(),
+            integration_target: ProviderTarget::All,
+            integration_relay_url: "http://127.0.0.1:1236/v1".into(),
+            integration_mcp_role: String::new(),
+            integration_config_path: String::new(),
+            integration_preview: None,
+            pending_integration_confirm: None,
+            integration_msg: None,
+            discovered_plugins: Vec::new(),
+            pending_pin_confirm: None,
+            plugins_msg: None,
+        }
+    }
+}
+
+impl SettingsState {
+    pub fn load_from_operator(&mut self, loaded: LoadedOperatorConfig, can_rollback: bool) {
+        if let Some(b) = loaded.relay.backends.first() {
+            self.backend_id = b.id.clone();
+            self.backend_plugin = b.plugin.clone();
+            self.backend_sha256 = b.sha256.clone();
+            self.endpoint_text = b.endpoint.to_string();
+        }
+        self.allow_remote_backend = loaded.pins.allow_remote_backend;
+        self.models = loaded.relay.models.clone();
+        self.profiles = loaded
+            .relay
+            .profiles
+            .iter()
+            .map(ProfileDraft::from_doc)
+            .collect();
+        if self.selected_profile >= self.profiles.len() {
+            self.selected_profile = 0;
+        }
+        self.routes = loaded.relay.routes.clone();
+        self.roles = loaded.relay.roles.clone();
+
+        if let Some(ref d) = loaded.pins.desktop {
+            self.desktop_enabled = true;
+            self.desktop_image = d.image.display().to_string();
+            self.desktop_sha256 = d.sha256.clone();
+            self.desktop_launch_args = d.launch_args.join(" ");
+            if let Some(ref c) = d.close {
+                self.desktop_close_enabled = true;
+                self.desktop_window_class = c.window_class.clone().unwrap_or_default();
+                self.desktop_probe_image = c.probe_image.display().to_string();
+                self.desktop_probe_sha256 = c.probe_sha256.clone();
+                self.desktop_probe_args = c.probe_args.join(" ");
+                if let Some(ref svc) = c.service {
+                    self.desktop_service_status = svc.status_args.join(" ");
+                    self.desktop_service_start = svc.start_args.join(" ");
+                    self.desktop_service_stop = svc
+                        .stop_args
+                        .as_ref()
+                        .map(|v| v.join(" "))
+                        .unwrap_or_default();
+                } else {
+                    self.desktop_service_status.clear();
+                    self.desktop_service_start.clear();
+                    self.desktop_service_stop.clear();
+                }
+            } else {
+                self.desktop_close_enabled = false;
+            }
+        } else {
+            self.desktop_enabled = false;
+            self.desktop_close_enabled = false;
+        }
+        self.can_rollback = can_rollback;
+        self.loaded = Some(loaded);
+        self.dirty = false;
+        self.pending_plan = None;
+    }
+
+    /// Enabling remote backend automatically disables and clears local desktop policy.
+    pub fn set_allow_remote_backend(&mut self, allow: bool) {
+        self.allow_remote_backend = allow;
+        if allow {
+            self.desktop_enabled = false;
+            self.desktop_close_enabled = false;
+            self.desktop_image.clear();
+            self.desktop_sha256.clear();
+            self.desktop_launch_args.clear();
+        }
+        self.dirty = true;
+    }
+
+    /// Build typed `RelayConfigDoc` and optional `DesktopPolicyDoc` from current form state.
+    pub fn build_draft(&self) -> Result<(RelayConfigDoc, Option<DesktopPolicyDoc>), String> {
+        let endpoint: SocketAddr = self
+            .endpoint_text
+            .trim()
+            .parse()
+            .map_err(|_| "backend endpoint must be a valid IP:port SocketAddr".to_owned())?;
+        if !self.allow_remote_backend && !endpoint.ip().is_loopback() {
+            return Err(
+                "non-loopback endpoint requires enabling 'allow_remote_backend' first".to_owned(),
+            );
+        }
+        if endpoint.ip().is_unspecified() || endpoint.port() == 0 {
+            return Err("backend endpoint must have a non-unspecified IP and non-zero port".into());
+        }
+        let mut profiles = Vec::with_capacity(self.profiles.len());
+        for p in &self.profiles {
+            profiles.push(p.to_doc()?);
+        }
+        let relay = RelayConfigDoc {
+            schema: 1,
+            backends: vec![BackendDoc {
+                id: if self.backend_id.trim().is_empty() {
+                    "primary".into()
+                } else {
+                    self.backend_id.trim().to_owned()
+                },
+                plugin: self.backend_plugin.trim().to_owned(),
+                sha256: self.backend_sha256.trim().to_owned(),
+                endpoint,
+            }],
+            models: self.models.clone(),
+            profiles,
+            routes: self.routes.clone(),
+            roles: self.roles.clone(),
+        };
+        let desktop = if !self.allow_remote_backend && self.desktop_enabled {
+            let launch_args: Vec<String> = self
+                .desktop_launch_args
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
+            let close = if self.desktop_close_enabled {
+                let service = if !self.desktop_service_status.trim().is_empty()
+                    && !self.desktop_service_start.trim().is_empty()
+                {
+                    let stop_vec: Vec<String> = self
+                        .desktop_service_stop
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect();
+                    Some(ServicePolicyDoc {
+                        status_args: self
+                            .desktop_service_status
+                            .split_whitespace()
+                            .map(str::to_owned)
+                            .collect(),
+                        start_args: self
+                            .desktop_service_start
+                            .split_whitespace()
+                            .map(str::to_owned)
+                            .collect(),
+                        stop_args: (!stop_vec.is_empty()).then_some(stop_vec),
+                    })
+                } else {
+                    None
+                };
+                Some(ClosePolicyDoc {
+                    window_class: (!self.desktop_window_class.trim().is_empty())
+                        .then(|| self.desktop_window_class.trim().to_owned()),
+                    service,
+                    probe_image: PathBuf::from(self.desktop_probe_image.trim()),
+                    probe_sha256: self.desktop_probe_sha256.trim().to_owned(),
+                    probe_args: self
+                        .desktop_probe_args
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect(),
+                })
+            } else {
+                None
+            };
+            Some(DesktopPolicyDoc {
+                image: PathBuf::from(self.desktop_image.trim()),
+                sha256: self.desktop_sha256.trim().to_owned(),
+                launch_args,
+                close,
+            })
+        } else {
+            None
+        };
+        Ok((relay, desktop))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DiagnosticsState {
+    pub report_path: Option<PathBuf>,
+    pub report: Option<Report>,
+    pub report_error: Option<String>,
+    pub logs_result: Option<LogInspectResult>,
+    pub logs_error: Option<String>,
+    pub logs_level: Option<LogLevel>,
+    pub logs_component: String,
+    pub logs_run: String,
+    pub logs_tail: usize,
+}
+
+impl Default for DiagnosticsState {
+    fn default() -> Self {
+        Self {
+            report_path: None,
+            report: None,
+            report_error: None,
+            logs_result: None,
+            logs_error: None,
+            logs_level: None,
+            logs_component: String::new(),
+            logs_run: String::new(),
+            logs_tail: 100,
+        }
+    }
+}
+
+/// Single-select MCP Owner choice in Setup Wizard Step 3.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum McpOwnerChoice {
+    Skip,
+    SharedPlatform(String),
+    StandaloneProvider(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct SetupWizardState {
+    pub active: bool,
+    pub auto_prompted: bool,
+    pub step: u8,
+    // Step 1
+    pub backend_plugin: String,
+    pub endpoint_text: String,
+    pub allow_remote_backend: bool,
+    pub desktop_enabled: bool,
+    pub desktop_image: String,
+    pub desktop_sha256: String,
+    pub discovered_models: Vec<DiscoveredModel>,
+    pub model_key: String,
+    pub discovery_msg: Option<(bool, String)>,
+    // Step 2
+    pub presets: Vec<StarterPreset>,
+    pub selected_preset: usize,
+    pub profiles: Vec<ProfileDraft>,
+    pub routes: Vec<RouteDoc>,
+    pub roles: Vec<RoleDoc>,
+    pub validated_plan: Option<ConfigPlan>,
+    pub step2_msg: Option<(bool, String)>,
+    // Step 3
+    pub selected_provider: Option<String>,
+    pub mcp_owner: McpOwnerChoice,
+    pub step3_preview: Option<IntegrationPreview>,
+    pub step3_msg: Option<(bool, String)>,
+    // Step 4
+    pub result_msg: Option<(bool, String)>,
+}
+
+impl Default for SetupWizardState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            auto_prompted: false,
+            step: 1,
+            backend_plugin: String::new(),
+            endpoint_text: "127.0.0.1:1234".into(),
+            allow_remote_backend: false,
+            desktop_enabled: false,
+            desktop_image: String::new(),
+            desktop_sha256: String::new(),
+            discovered_models: Vec::new(),
+            model_key: String::new(),
+            discovery_msg: None,
+            presets: Vec::new(),
+            selected_preset: 0,
+            profiles: Vec::new(),
+            routes: Vec::new(),
+            roles: Vec::new(),
+            validated_plan: None,
+            step2_msg: None,
+            selected_provider: None,
+            mcp_owner: McpOwnerChoice::Skip,
+            step3_preview: None,
+            step3_msg: None,
+            result_msg: None,
+        }
+    }
+}
+
+impl SetupWizardState {
+    /// Compute the effective provider target for Step 3: when a shared platform host owns MCP,
+    /// the LLM provider is automatically scoped to `Provider` (avoiding duplicate MCP registration).
+    pub fn effective_provider_target(&self) -> ProviderTarget {
+        match (&self.selected_provider, &self.mcp_owner) {
+            (Some(prov), McpOwnerChoice::StandaloneProvider(owner)) if prov == owner => {
+                ProviderTarget::All
+            }
+            _ => ProviderTarget::Provider,
+        }
+    }
+
+    /// Populate editable Step 2 profiles/routes/roles from a backend-supplied `StarterPreset`.
+    pub fn apply_starter_preset(&mut self, idx: usize) {
+        let Some(preset) = self.presets.get(idx) else {
+            return;
+        };
+        self.selected_preset = idx;
+        self.profiles = preset
+            .profiles
+            .iter()
+            .map(|p| {
+                let map = p.settings.as_object().cloned().unwrap_or_default();
+                let raw_json =
+                    serde_json::to_string_pretty(&Value::Object(map.clone())).unwrap_or_default();
+                ProfileDraft {
+                    id: p.id.clone(),
+                    model: "primary".into(),
+                    backend: "primary".into(),
+                    context: p.context,
+                    max_parallel: p.max_parallel.max(1),
+                    unified_kv_cache: p.unified_kv_cache,
+                    switch_grace_ms: p.switch_grace_ms,
+                    settings_map: map,
+                    raw_json,
+                    use_raw_json: false,
+                }
+            })
+            .collect();
+        self.routes = preset
+            .routes
+            .iter()
+            .map(|r| RouteDoc {
+                id: r.id.clone(),
+                profile: r.profile.clone(),
+                input_limit: r.input_limit,
+                output_cap: r.output_cap,
+            })
+            .collect();
+        self.roles = preset
+            .roles
+            .iter()
+            .map(|r| RoleDoc {
+                id: r.id.clone(),
+                route: r.route.clone(),
+            })
+            .collect();
+        self.validated_plan = None;
+        self.step2_msg = None;
+    }
+
+    pub fn build_setup_draft(
+        &self,
+        discovered: &[DiscoveredPlugin],
+    ) -> Result<(RelayConfigDoc, Option<DesktopPolicyDoc>), String> {
+        let endpoint: SocketAddr = self
+            .endpoint_text
+            .trim()
+            .parse()
+            .map_err(|_| "backend endpoint must be a valid IP:port SocketAddr".to_owned())?;
+        if !self.allow_remote_backend && !endpoint.ip().is_loopback() {
+            return Err("non-loopback endpoint requires enabling allow_remote_backend".into());
+        }
+        if self.model_key.trim().is_empty() {
+            return Err("enter or discover a model key first".into());
+        }
+        let plugin = discovered
+            .iter()
+            .find(|p| p.id == self.backend_plugin)
+            .ok_or_else(|| "select a pinned backend plugin first".to_owned())?;
+        let exe_sha = plugin
+            .pinned_executable_sha256
+            .clone()
+            .or_else(|| plugin.executable_sha256.clone())
+            .ok_or_else(|| "selected backend plugin is missing executable SHA-256".to_owned())?;
+        let mut profiles = Vec::with_capacity(self.profiles.len());
+        for p in &self.profiles {
+            profiles.push(p.to_doc()?);
+        }
+        let relay = RelayConfigDoc {
+            schema: 1,
+            backends: vec![BackendDoc {
+                id: "primary".into(),
+                plugin: self.backend_plugin.clone(),
+                sha256: exe_sha,
+                endpoint,
+            }],
+            models: vec![ModelDoc {
+                id: "primary".into(),
+                key: self.model_key.trim().to_owned(),
+            }],
+            profiles,
+            routes: self.routes.clone(),
+            roles: self.roles.clone(),
+        };
+        let desktop = if !self.allow_remote_backend
+            && self.desktop_enabled
+            && !self.desktop_image.trim().is_empty()
+        {
+            Some(DesktopPolicyDoc {
+                image: PathBuf::from(self.desktop_image.trim()),
+                sha256: self.desktop_sha256.trim().to_owned(),
+                launch_args: Vec::new(),
+                close: None,
+            })
+        } else {
+            None
+        };
+        Ok((relay, desktop))
+    }
+}
+
 /// Commands dispatched off the UI thread to the bounded background worker.
 #[derive(Clone, Debug)]
 pub enum WorkerCommand {
     Inspect,
-    Start { port: u16 },
-    Stop { run_id: String },
-    Restart { run_id: String, fallback_port: u16 },
-    Diagnostics { run_id: String, op: DiagOp },
+    Start {
+        port: u16,
+    },
+    Stop {
+        run_id: String,
+    },
+    Restart {
+        run_id: String,
+        fallback_port: u16,
+    },
+    Diagnostics {
+        run_id: String,
+        op: DiagOp,
+    },
     RefreshProjectsBadge,
-    RunDoctor { port: u16 },
+    RunDoctor {
+        port: u16,
+    },
+    // Projects tab
+    LoadProjects,
+    PrepareSkills {
+        action: SkillsAction,
+        options: SkillsOptions,
+        for_confirm: bool,
+    },
+    CommitSkills {
+        action: SkillsAction,
+        options: SkillsOptions,
+    },
+    // Settings & Setup
+    LoadSettingsData,
+    LoadBackendSchema {
+        plugin_id: String,
+    },
+    ResolveHostname {
+        hostname: String,
+        default_port: u16,
+    },
+    HashExecutable {
+        path: PathBuf,
+        target: HashTarget,
+    },
+    PlanConfig {
+        relay: RelayConfigDoc,
+        allow_remote_backend: bool,
+        desktop: Option<DesktopPolicyDoc>,
+        for_setup: bool,
+    },
+    ApplyConfig {
+        plan: ConfigPlan,
+        stop_run_id: Option<String>,
+        start_after_port: Option<u16>,
+        for_setup: bool,
+        setup_provider: Option<ProviderOptions>,
+    },
+    RollbackConfig,
+    // Integrations
+    PrepareIntegration {
+        action: ProviderAction,
+        options: ProviderOptions,
+        for_confirm: bool,
+        for_setup: bool,
+    },
+    CommitIntegration {
+        action: ProviderAction,
+        options: ProviderOptions,
+    },
+    // Plugins & Pins
+    PinPlugin {
+        plugin_id: String,
+        pin: bool,
+    },
+    // Diagnostics & Logs
+    LoadDiagnosticsReport {
+        path: Option<PathBuf>,
+    },
+    LoadLogs {
+        query: LogQuery,
+    },
+    // Setup wizard backend probes
+    DiscoverModels {
+        plugin_id: String,
+        endpoint: SocketAddr,
+        allow_remote_backend: bool,
+    },
+    LoadStarterPresets {
+        plugin_id: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HashTarget {
+    SettingsDesktop,
+    SettingsProbe,
+    SetupDesktop,
 }
 
 /// Completion messages returned asynchronously from the background worker.
@@ -130,10 +871,62 @@ pub enum WorkerEvent {
         ok: bool,
         message: String,
     },
+    ProjectsLoaded(Result<Vec<ManagedProjectSummary>, String>),
+    SkillsPrepared {
+        action: SkillsAction,
+        options: SkillsOptions,
+        for_confirm: bool,
+        result: Result<SkillsPreview, String>,
+    },
+    SkillsCommitted(Result<String, String>),
+    SettingsDataLoaded {
+        config: Result<Option<LoadedOperatorConfig>, String>,
+        can_rollback: bool,
+        plugins: Result<Vec<DiscoveredPlugin>, String>,
+    },
+    BackendSchemaLoaded {
+        plugin_id: String,
+        result: Result<SettingsSchemaReply, String>,
+    },
+    HostnameResolved(Result<SocketAddr, String>),
+    ExecutableHashed {
+        target: HashTarget,
+        path: PathBuf,
+        result: Result<String, String>,
+    },
+    ConfigPlanned {
+        for_setup: bool,
+        result: Result<ConfigPlan, String>,
+    },
+    ConfigApplied {
+        for_setup: bool,
+        result: Result<String, String>,
+    },
+    ConfigRolledBack(Result<String, String>),
+    IntegrationPrepared {
+        action: ProviderAction,
+        options: ProviderOptions,
+        for_confirm: bool,
+        for_setup: bool,
+        result: Result<IntegrationPreview, String>,
+    },
+    IntegrationCommitted(Result<String, String>),
+    PluginPinUpdated {
+        result: Result<String, String>,
+        plugins: Result<Vec<DiscoveredPlugin>, String>,
+    },
+    DiagnosticsReportLoaded {
+        path: Option<PathBuf>,
+        result: Result<Option<Report>, String>,
+    },
+    LogsLoaded(Result<LogInspectResult, String>),
+    ModelsDiscovered(Result<Vec<DiscoveredModel>, String>),
+    StarterPresetsLoaded(Result<Vec<StarterPreset>, String>),
 }
 
 /// Intents produced by UI widgets and handled deterministically by `AppState`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum UiAction {
     Refresh,
     Start,
@@ -142,9 +935,12 @@ pub enum UiAction {
     Diagnostics(DiagOp),
     RunDoctor,
     OpenTab(Tab),
+    OpenSetupWizard,
+    CloseSetupWizard,
     ClosePopover,
     HideMainWindow,
     QuitTray,
+    Enqueue(WorkerCommand),
 }
 
 pub struct AppState {
@@ -163,11 +959,20 @@ pub struct AppState {
     pub popover_open: bool,
     pub popover_anchor: Option<TrayAnchor>,
     pub quit_requested: bool,
+    pub projects: ProjectsState,
+    pub settings: SettingsState,
+    pub diagnostics: DiagnosticsState,
+    pub setup: SetupWizardState,
 }
 
 impl AppState {
     pub fn new(install_dir: PathBuf, cli_port: Option<u16>, prefs: UiPrefs, os_dark: bool) -> Self {
         let port = prefs.effective_port(cli_port);
+        let settings = SettingsState {
+            port_text: port.to_string(),
+            integration_relay_url: format!("http://127.0.0.1:{port}/v1"),
+            ..SettingsState::default()
+        };
         Self {
             install_dir,
             port,
@@ -184,6 +989,10 @@ impl AppState {
             popover_open: false,
             popover_anchor: None,
             quit_requested: false,
+            projects: ProjectsState::default(),
+            settings,
+            diagnostics: DiagnosticsState::default(),
+            setup: SetupWizardState::default(),
         }
     }
 
@@ -224,6 +1033,35 @@ impl AppState {
     pub fn can_restart(&self) -> bool {
         self.pending.is_none()
             && matches!(&self.snapshot, RelaySnapshot::Running(s) if !s.draining && !s.blocked)
+    }
+
+    /// Safe config apply state:
+    /// - Stopped / Unconfigured => direct `Backup & Apply` allowed
+    /// - Running & Idle (active == 0 && queued == 0 && !draining) => `Stop Relay, Backup & Apply` allowed
+    /// - Busy or Draining => disabled fail-closed
+    pub fn config_apply_mode(&self) -> ConfigApplyMode {
+        if self.pending.is_some() {
+            return ConfigApplyMode::Disabled("Another lifecycle operation is in progress.");
+        }
+        match &self.snapshot {
+            RelaySnapshot::Stopped
+            | RelaySnapshot::Unconfigured
+            | RelaySnapshot::RecoveryRequired => ConfigApplyMode::DirectStopped,
+            RelaySnapshot::Running(s) if !s.draining && s.active == 0 && s.queued == 0 => {
+                ConfigApplyMode::StopThenApply(s.run_id.clone())
+            }
+            RelaySnapshot::Running(_) => ConfigApplyMode::Disabled(
+                "Wait for active/queued requests to finish or stop the relay before applying config changes.",
+            ),
+            RelaySnapshot::Checking | RelaySnapshot::Unknown(_) => ConfigApplyMode::Disabled(
+                "Refresh verified relay status before applying configuration changes.",
+            ),
+        }
+    }
+
+    pub fn can_rollback_config(&self) -> bool {
+        self.settings.can_rollback
+            && matches!(self.config_apply_mode(), ConfigApplyMode::DirectStopped)
     }
 
     pub fn diagnostics_phase(&self) -> Option<&str> {
@@ -330,9 +1168,15 @@ impl AppState {
             TrayEvent::DoubleClick | TrayEvent::FocusMainWindow => {
                 self.popover_open = false;
                 self.main_visible = true;
+                if matches!(self.snapshot, RelaySnapshot::Unconfigured) && !self.setup.active {
+                    self.setup.active = true;
+                    self.setup.step = 1;
+                    cmds.push(WorkerCommand::LoadSettingsData);
+                }
                 if self.pending.is_none() {
                     cmds.push(WorkerCommand::Inspect);
                 }
+                cmds.extend(self.tab_enter_commands(self.active_tab));
             }
             TrayEvent::TaskbarRestored => {}
             TrayEvent::QuitRequested => {
@@ -344,15 +1188,39 @@ impl AppState {
         cmds
     }
 
-    /// Handle a user UI action, returning any worker command to dispatch.
-    pub fn handle_action(&mut self, action: UiAction) -> Option<WorkerCommand> {
+    fn tab_enter_commands(&self, tab: Tab) -> Vec<WorkerCommand> {
+        match tab {
+            Tab::Overview => vec![WorkerCommand::LoadSettingsData],
+            Tab::Projects => vec![WorkerCommand::LoadProjects, WorkerCommand::LoadSettingsData],
+            Tab::Settings => vec![WorkerCommand::LoadSettingsData],
+            Tab::Diagnostics => vec![
+                WorkerCommand::LoadDiagnosticsReport {
+                    path: self.diagnostics.report_path.clone(),
+                },
+                WorkerCommand::LoadLogs {
+                    query: LogQuery {
+                        tail: self.diagnostics.logs_tail,
+                        min_level: self.diagnostics.logs_level,
+                        component: (!self.diagnostics.logs_component.trim().is_empty())
+                            .then(|| self.diagnostics.logs_component.trim().to_owned()),
+                        run_id: (!self.diagnostics.logs_run.trim().is_empty())
+                            .then(|| self.diagnostics.logs_run.trim().to_owned()),
+                        file: None,
+                    },
+                },
+            ],
+        }
+    }
+
+    /// Handle a user UI action, returning zero or more worker commands to dispatch.
+    pub fn handle_action(&mut self, action: UiAction) -> Vec<WorkerCommand> {
         match action {
             UiAction::Refresh => {
                 if self.pending.is_none() {
                     self.pending = Some(LifecycleOp::Refresh);
-                    Some(WorkerCommand::Inspect)
+                    vec![WorkerCommand::Inspect]
                 } else {
-                    None
+                    Vec::new()
                 }
             }
             UiAction::Start => {
@@ -360,9 +1228,9 @@ impl AppState {
                     self.last_error = None;
                     self.last_notice = None;
                     self.pending = Some(LifecycleOp::Start);
-                    Some(WorkerCommand::Start { port: self.port })
+                    vec![WorkerCommand::Start { port: self.port }]
                 } else {
-                    None
+                    Vec::new()
                 }
             }
             UiAction::Stop => {
@@ -372,9 +1240,9 @@ impl AppState {
                     self.last_error = None;
                     self.last_notice = None;
                     self.pending = Some(LifecycleOp::Stop);
-                    Some(WorkerCommand::Stop { run_id })
+                    vec![WorkerCommand::Stop { run_id }]
                 } else {
-                    None
+                    Vec::new()
                 }
             }
             UiAction::Restart => {
@@ -384,12 +1252,12 @@ impl AppState {
                     self.last_error = None;
                     self.last_notice = None;
                     self.pending = Some(LifecycleOp::Restart);
-                    Some(WorkerCommand::Restart {
+                    vec![WorkerCommand::Restart {
                         run_id,
                         fallback_port: self.port,
-                    })
+                    }]
                 } else {
-                    None
+                    Vec::new()
                 }
             }
             UiAction::Diagnostics(op) => {
@@ -402,44 +1270,74 @@ impl AppState {
                 if allowed && let Some(run_id) = self.active_run_id() {
                     self.last_error = None;
                     self.pending = Some(LifecycleOp::Diagnostics(op));
-                    Some(WorkerCommand::Diagnostics { run_id, op })
+                    vec![WorkerCommand::Diagnostics { run_id, op }]
                 } else {
-                    None
+                    Vec::new()
                 }
             }
             UiAction::RunDoctor => {
                 if self.pending.is_none() {
                     self.pending = Some(LifecycleOp::Doctor);
-                    Some(WorkerCommand::RunDoctor { port: self.port })
+                    vec![WorkerCommand::RunDoctor { port: self.port }]
                 } else {
-                    None
+                    Vec::new()
                 }
             }
             UiAction::OpenTab(tab) => {
                 self.active_tab = tab;
+                self.setup.active = false;
                 self.popover_open = false;
                 self.main_visible = true;
-                None
+                self.tab_enter_commands(tab)
+            }
+            UiAction::OpenSetupWizard => {
+                self.setup.active = true;
+                self.setup.step = 1;
+                self.setup.result_msg = None;
+                self.popover_open = false;
+                self.main_visible = true;
+                vec![WorkerCommand::LoadSettingsData]
+            }
+            UiAction::CloseSetupWizard => {
+                self.setup.active = false;
+                self.active_tab = Tab::Overview;
+                vec![WorkerCommand::Inspect, WorkerCommand::LoadSettingsData]
             }
             UiAction::ClosePopover => {
                 self.popover_open = false;
-                None
+                Vec::new()
             }
             UiAction::HideMainWindow => {
                 self.main_visible = false;
-                None
+                Vec::new()
             }
             UiAction::QuitTray => {
                 if self.can_quit() {
                     self.popover_open = false;
                     self.quit_requested = true;
                 }
-                None
+                Vec::new()
+            }
+            UiAction::Enqueue(cmd) => {
+                match &cmd {
+                    WorkerCommand::ApplyConfig { .. } => {
+                        self.pending = Some(LifecycleOp::ApplyConfig);
+                    }
+                    WorkerCommand::RollbackConfig => {
+                        self.pending = Some(LifecycleOp::RollbackConfig);
+                    }
+                    WorkerCommand::LoadProjects => {
+                        self.projects.loading = true;
+                    }
+                    _ => {}
+                }
+                vec![cmd]
             }
         }
     }
 
-    pub fn apply_worker_event(&mut self, event: WorkerEvent) {
+    pub fn apply_worker_event(&mut self, event: WorkerEvent) -> Vec<WorkerCommand> {
+        let mut followup = Vec::new();
         match event {
             WorkerEvent::Snapshot {
                 snapshot,
@@ -447,6 +1345,11 @@ impl AppState {
                 notice,
                 error,
             } => {
+                if matches!(snapshot, RelaySnapshot::Unconfigured) && !self.setup.auto_prompted {
+                    self.setup.auto_prompted = true;
+                    self.setup.active = true;
+                    self.setup.step = 1;
+                }
                 self.snapshot = snapshot;
                 if finished_op.is_none() || self.pending == finished_op {
                     self.pending = None;
@@ -465,8 +1368,350 @@ impl AppState {
                 }
                 self.doctor_result = Some((ok, message));
             }
+            WorkerEvent::ProjectsLoaded(res) => {
+                self.projects.loading = false;
+                match res {
+                    Ok(list) => {
+                        self.projects.projects = list;
+                    }
+                    Err(e) => {
+                        self.projects.status_msg = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::SkillsPrepared {
+                action,
+                options,
+                for_confirm,
+                result,
+            } => match result {
+                Ok(preview) => {
+                    if for_confirm {
+                        self.projects.pending_confirm = Some(PendingSkillConfirm {
+                            action,
+                            options,
+                            preview: preview.clone(),
+                        });
+                    }
+                    self.projects.selected_preview = Some(preview);
+                    self.projects.status_msg = None;
+                }
+                Err(e) => {
+                    self.projects.pending_confirm = None;
+                    self.projects.status_msg = Some((false, e));
+                }
+            },
+            WorkerEvent::SkillsCommitted(res) => {
+                self.projects.pending_confirm = None;
+                match res {
+                    Ok(msg) => {
+                        self.projects.status_msg = Some((true, msg));
+                        self.projects.selected_preview = None;
+                        followup.push(WorkerCommand::LoadProjects);
+                        followup.push(WorkerCommand::RefreshProjectsBadge);
+                    }
+                    Err(e) => {
+                        self.projects.status_msg = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::SettingsDataLoaded {
+                config,
+                can_rollback,
+                plugins,
+            } => {
+                if let Ok(list) = plugins {
+                    if self.settings.backend_plugin.is_empty()
+                        && let Some(b) = list.iter().find(|p| p.kind.as_deref() == Some("backend"))
+                    {
+                        self.settings.backend_plugin = b.id.clone();
+                        self.settings.backend_sha256 = b
+                            .pinned_executable_sha256
+                            .clone()
+                            .or_else(|| b.executable_sha256.clone())
+                            .unwrap_or_default();
+                    }
+                    if self.setup.backend_plugin.is_empty()
+                        && let Some(b) = list.iter().find(|p| p.kind.as_deref() == Some("backend"))
+                    {
+                        self.setup.backend_plugin = b.id.clone();
+                    }
+                    if self.settings.selected_integration.is_empty()
+                        && let Some(int) = list.iter().find(|p| {
+                            p.kind.as_deref() != Some("backend")
+                                && (p.capabilities.iter().any(|c| c == "provider")
+                                    || p.capabilities.iter().any(|c| c == "mcp_config"))
+                        })
+                    {
+                        self.settings.selected_integration = int.id.clone();
+                    }
+                    self.settings.discovered_plugins = list;
+                } else if let Err(e) = plugins {
+                    self.settings.plugins_msg = Some((false, e));
+                }
+                match config {
+                    Ok(Some(loaded)) => {
+                        let backend_id = loaded
+                            .relay
+                            .backends
+                            .first()
+                            .map(|b| b.plugin.clone())
+                            .unwrap_or_default();
+                        if !self.settings.dirty {
+                            self.settings.load_from_operator(loaded, can_rollback);
+                        } else {
+                            self.settings.can_rollback = can_rollback;
+                        }
+                        if !backend_id.is_empty() && self.settings.backend_schema.is_none() {
+                            followup.push(WorkerCommand::LoadBackendSchema {
+                                plugin_id: backend_id,
+                            });
+                        }
+                    }
+                    Ok(None) => {
+                        self.settings.loaded = None;
+                        self.settings.can_rollback = can_rollback;
+                    }
+                    Err(e) => {
+                        self.settings.config_msg = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::BackendSchemaLoaded { result, .. } => {
+                if let Ok(schema) = result {
+                    self.settings.backend_schema = Some(schema);
+                }
+            }
+            WorkerEvent::HostnameResolved(res) => match res {
+                Ok(addr) => {
+                    self.settings.endpoint_text = addr.to_string();
+                    self.settings.dirty = true;
+                    self.settings.resolved_ip_msg =
+                        Some((true, format!("Pinned resolved IP: {addr}")));
+                }
+                Err(e) => {
+                    self.settings.resolved_ip_msg = Some((false, e));
+                }
+            },
+            WorkerEvent::ExecutableHashed {
+                target,
+                path,
+                result,
+            } => {
+                let path_str = path.display().to_string();
+                match result {
+                    Ok(sha) => match target {
+                        HashTarget::SettingsDesktop => {
+                            self.settings.desktop_image = path_str;
+                            self.settings.desktop_sha256 = sha;
+                            self.settings.desktop_enabled = true;
+                            self.settings.dirty = true;
+                        }
+                        HashTarget::SettingsProbe => {
+                            self.settings.desktop_probe_image = path_str;
+                            self.settings.desktop_probe_sha256 = sha;
+                            self.settings.dirty = true;
+                        }
+                        HashTarget::SetupDesktop => {
+                            self.setup.desktop_image = path_str;
+                            self.setup.desktop_sha256 = sha;
+                            self.setup.desktop_enabled = true;
+                        }
+                    },
+                    Err(e) => {
+                        self.settings.config_msg = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::ConfigPlanned { for_setup, result } => {
+                if for_setup {
+                    match result {
+                        Ok(plan) => {
+                            self.setup.validated_plan = Some(plan);
+                            self.setup.step2_msg =
+                                Some((true, "Profiles validated against backend plugin.".into()));
+                        }
+                        Err(e) => {
+                            self.setup.validated_plan = None;
+                            self.setup.step2_msg = Some((false, e));
+                        }
+                    }
+                } else {
+                    match result {
+                        Ok(plan) => {
+                            self.settings.pending_plan = Some(plan);
+                            self.settings.config_msg =
+                                Some((true, "Validated cleanly. Review diff and confirm.".into()));
+                        }
+                        Err(e) => {
+                            self.settings.pending_plan = None;
+                            self.settings.config_msg = Some((false, e));
+                        }
+                    }
+                }
+            }
+            WorkerEvent::ConfigApplied { for_setup, result } => {
+                if self.pending == Some(LifecycleOp::ApplyConfig) {
+                    self.pending = None;
+                }
+                match result {
+                    Ok(msg) => {
+                        self.settings.dirty = false;
+                        self.settings.pending_plan = None;
+                        self.settings.config_msg = Some((true, msg.clone()));
+                        if for_setup {
+                            self.setup.result_msg = Some((true, msg));
+                            self.setup.active = false;
+                            self.active_tab = Tab::Overview;
+                        }
+                        followup.push(WorkerCommand::Inspect);
+                        followup.push(WorkerCommand::LoadSettingsData);
+                    }
+                    Err(e) => {
+                        if for_setup {
+                            self.setup.result_msg = Some((false, e));
+                        } else {
+                            self.settings.config_msg = Some((false, e));
+                        }
+                    }
+                }
+            }
+            WorkerEvent::ConfigRolledBack(res) => {
+                if self.pending == Some(LifecycleOp::RollbackConfig) {
+                    self.pending = None;
+                }
+                self.settings.pending_rollback_confirm = false;
+                match res {
+                    Ok(msg) => {
+                        self.settings.dirty = false;
+                        self.settings.config_msg = Some((true, msg));
+                        followup.push(WorkerCommand::LoadSettingsData);
+                    }
+                    Err(e) => {
+                        self.settings.config_msg = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::IntegrationPrepared {
+                action,
+                options,
+                for_confirm,
+                for_setup,
+                result,
+            } => {
+                if for_setup {
+                    match result {
+                        Ok(preview) => {
+                            self.setup.step3_preview = Some(preview);
+                            self.setup.step3_msg = None;
+                        }
+                        Err(e) => {
+                            self.setup.step3_preview = None;
+                            self.setup.step3_msg = Some((false, e));
+                        }
+                    }
+                } else {
+                    match result {
+                        Ok(preview) => {
+                            if for_confirm {
+                                self.settings.pending_integration_confirm =
+                                    Some(PendingIntegrationConfirm {
+                                        action,
+                                        options,
+                                        preview: preview.clone(),
+                                    });
+                            }
+                            self.settings.integration_preview = Some(preview);
+                            self.settings.integration_msg = None;
+                        }
+                        Err(e) => {
+                            self.settings.pending_integration_confirm = None;
+                            self.settings.integration_msg = Some((false, e));
+                        }
+                    }
+                }
+            }
+            WorkerEvent::IntegrationCommitted(res) => {
+                self.settings.pending_integration_confirm = None;
+                match res {
+                    Ok(msg) => {
+                        self.settings.integration_msg = Some((true, msg));
+                    }
+                    Err(e) => {
+                        self.settings.integration_msg = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::PluginPinUpdated { result, plugins } => {
+                self.settings.pending_pin_confirm = None;
+                match result {
+                    Ok(msg) => self.settings.plugins_msg = Some((true, msg)),
+                    Err(e) => self.settings.plugins_msg = Some((false, e)),
+                }
+                if let Ok(list) = plugins {
+                    self.settings.discovered_plugins = list;
+                }
+            }
+            WorkerEvent::DiagnosticsReportLoaded { path, result } => {
+                self.diagnostics.report_path = path;
+                match result {
+                    Ok(rep) => {
+                        self.diagnostics.report = rep;
+                        self.diagnostics.report_error = None;
+                    }
+                    Err(e) => {
+                        self.diagnostics.report = None;
+                        self.diagnostics.report_error = Some(e);
+                    }
+                }
+            }
+            WorkerEvent::LogsLoaded(res) => match res {
+                Ok(logs) => {
+                    self.diagnostics.logs_result = Some(logs);
+                    self.diagnostics.logs_error = None;
+                }
+                Err(e) => {
+                    self.diagnostics.logs_result = None;
+                    self.diagnostics.logs_error = Some(e);
+                }
+            },
+            WorkerEvent::ModelsDiscovered(res) => match res {
+                Ok(models) => {
+                    if self.setup.model_key.is_empty()
+                        && let Some(first) = models.first()
+                    {
+                        self.setup.model_key = first.key.clone();
+                    }
+                    let count = models.len();
+                    self.setup.discovered_models = models;
+                    self.setup.discovery_msg =
+                        Some((true, format!("Discovered {count} model(s) (read-only).")));
+                }
+                Err(e) => {
+                    self.setup.discovery_msg = Some((false, e));
+                }
+            },
+            WorkerEvent::StarterPresetsLoaded(res) => match res {
+                Ok(presets) => {
+                    self.setup.presets = presets;
+                    if !self.setup.presets.is_empty() {
+                        self.setup.apply_starter_preset(0);
+                    }
+                }
+                Err(e) => {
+                    self.setup.step2_msg = Some((false, e));
+                }
+            },
         }
+        followup
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigApplyMode {
+    DirectStopped,
+    StopThenApply(String),
+    Disabled(&'static str),
 }
 
 pub fn format_tooltip(label: &str, snapshot: &RelaySnapshot, verified: bool) -> String {
@@ -554,14 +1799,14 @@ mod tests {
 
         // Start transitions into pending lockout and disables Quit tray.
         assert!(matches!(
-            st.handle_action(UiAction::Start),
-            Some(WorkerCommand::Start { port: 1236 })
+            st.handle_action(UiAction::Start).as_slice(),
+            [WorkerCommand::Start { port: 1236 }]
         ));
         assert_eq!(st.tray_summary().icon, TrayIconState::Pending);
         assert_eq!(st.tray_summary().label, "Start pending");
         assert!(!st.can_start());
         assert!(!st.can_quit());
-        assert!(st.handle_action(UiAction::QuitTray).is_none());
+        assert!(st.handle_action(UiAction::QuitTray).is_empty());
         assert!(!st.quit_requested);
 
         // Verified Running state unlocks Stop/Restart/Diagnostics/Quit.
@@ -577,8 +1822,12 @@ mod tests {
         assert!(st.can_start_diagnostics());
         assert!(st.can_quit());
         assert_eq!(st.poll_interval_secs(), 5);
+        assert_eq!(
+            st.config_apply_mode(),
+            ConfigApplyMode::StopThenApply("run-1".into())
+        );
 
-        // Busy loading state switches to 2s poll and Busy icon.
+        // Busy loading state switches to 2s poll, Busy icon, and disables config apply.
         let mut loading = sample_status(1, 0, false, false);
         loading.active_profile = Some("developer".into());
         loading.phase = control::Phase::Loading;
@@ -589,6 +1838,10 @@ mod tests {
         assert_eq!(sum.icon, TrayIconState::Busy);
         assert_eq!(sum.label, "Busy (loading developer 64% (12s))");
         assert_eq!(st.poll_interval_secs(), 2);
+        assert!(matches!(
+            st.config_apply_mode(),
+            ConfigApplyMode::Disabled(_)
+        ));
 
         // Blocked state disables Restart while keeping Stop enabled and bounding tooltip <= 127 UTF-16.
         let mut blocked = sample_status(0, 0, true, false);
@@ -637,7 +1890,80 @@ mod tests {
         assert!(!st.quit_requested);
 
         // Starting while RecoveryRequired shows "Recovering" pending label.
-        assert!(st.handle_action(UiAction::Start).is_some());
+        assert!(!st.handle_action(UiAction::Start).is_empty());
         assert_eq!(st.tray_summary().label, "Recovering");
+    }
+
+    #[test]
+    fn remote_backend_opt_in_clears_desktop_policy_and_rejects_unapproved_remote_draft() {
+        let mut s = SettingsState {
+            backend_plugin: "mock".into(),
+            backend_sha256: "a".repeat(64),
+            desktop_enabled: true,
+            desktop_image: r"C:\Apps\Engine.exe".into(),
+            desktop_sha256: "b".repeat(64),
+            endpoint_text: "10.0.0.5:1234".into(),
+            ..SettingsState::default()
+        };
+
+        // Rejected while allow_remote_backend == false.
+        assert!(s.build_draft().is_err());
+
+        // Enabling allow_remote_backend disables and clears local desktop policy.
+        s.set_allow_remote_backend(true);
+        assert!(!s.desktop_enabled);
+        assert!(s.desktop_image.is_empty());
+        let (relay, desktop) = s.build_draft().unwrap();
+        assert_eq!(relay.backends[0].endpoint.to_string(), "10.0.0.5:1234");
+        assert!(desktop.is_none());
+    }
+
+    #[test]
+    fn setup_wizard_mcp_owner_scopes_provider_target_to_prevent_duplicates() {
+        let mut w = SetupWizardState {
+            selected_provider: Some("agent-a".into()),
+            mcp_owner: McpOwnerChoice::SharedPlatform("host-b".into()),
+            ..SetupWizardState::default()
+        };
+        assert_eq!(w.effective_provider_target(), ProviderTarget::Provider);
+
+        w.mcp_owner = McpOwnerChoice::StandaloneProvider("agent-a".into());
+        assert_eq!(w.effective_provider_target(), ProviderTarget::All);
+
+        w.mcp_owner = McpOwnerChoice::Skip;
+        assert_eq!(w.effective_provider_target(), ProviderTarget::Provider);
+    }
+
+    #[test]
+    fn ui_crate_contains_zero_vendor_hardcoding() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let forbidden = [
+            "lmstudio",
+            "lm studio",
+            "opencode",
+            "t3 code",
+            "t3-code",
+            "qwen",
+        ];
+        fn check_dir(dir: &std::path::Path, forbidden: &[&str]) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    check_dir(&path, forbidden);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    let raw = std::fs::read_to_string(&path).unwrap().to_ascii_lowercase();
+                    // Skip the test block inside state.rs that defines this assertion list.
+                    let prod = raw.split("#[cfg(test)]").next().unwrap_or(&raw);
+                    for kw in forbidden {
+                        assert!(
+                            !prod.contains(kw),
+                            "forbidden vendor keyword '{kw}' found in {}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+        check_dir(&dir, &forbidden);
     }
 }

@@ -1,14 +1,27 @@
 //! Non-blocking bounded background worker for `modelrelay-ui`.
 //!
-//! Runs all named-pipe IPC, lifecycle mutations, offline doctor checks, and skill-state
-//! project scans off the UI thread, waking the sleeping `egui` loop on completion.
+//! Runs all named-pipe IPC, lifecycle mutations, plugin queries (`settings_schema`,
+//! `discover_models`, `starter_presets`), transactional `modelrelay-ops` commands,
+//! offline diagnostics/log reads, and one-time hostname resolution off the UI thread.
 use crate::state::{LifecycleOp, ProjectsBadge, RelaySnapshot, WorkerCommand, WorkerEvent};
 use modelrelay_core::{
     Error, Result,
     control::{self, Diagnostics as DiagOp},
-    live,
+    executable_hash, live,
+    plugin_host::PluginClient,
+};
+use modelrelay_ops::{config_mgr, diagnostics_report, logs, plugins, provider, skills};
+use modelrelay_plugin_sdk::{
+    EmptyParams,
+    backend::{
+        DiscoverModelsParams, DiscoverModelsReply, DiscoveredModel, StarterPreset,
+        StarterPresetsReply,
+    },
+    settings::SettingsSchemaReply,
 };
 use std::{
+    fs,
+    net::{SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -17,7 +30,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-const QUEUE_CAPACITY: usize = 32;
+const QUEUE_CAPACITY: usize = 64;
 
 pub struct WorkerHandle {
     tx: Option<SyncSender<WorkerCommand>>,
@@ -117,6 +130,7 @@ async fn inspect_snapshot(install_dir: &Path) -> RelaySnapshot {
 }
 
 async fn handle_command(install_dir: &Path, cmd: WorkerCommand) -> WorkerEvent {
+    let plugins_dir = install_dir.join("plugins");
     match cmd {
         WorkerCommand::Inspect => {
             let snapshot = inspect_snapshot(install_dir).await;
@@ -217,7 +231,345 @@ async fn handle_command(install_dir: &Path, cmd: WorkerCommand) -> WorkerEvent {
                 message: format_op_error("Doctor", e, None),
             },
         },
+        WorkerCommand::LoadProjects => {
+            WorkerEvent::ProjectsLoaded(skills::list_managed_projects(install_dir))
+        }
+        WorkerCommand::PrepareSkills {
+            action,
+            mut options,
+            for_confirm,
+        } => {
+            options.plugins_dir = Some(plugins_dir);
+            options.installation_dir = Some(install_dir.to_path_buf());
+            let result = skills::prepare(action, &options).map(|p| p.preview);
+            WorkerEvent::SkillsPrepared {
+                action,
+                options,
+                for_confirm,
+                result,
+            }
+        }
+        WorkerCommand::CommitSkills {
+            action,
+            mut options,
+        } => {
+            options.plugins_dir = Some(plugins_dir);
+            options.installation_dir = Some(install_dir.to_path_buf());
+            let result = skills::prepare(action, &options)
+                .and_then(skills::commit)
+                .map(|r| {
+                    format!(
+                        "Skills transaction #{} committed (version: {}, binding: {}).",
+                        r.transaction,
+                        r.installed_version.as_deref().unwrap_or("removed"),
+                        r.installed_binding.as_deref().unwrap_or("none")
+                    )
+                });
+            WorkerEvent::SkillsCommitted(result)
+        }
+        WorkerCommand::LoadSettingsData => {
+            let config = config_mgr::load_operator_config(install_dir);
+            let can_rollback = config_mgr::can_rollback(install_dir);
+            let scanned = plugins::scan_plugins(&plugins_dir);
+            WorkerEvent::SettingsDataLoaded {
+                config,
+                can_rollback,
+                plugins: scanned,
+            }
+        }
+        WorkerCommand::LoadBackendSchema { plugin_id } => {
+            let result = query_backend_schema(&plugins_dir, &plugin_id);
+            WorkerEvent::BackendSchemaLoaded { plugin_id, result }
+        }
+        WorkerCommand::ResolveHostname {
+            hostname,
+            default_port,
+        } => {
+            let result = resolve_hostname_once(&hostname, default_port);
+            WorkerEvent::HostnameResolved(result)
+        }
+        WorkerCommand::HashExecutable { path, target } => {
+            let result = executable_hash(&path)
+                .map_err(|e| format!("failed to compute SHA-256 for {}: {e:?}", path.display()));
+            WorkerEvent::ExecutableHashed {
+                target,
+                path,
+                result,
+            }
+        }
+        WorkerCommand::PlanConfig {
+            relay,
+            allow_remote_backend,
+            desktop,
+            for_setup,
+        } => {
+            let result = config_mgr::plan_config_change(
+                install_dir,
+                &plugins_dir,
+                &relay,
+                allow_remote_backend,
+                desktop,
+                true,
+            );
+            WorkerEvent::ConfigPlanned { for_setup, result }
+        }
+        WorkerCommand::ApplyConfig {
+            plan,
+            stop_run_id,
+            start_after_port,
+            for_setup,
+            setup_provider,
+        } => {
+            let result = async {
+                if let Some(ref run_id) = stop_run_id {
+                    stop_verified(run_id, false)
+                        .await
+                        .map_err(|e| format!("failed to stop relay before apply ({e:?})"))?;
+                }
+                let running = config_mgr::is_relay_running()?;
+                let applied = config_mgr::apply_config_plan(install_dir, &plan, running)?;
+                if let Some(mut prov_opts) = setup_provider {
+                    prov_opts.plugins_dir = Some(plugins_dir.clone());
+                    prov_opts.installation_dir = Some(install_dir.to_path_buf());
+                    let exe = install_dir.join("modelrelay.exe");
+                    if exe.is_file() {
+                        prov_opts.modelrelay_exe = Some(exe);
+                    }
+                    let prep = provider::prepare(provider::Action::Install, &prov_opts)
+                        .or_else(|_| provider::prepare(provider::Action::Update, &prov_opts))?;
+                    if !prep.is_noop() {
+                        let _ = provider::commit(prep)?;
+                    }
+                }
+                let mut msg = format!(
+                    "Configuration applied (relay SHA-256 {}…, backup {}).",
+                    &applied.relay_sha256[..12],
+                    applied.backup_dir.display()
+                );
+                if let Some(port) = start_after_port {
+                    require_empty_runs()
+                        .map_err(|e| format!("applied config, but restart blocked ({e:?})"))?;
+                    live::run_guarded(port, false, require_empty_runs)
+                        .await
+                        .map_err(|e| format!("applied config, but relay restart failed ({e:?})"))?;
+                    msg.push_str(" Relay restarted.");
+                }
+                Ok(msg)
+            }
+            .await;
+            WorkerEvent::ConfigApplied { for_setup, result }
+        }
+        WorkerCommand::RollbackConfig => {
+            let result = config_mgr::is_relay_running()
+                .and_then(|running| config_mgr::rollback_config(install_dir, running))
+                .map(|r| {
+                    format!(
+                        "Rolled back operator config (relay: {}).",
+                        r.restored_relay_sha256
+                            .as_deref()
+                            .map(|h| &h[..12.min(h.len())])
+                            .unwrap_or("removed")
+                    )
+                });
+            WorkerEvent::ConfigRolledBack(result)
+        }
+        WorkerCommand::PrepareIntegration {
+            action,
+            mut options,
+            for_confirm,
+            for_setup,
+        } => {
+            options.plugins_dir = Some(plugins_dir);
+            options.installation_dir = Some(install_dir.to_path_buf());
+            let exe = install_dir.join("modelrelay.exe");
+            if exe.is_file() {
+                options.modelrelay_exe = Some(exe);
+            }
+            let result = provider::prepare(action, &options).map(|p| p.preview);
+            WorkerEvent::IntegrationPrepared {
+                action,
+                options,
+                for_confirm,
+                for_setup,
+                result,
+            }
+        }
+        WorkerCommand::CommitIntegration {
+            action,
+            mut options,
+        } => {
+            options.plugins_dir = Some(plugins_dir);
+            options.installation_dir = Some(install_dir.to_path_buf());
+            let exe = install_dir.join("modelrelay.exe");
+            if exe.is_file() {
+                options.modelrelay_exe = Some(exe);
+            }
+            let result = provider::prepare(action, &options)
+                .and_then(provider::commit)
+                .map(|r| {
+                    format!(
+                        "Integration transaction #{} committed to {}.",
+                        r.transaction,
+                        r.config_path.display()
+                    )
+                });
+            WorkerEvent::IntegrationCommitted(result)
+        }
+        WorkerCommand::PinPlugin { plugin_id, pin } => {
+            let result = if pin {
+                plugins::pin_plugin(&plugins_dir, &plugin_id).map(|e| {
+                    format!(
+                        "Pinned plugin '{plugin_id}' ({}, exe {}…).",
+                        e.kind,
+                        &e.executable_sha256[..12.min(e.executable_sha256.len())]
+                    )
+                })
+            } else {
+                plugins::unpin_plugin(&plugins_dir, &plugin_id).map(|removed| {
+                    if removed {
+                        format!("Unpinned plugin '{plugin_id}'.")
+                    } else {
+                        format!("Plugin '{plugin_id}' was not pinned.")
+                    }
+                })
+            };
+            let scanned = plugins::scan_plugins(&plugins_dir);
+            WorkerEvent::PluginPinUpdated {
+                result,
+                plugins: scanned,
+            }
+        }
+        WorkerCommand::LoadDiagnosticsReport { path } => {
+            let target = path.or_else(|| find_latest_diagnostics_file(install_dir));
+            let result = match &target {
+                Some(p) => diagnostics_report::analyze_file(p).map(Some),
+                None => Ok(None),
+            };
+            WorkerEvent::DiagnosticsReportLoaded {
+                path: target,
+                result,
+            }
+        }
+        WorkerCommand::LoadLogs { query } => {
+            WorkerEvent::LogsLoaded(logs::inspect_logs(install_dir, &query))
+        }
+        WorkerCommand::DiscoverModels {
+            plugin_id,
+            endpoint,
+            allow_remote_backend,
+        } => {
+            let result =
+                query_discover_models(&plugins_dir, &plugin_id, endpoint, allow_remote_backend);
+            WorkerEvent::ModelsDiscovered(result)
+        }
+        WorkerCommand::LoadStarterPresets { plugin_id } => {
+            let result = query_starter_presets(&plugins_dir, &plugin_id);
+            WorkerEvent::StarterPresetsLoaded(result)
+        }
     }
+}
+
+fn query_backend_schema(
+    plugins_dir: &Path,
+    plugin_id: &str,
+) -> std::result::Result<SettingsSchemaReply, String> {
+    let mut client =
+        PluginClient::start_backend_query(plugins_dir, plugin_id, &["settings_schema"])
+            .map_err(|e| format!("backend plugin does not expose settings_schema ({e:?})"))?;
+    client
+        .call_typed("settings_schema", EmptyParams {})
+        .map_err(|(e, d)| format!("settings_schema failed ({e:?}): {}", d.unwrap_or_default()))
+}
+
+fn query_discover_models(
+    plugins_dir: &Path,
+    plugin_id: &str,
+    endpoint: SocketAddr,
+    allow_remote_backend: bool,
+) -> std::result::Result<Vec<DiscoveredModel>, String> {
+    let mut client =
+        PluginClient::start_backend_query(plugins_dir, plugin_id, &["discover_models"])
+            .map_err(|e| format!("backend plugin does not expose discover_models ({e:?})"))?;
+    let reply: DiscoverModelsReply = client
+        .call_typed(
+            "discover_models",
+            DiscoverModelsParams {
+                endpoint,
+                allow_remote_backend,
+            },
+        )
+        .map_err(|(e, d)| format!("discover_models failed ({e:?}): {}", d.unwrap_or_default()))?;
+    Ok(reply.models)
+}
+
+fn query_starter_presets(
+    plugins_dir: &Path,
+    plugin_id: &str,
+) -> std::result::Result<Vec<StarterPreset>, String> {
+    let mut client =
+        PluginClient::start_backend_query(plugins_dir, plugin_id, &["starter_presets"])
+            .map_err(|e| format!("backend plugin does not expose starter_presets ({e:?})"))?;
+    let reply: StarterPresetsReply = client
+        .call_typed("starter_presets", EmptyParams {})
+        .map_err(|(e, d)| format!("starter_presets failed ({e:?}): {}", d.unwrap_or_default()))?;
+    Ok(reply.presets)
+}
+
+fn resolve_hostname_once(
+    hostname: &str,
+    default_port: u16,
+) -> std::result::Result<SocketAddr, String> {
+    let trimmed = hostname.trim();
+    if trimmed.is_empty() {
+        return Err("enter a hostname or host:port to resolve".into());
+    }
+    let query = if trimmed.contains(':') && !trimmed.starts_with('[') {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}:{default_port}")
+    };
+    let mut addrs = query
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS resolution failed for '{trimmed}': {e}"))?;
+    let chosen = addrs
+        .find(|a| !a.ip().is_unspecified())
+        .ok_or_else(|| format!("no usable IP address resolved for '{trimmed}'"))?;
+    Ok(chosen)
+}
+
+fn find_latest_diagnostics_file(install_dir: &Path) -> Option<PathBuf> {
+    let runs_dir = install_dir.join("runs");
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    fn walk(dir: &Path, depth: usize, best: &mut Option<(std::time::SystemTime, PathBuf)>) {
+        if depth > 4 {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                walk(&path, depth + 1, best);
+            } else if meta.is_file()
+                && path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                && let Ok(modified) = meta.modified()
+                && best.as_ref().is_none_or(|(t, _)| modified > *t)
+            {
+                *best = Some((modified, path));
+            }
+        }
+    }
+    if runs_dir.is_dir() {
+        walk(&runs_dir, 0, &mut best);
+    }
+    best.map(|(_, p)| p)
 }
 
 async fn stop_verified(run_id: &str, for_restart: bool) -> Result<Option<u16>> {
@@ -249,7 +601,7 @@ async fn diagnostics_verified(run_id: &str, op: DiagOp) -> Result<()> {
 
 fn scan_projects_badge(install_dir: &Path) -> ProjectsBadge {
     use modelrelay_ops::skills::{AVAILABLE_VERSION, SkillDriftState};
-    let Ok(projects) = modelrelay_ops::skills::list_managed_projects(install_dir) else {
+    let Ok(projects) = skills::list_managed_projects(install_dir) else {
         return ProjectsBadge::default();
     };
     let mut badge = ProjectsBadge {

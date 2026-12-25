@@ -8,4 +8,6 @@ pub mod plugins;
 pub mod provider;
 pub mod skills;
 
+pub use modelrelay_mcp::store::BatchGuard;
+
 pub type OpsResult<T> = std::result::Result<T, String>;

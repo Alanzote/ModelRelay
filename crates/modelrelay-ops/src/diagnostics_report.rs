@@ -14,7 +14,7 @@ use std::os::windows::fs::MetadataExt;
 
 const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Report {
     pub schema: u64,
     pub relay: Option<String>,
@@ -36,7 +36,7 @@ pub struct Report {
     pub hardware: Option<HardwareSummary>,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct LifecycleSummary {
     pub startup: u64,
     pub transition: u64,
@@ -46,7 +46,7 @@ pub struct LifecycleSummary {
     pub short_residency_switches: u64,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct TimingSummary {
     pub total_queue_ms: f64,
     pub total_prepare_ms: f64,
@@ -57,7 +57,7 @@ pub struct TimingSummary {
     pub longest_gap_ms: Option<f64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct ProfileSummary {
     pub profile: usize,
     pub context: u32,
@@ -72,7 +72,7 @@ pub struct ProfileSummary {
     pub median_estimated_generation_tps: Option<f64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct HardwareSummary {
     pub samples: u64,
     pub gpu_util_mean_pct: Option<f64>,
