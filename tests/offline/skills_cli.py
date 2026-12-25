@@ -1,4 +1,4 @@
-"""Black-box v3.3 pluggable skill management checks, isolated from installed applications."""
+"""Black-box v3.4 pluggable skill & integration management checks, isolated from installed applications."""
 import concurrent.futures
 import hashlib
 import json
@@ -15,8 +15,8 @@ FILES = tuple(Path("modelrelay-" + role) / "SKILL.md" for role in ROLES)
 
 OPENCODE_MANIFEST = Path("plugins/opencode-provider/plugin.json")
 OPENCODE_EXE = Path("local/opencode-provider-build/debug/opencode-provider.exe")
-T3_MANIFEST = Path("plugins/t3-opencode-binding/plugin.json")
-T3_EXE = Path("local/t3-binding-build/debug/t3-opencode-binding.exe")
+T3_MANIFEST = Path("plugins/t3-code/plugin.json")
+T3_EXE = Path("local/t3-code-build/debug/t3-code.exe")
 
 
 def sha256_file(path: Path) -> str:
@@ -48,14 +48,14 @@ def package(directory, binary=Path("target/debug/modelrelay.exe")):
         "schema": 1,
         "plugins": {
             "opencode": stage_plugin(plugins_root, "opencode", OPENCODE_MANIFEST, OPENCODE_EXE),
-            "t3-opencode": stage_plugin(plugins_root, "t3-opencode", T3_MANIFEST, T3_EXE),
+            "t3-code": stage_plugin(plugins_root, "t3-code", T3_MANIFEST, T3_EXE),
         },
     }
     (plugins_root / "pins.json").write_text(json.dumps(pins, indent=2), encoding="utf-8")
     return cli
 
 
-def command(cli, action, project, answer="", ok=True, implicit=False, binding="t3-opencode", provider=None):
+def command(cli, action, project, answer="", ok=True, implicit=False, binding="t3-code", provider=None, env=None):
     args = [cli, "skills", action]
     if not implicit:
         args.append(project)
@@ -64,7 +64,7 @@ def command(cli, action, project, answer="", ok=True, implicit=False, binding="t
     if provider is not None:
         args.extend(["--provider", provider])
     result = subprocess.run(args, input=answer, capture_output=True, text=True,
-                            cwd=project if implicit else cli.parent, timeout=10)
+                            cwd=project if implicit else cli.parent, env=env, timeout=10)
     output = result.stdout + result.stderr
     if (result.returncode == 0) != ok:
         raise AssertionError((action, result.returncode, output[-400:]))
@@ -98,7 +98,7 @@ class Skills(unittest.TestCase):
     def check_installed(self):
         data = json.loads(self.receipt().read_bytes())
         current = data["current"]
-        self.assertEqual(current["binding"], "t3-opencode")
+        self.assertEqual(current["binding"], "t3-code")
         self.assertEqual(current["provider"], "opencode")
         self.assertEqual(current["skills_dir"], ".opencode/skills")
         for path, item in zip(FILES, current["files"]):
@@ -107,7 +107,7 @@ class Skills(unittest.TestCase):
         self.assertFalse((self.skills / "manifest.json").exists())
         self.assertEqual(self.other.read_bytes(), b"private unrelated skill")
 
-    def test_v33_mcp_skills_binding_clauses_and_receipt(self):
+    def test_v34_mcp_skills_binding_clauses_and_receipt(self):
         self.cmd("install", "APPLY\n")
         self.check_installed()
         architect, coordinator, developer = [
@@ -117,17 +117,23 @@ class Skills(unittest.TestCase):
         dev_sha = hashlib.sha256(developer.encode("utf-8")).hexdigest()
         self.assertIn(coord_sha, architect)
         self.assertIn(dev_sha, architect)
+        for text in (architect, coordinator, developer):
+            self.assertIn(".opencode/skills/modelrelay-ROLE/SKILL.md", text)
+            self.assertNotIn("{{skills_dir}}", text)
         for clause in (
-            "ModelRelay v3.3 | Active role: Architect | Binding: t3-opencode",
-            "READY Architect v3.3",
+            "ModelRelay v3.4 | Active role: Architect | Binding: t3-code",
+            "READY Architect v3.4",
             "ZERO tool calls after `delegate_task`",
             "orchestrator_capabilities",
             "mr_status",
             "mr_plan",
+            "mr_plan.workflow",
+            "mr_status.researchRouting",
             "mr_activate_wave",
             "mr_review",
             "mr_close",
             "accept_settled",
+            "amend_scope",
             "undeclared_ignored_dirs",
             "never dispatch parallel direct research leaves",
             "never run `skill` and hash in parallel",
@@ -138,11 +144,13 @@ class Skills(unittest.TestCase):
         ):
             self.assertIn(clause, architect)
         for clause in (
-            "ModelRelay v3.3 | Active role: Coordinator | Binding: t3-opencode",
+            "ModelRelay v3.4 | Active role: Coordinator | Binding: t3-code",
             "never run `skill` and hash in parallel",
             "ZERO tool calls after `delegate_task`",
             "mr_status",
             "mr_activate_wave",
+            "mr_activate_wave.assignments[].dispatch",
+            "replace_pre_ready",
             "mr_settle",
             "mr_close",
             "MCP role boundaries",
@@ -151,10 +159,11 @@ class Skills(unittest.TestCase):
         ):
             self.assertIn(clause, coordinator)
         for clause in (
-            "ModelRelay v3.3 | Active role: Developer | Binding: t3-opencode",
+            "ModelRelay v3.4 | Active role: Developer | Binding: t3-code",
             "never run `skill` and hash in parallel",
             "mr_status",
             "mr_submit",
+            "sync_worktree",
             "MCP role boundaries",
             "Recovery and stopping rules",
             "correct_submission",
@@ -170,7 +179,7 @@ class Skills(unittest.TestCase):
         preview = self.cmd("plan", implicit=True)
         for role in ROLES:
             self.assertIn("modelrelay-" + role, preview)
-        self.assertIn("Available release v3.3 (t3-opencode)", preview)
+        self.assertIn("Available release v3.4 (t3-code)", preview)
         for answer in ("", "yes\n", "APPLY extra\n"):
             self.cmd("install", answer, ok=False)
         self.assertEqual(snapshot(self.root), before)
@@ -178,7 +187,7 @@ class Skills(unittest.TestCase):
         self.check_installed()
         # status works even when --binding is omitted (reads binding from receipt).
         status = self.cmd("status", binding=None)
-        self.assertIn("Installed v3.3 (t3-opencode)", status)
+        self.assertIn("Installed v3.4 (t3-code)", status)
         before = snapshot(self.root)
         for action in ("install", "update", "plan", "status"):
             self.cmd(action)
@@ -263,7 +272,7 @@ class Skills(unittest.TestCase):
 
         self.cmd("update", "APPLY\n")
         self.check_installed()
-        self.assertIn("Installed v3.3 (t3-opencode)", self.cmd("status"))
+        self.assertIn("Installed v3.4 (t3-code)", self.cmd("status"))
 
         # Corrupt backup hash must block rollback.
         saved = path.read_bytes()
@@ -291,7 +300,7 @@ class Skills(unittest.TestCase):
 
     def test_edit_during_preview_is_preserved(self):
         self.cmd("install", "APPLY\n")
-        with subprocess.Popen([self.cli, "skills", "uninstall", self.project, "--binding", "t3-opencode"],
+        with subprocess.Popen([self.cli, "skills", "uninstall", self.project, "--binding", "t3-code"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE) as proc:
             def preview():
@@ -341,10 +350,190 @@ class Skills(unittest.TestCase):
         # Tamper with binding executable hash in pins.json -> must fail closed.
         pins_path = self.cli.parent / "plugins/pins.json"
         pins = json.loads(pins_path.read_bytes())
-        pins["plugins"]["t3-opencode"]["executable_sha256"] = "0" * 64
+        pins["plugins"]["t3-code"]["executable_sha256"] = "0" * 64
         pins_path.write_text(json.dumps(pins), encoding="utf-8")
-        self.cmd("install", "APPLY\n", binding="t3-opencode", ok=False)
+        self.cmd("install", "APPLY\n", binding="t3-code", ok=False)
         self.assertEqual(snapshot(self.project), before)
+
+    def test_v33_t3_opencode_receipt_upgrades_to_v34_t3_code_and_rolls_back(self):
+        self.cmd("install", "APPLY\n")
+        path = self.receipt()
+        data = json.loads(path.read_bytes())
+        prior_manifest = "1111111111111111111111111111111111111111111111111111111111111111"
+        data["current"] = {
+            "manifest": prior_manifest,
+            "binding": "t3-opencode",
+            "provider": "opencode",
+            "skills_dir": ".opencode/skills",
+            "files": [],
+        }
+        for role, relative in zip(ROLES, FILES):
+            old = (
+                f"---\nname: modelrelay-{role}\ndescription: v33\n---\n\n"
+                f"ModelRelay v3.3 | Active role: {role.title()} | Binding: t3-opencode\n"
+            ).encode("utf-8")
+            data["current"]["files"].append({
+                "text": old.decode("utf-8"),
+                "sha256": hashlib.sha256(old).hexdigest(),
+            })
+            (self.skills / relative).write_bytes(old)
+        path.write_bytes(json.dumps(data).encode("utf-8"))
+        previous = snapshot(self.skills)
+
+        self.assertIn("stale", self.cmd("plan", binding="t3-code"))
+        self.cmd("update", "APPLY\n", binding="t3-code")
+        self.check_installed()
+        self.assertIn("Installed v3.4 (t3-code)", self.cmd("status"))
+
+        rb = self.cmd("rollback", "APPLY\n", binding=None)
+        self.assertIn(f"Installed v3.3 (t3-opencode)  {prior_manifest}", rb)
+        self.assertEqual(snapshot(self.skills), previous)
+
+    def test_active_batch_guard_blocks_writes_and_allows_plan_status(self):
+        repo = self.root / "git_proj"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        (repo / "src.txt").write_text("v0\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "init"],
+            cwd=repo,
+            check=True,
+        )
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        agent_home = self.root / "agent-home"
+        env = dict(os.environ, MODELRELAY_AGENT_HOME=str(agent_home))
+
+        # Start an active (unclosed) batch via `modelrelay mcp` mr_plan.
+        plan = {
+            "schema": "v3-alpha",
+            "batch": "BG1",
+            "baseline": head,
+            "protected": [],
+            "tasks": [{
+                "id": "T1",
+                "objective": "Modify src.txt",
+                "operations": [{"path": "src.txt", "op": "modify"}],
+                "needs": ["src.txt"],
+                "checks": ["unit"],
+                "deliverables": ["code"],
+                "dependencies": [],
+                "workspaces": [],
+            }],
+        }
+        with subprocess.Popen(
+            [self.cli, "mcp"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=repo,
+            env=env,
+        ) as mcp:
+            def rpc(msg):
+                mcp.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
+                mcp.stdin.flush()
+                return json.loads(mcp.stdout.readline().decode("utf-8"))
+
+            try:
+                rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"roots": [{"uri": repo.as_uri()}]}})
+                res = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "mr_plan", "arguments": {"plan": plan}}})
+                self.assertFalse(res["result"]["isError"], res)
+            finally:
+                mcp.stdin.close()
+                mcp.wait(timeout=10)
+
+        # Read-only plan & status succeed and warn about active batch BG1.
+        plan_out = command(self.cli, "plan", repo, env=env)
+        self.assertIn("WARNING: active batch BG1", plan_out)
+        status_out = command(self.cli, "status", repo, env=env)
+        self.assertIn("WARNING: active batch BG1", status_out)
+
+        # Write action fails closed before confirmation with zero mutations.
+        before = snapshot(repo)
+        blocked_out = command(self.cli, "install", repo, "APPLY\n", ok=False, env=env)
+        self.assertIn("active batch 'BG1'", blocked_out)
+        self.assertEqual(snapshot(repo), before)
+
+        # Close batch (block + abandon) -> skills install succeeds!
+        with subprocess.Popen(
+            [self.cli, "mcp"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=repo,
+            env=env,
+        ) as mcp2:
+            def rpc2(msg):
+                mcp2.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
+                mcp2.stdin.flush()
+                return json.loads(mcp2.stdout.readline().decode("utf-8"))
+
+            try:
+                rpc2({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"roots": [{"uri": repo.as_uri()}]}})
+                rpc2({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "mr_close", "arguments": {"action": "block", "batch": "BG1", "reason": "stop"}}})
+                res = rpc2({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "mr_close", "arguments": {"action": "abandon", "batch": "BG1", "native_settled": True, "reason": "done"}}})
+                self.assertFalse(res["result"]["isError"], res)
+            finally:
+                mcp2.stdin.close()
+                mcp2.wait(timeout=10)
+
+        command(self.cli, "install", repo, "APPLY\n", env=env)
+        self.assertTrue((repo / ".opencode/skills/modelrelay-architect/SKILL.md").is_file())
+
+        # Corrupt current.json in agent-v3 store -> blocks uninstall fail-closed!
+        current_path, = agent_home.glob("*/current.json")
+        current_path.write_text("corrupt-json", encoding="utf-8")
+        before_corrupt = snapshot(repo)
+        corrupt_out = command(self.cli, "uninstall", repo, "APPLY\n", ok=False, env=env)
+        self.assertIn("unverified or corrupt agent-v3 store", corrupt_out)
+        self.assertEqual(snapshot(repo), before_corrupt)
+
+    def test_integration_alias_guided_manual_and_duplicate_mcp_advisory(self):
+        # 1. `modelrelay integration plan t3-code` auto-scopes default `all` -> `mcp`,
+        # renders GuidedManual read-only with zero provider-state writes.
+        res = subprocess.run(
+            [self.cli, "integration", "plan", "t3-code"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("guided_manual", res.stdout)
+        self.assertIn("mcpServers", res.stdout)
+        self.assertFalse((self.cli.parent / "provider-state").exists())
+
+        # 2. GuidedManual write action refuses cleanly.
+        refused = subprocess.run(
+            [self.cli, "integration", "install", "t3-code"],
+            input="APPLY\n",
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("guided manual", (refused.stdout + refused.stderr).lower())
+
+        # 3. `opencode` targeting `mcp` while `t3-code` platform is pinned emits duplicate-MCP advisory.
+        cfg = self.root / "oc_advisory.json"
+        adv = subprocess.run(
+            [self.cli, "provider", "plan", "opencode", "--target", "mcp", "--config", str(cfg)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(adv.returncode, 0, adv.stdout + adv.stderr)
+        self.assertIn("Advisory", adv.stdout)
+        self.assertIn("t3-code", adv.stdout)
+        self.assertIn("--target provider", adv.stdout)
+
+        # 4. Explicit `--target provider` on `t3-code` (lacks `provider` capability) refuses fail-closed.
+        no_prov = subprocess.run(
+            [self.cli, "integration", "plan", "t3-code", "--target", "provider"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertNotEqual(no_prov.returncode, 0)
 
 
 if __name__ == "__main__":

@@ -96,7 +96,8 @@ pub enum Command {
         #[arg(long)]
         relay_url: Option<String>,
     },
-    /// Manage external provider and MCP configuration files via pinned provider plugins
+    /// Manage external provider and MCP configuration files via pinned integration plugins
+    #[command(alias = "integration")]
     Provider {
         #[command(subcommand)]
         action: crate::provider::Action,
@@ -114,8 +115,8 @@ pub enum Command {
     TrayHost { port: u16 },
     /// Manage project-local role skills using pinned provider and skill binding plugins
     #[command(after_long_help = r"Examples:
-  modelrelay skills plan C:\Projects\Example --binding t3-opencode
-  modelrelay skills install C:\Projects\Example --binding t3-opencode
+  modelrelay skills plan C:\Projects\Example --binding t3-code
+  modelrelay skills install C:\Projects\Example --binding t3-code
   modelrelay skills status C:\Projects\Example
 
 Omit PROJECT to use the current directory. Only apply changes between batches.

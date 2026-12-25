@@ -1,0 +1,10 @@
+//! Shared transactional operations engine consumed identically by `modelrelay-cli` and
+//! `modelrelay-ui` (zero UI/CLI framework dependencies).
+pub mod config_mgr;
+pub mod diagnostics_report;
+pub mod fs_safe;
+pub mod plugins;
+pub mod provider;
+pub mod skills;
+
+pub type OpsResult<T> = std::result::Result<T, String>;

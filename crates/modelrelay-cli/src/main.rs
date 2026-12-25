@@ -1,5 +1,4 @@
 mod cli;
-mod diagnostics_report;
 mod provider;
 mod skills;
 
@@ -228,10 +227,23 @@ fn diagnostics(
 ) -> Result<(), Error> {
     use cli::{DiagnosticAction::*, Level};
     if let Report { file } = action {
-        return diagnostics_report::run(&file, json).map_err(|error| {
+        let report = modelrelay_ops::diagnostics_report::analyze_file(&file).map_err(|error| {
             eprintln!("Diagnostics report failed: {error}");
             Error::Cancelled
-        });
+        })?;
+        if json {
+            let formatted = serde_json::to_string_pretty(&report).map_err(|error| {
+                eprintln!("Diagnostics report failed: {error}");
+                Error::Cancelled
+            })?;
+            println!("{formatted}");
+        } else {
+            print!(
+                "{}",
+                modelrelay_ops::diagnostics_report::format_report_text(&report)
+            );
+        }
+        return Ok(());
     }
     use control::Diagnostics as Op;
     let op = match action {

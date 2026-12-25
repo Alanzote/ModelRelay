@@ -1136,7 +1136,7 @@ fn main() {
         shutil.copy2(CLI, cli)
 
         plugins_dir = portable / "plugins"
-        # Stage opencode provider + t3-opencode binding + lmstudio backend together under plugins/
+        # Stage opencode provider + t3-code platform + lmstudio backend together under plugins/
         pins = {"schema": 1, "plugins": {}}
         for kind, pid, manifest_src, exe_src in (
             (
@@ -1152,10 +1152,10 @@ fn main() {
                 Path("local/opencode-provider-build/debug/opencode-provider.exe").resolve(),
             ),
             (
-                "skill_binding",
-                "t3-opencode",
-                Path("plugins/t3-opencode-binding/plugin.json").resolve(),
-                Path("local/t3-binding-build/debug/t3-opencode-binding.exe").resolve(),
+                "platform",
+                "t3-code",
+                Path("plugins/t3-code/plugin.json").resolve(),
+                Path("local/t3-code-build/debug/t3-code.exe").resolve(),
             ),
         ):
             dst = plugins_dir / pid
@@ -1217,7 +1217,7 @@ fn main() {
 
         # 1. `modelrelay discover` lists all 3 plugins inertly from the single plugins/ directory.
         disc = subprocess.run([cli, "discover", portable], capture_output=True, text=True, check=True)
-        self.assertEqual(json.loads(disc.stdout), ["lmstudio", "opencode", "t3-opencode"])
+        self.assertEqual(json.loads(disc.stdout), ["lmstudio", "opencode", "t3-code"])
 
         # 2. `modelrelay doctor --port 0` verifies the unified config/ + plugins/ layout offline.
         self.assertFalse((config / "plugins").exists())

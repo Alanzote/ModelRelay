@@ -53,7 +53,7 @@ try {
             'tests/fixtures/mock-backend/Cargo.toml' = 'local/mock-build'
             'plugins/lmstudio-backend/Cargo.toml' = 'local/lmstudio-plugin'
             'plugins/opencode-provider/Cargo.toml' = 'local/opencode-provider-build'
-            'plugins/t3-opencode-binding/Cargo.toml' = 'local/t3-binding-build'
+            'plugins/t3-code/Cargo.toml' = 'local/t3-code-build'
         }
         foreach ($manifest in $suites.Keys) {
             $fmtArgs = @('fmt', '--manifest-path', $manifest)
@@ -75,7 +75,7 @@ try {
         Invoke-RelayCargo @('build', '--offline', '--locked', '--manifest-path',
                             'plugins/opencode-provider/Cargo.toml', '--target-dir', 'local/opencode-provider-build')
         Invoke-RelayCargo @('build', '--offline', '--locked', '--manifest-path',
-                            'plugins/t3-opencode-binding/Cargo.toml', '--target-dir', 'local/t3-binding-build')
+                            'plugins/t3-code/Cargo.toml', '--target-dir', 'local/t3-code-build')
     }
 
     Write-Output "=== tests/offline/windows_resources.ps1 ==="

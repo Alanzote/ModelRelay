@@ -1,16 +1,18 @@
 //! Offline analyzer for exported or sealed ModelRelay diagnostics JSONL files.
+use crate::OpsResult;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{BufRead, BufReader, Read},
-    os::windows::fs::MetadataExt,
     path::Path,
 };
 
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
+
 const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Debug, Serialize)]
 pub struct Report {
@@ -152,13 +154,18 @@ fn mean_f64(values: &[f64]) -> Option<f64> {
     Some(round2(values.iter().sum::<f64>() / values.len() as f64))
 }
 
-pub fn analyze_reader<R: Read>(reader: R) -> Result<Report> {
+pub fn analyze_reader<R: Read>(reader: R) -> OpsResult<Report> {
     let mut lines = BufReader::new(reader).lines();
-    let first = lines.next().ok_or("empty diagnostics file")??;
-    let header: Value = serde_json::from_str(&first)?;
-    let schema = header["schema"].as_u64().ok_or("missing schema header")?;
+    let first = lines
+        .next()
+        .ok_or_else(|| "empty diagnostics file".to_owned())?
+        .map_err(|e| e.to_string())?;
+    let header: Value = serde_json::from_str(&first).map_err(|e| e.to_string())?;
+    let schema = header["schema"]
+        .as_u64()
+        .ok_or_else(|| "missing schema header".to_owned())?;
     if schema != 1 {
-        return Err(format!("unsupported diagnostics schema {schema}").into());
+        return Err(format!("unsupported diagnostics schema {schema}"));
     }
     let relay = header["relay"].as_str().map(ToOwned::to_owned);
     let detailed = header["detailed"].as_bool().unwrap_or(false);
@@ -199,11 +206,11 @@ pub fn analyze_reader<R: Read>(reader: R) -> Result<Report> {
     let mut cpu_pcts: Vec<f64> = Vec::new();
 
     for line in lines {
-        let line = line?;
+        let line = line.map_err(|e| e.to_string())?;
         if line.trim().is_empty() {
             continue;
         }
-        let v: Value = serde_json::from_str(&line)?;
+        let v: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         if let Some(summary) = v.get("summary").and_then(Value::as_object) {
             sealed = true;
             duration_ms = summary
@@ -433,20 +440,26 @@ pub fn analyze_reader<R: Read>(reader: R) -> Result<Report> {
     })
 }
 
-pub fn run(path: &Path, json: bool) -> Result<()> {
-    let meta = fs::symlink_metadata(path)?;
-    if !meta.is_file() || meta.file_attributes() & 0x400 != 0 {
-        return Err("expected a regular local diagnostics file".into());
+pub fn analyze_file(path: &Path) -> OpsResult<Report> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let is_reparse = meta.file_attributes() & 0x400 != 0;
+    #[cfg(not(windows))]
+    let is_reparse = false;
+    if !meta.is_file() || meta.file_type().is_symlink() || is_reparse {
+        return Err("expected a regular local diagnostics file".to_owned());
     }
     if meta.len() > MAX_REPORT_BYTES {
-        return Err("diagnostics file exceeds 64 MiB safety limit".into());
+        return Err("diagnostics file exceeds 64 MiB safety limit".to_owned());
     }
-    let report = analyze_reader(File::open(path)?)?;
-    if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-        return Ok(());
-    }
-    println!(
+    analyze_reader(File::open(path).map_err(|e| e.to_string())?)
+}
+
+pub fn format_report_text(report: &Report) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
         "Diagnostics report | schema {} | relay {} | level {} | sealed {}",
         report.schema,
         report.relay.as_deref().unwrap_or("unknown"),
@@ -457,7 +470,8 @@ pub fn run(path: &Path, json: bool) -> Result<()> {
         },
         report.sealed
     );
-    println!(
+    let _ = writeln!(
+        out,
         "Requests: {} total ({} completed, {} canceled, {} incomplete) | duration: {} | dropped: {}",
         report.requests,
         report.completed,
@@ -470,7 +484,8 @@ pub fn run(path: &Path, json: bool) -> Result<()> {
             .dropped
             .map_or_else(|| "unknown".into(), |n| n.to_string()),
     );
-    println!(
+    let _ = writeln!(
+        out,
         "Lifecycle: startup {} | transition {} | reload {} | reuse {} | short switches {}",
         report.lifecycle.startup,
         report.lifecycle.transition,
@@ -485,9 +500,10 @@ pub fn run(path: &Path, json: bool) -> Result<()> {
             .map(|(k, v)| format!("{k}={v}"))
             .collect::<Vec<_>>()
             .join(", ");
-        println!("Queue reasons: {reasons}");
+        let _ = writeln!(out, "Queue reasons: {reasons}");
     }
-    println!(
+    let _ = writeln!(
+        out,
         "Timing totals (s): queue {:.2} | prepare {:.2} (load {:.2}, unload {:.2}) | ttft {:.2} | gen {:.2} | max gap {}",
         report.timing_ms.total_queue_ms / 1000.0,
         report.timing_ms.total_prepare_ms / 1000.0,
@@ -501,7 +517,8 @@ pub fn run(path: &Path, json: bool) -> Result<()> {
             .map_or_else(|| "n/a".into(), |ms| format!("{:.2} ms", ms)),
     );
     for p in &report.profiles {
-        println!(
+        let _ = writeln!(
+            out,
             "  Profile {} (ctx {}): {} reqs ({} ok) | med TTFT {} | med gen {} | med prompt/out {}/{} | est gen t/s {}",
             p.profile,
             p.context,
@@ -520,7 +537,8 @@ pub fn run(path: &Path, json: bool) -> Result<()> {
         );
     }
     if let Some(hw) = &report.hardware {
-        println!(
+        let _ = writeln!(
+            out,
             "Hardware ({} samples): GPU mean/med/max {}/{}/{}% ({} zero) | VRAM peak {} / {} MiB | power mean/max {}/{} W | temp max {} C | PCIe RX med {} kB/s | CPU mean {}%",
             hw.samples,
             hw.gpu_util_mean_pct
@@ -546,7 +564,7 @@ pub fn run(path: &Path, json: bool) -> Result<()> {
                 .map_or_else(|| "n/a".into(), |v| format!("{v:.1}")),
         );
     }
-    Ok(())
+    out
 }
 
 #[cfg(test)]

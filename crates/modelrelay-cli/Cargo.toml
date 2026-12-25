@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 modelrelay-core.workspace = true
 modelrelay-mcp.workspace = true
+modelrelay-ops.workspace = true
 modelrelay-plugin-sdk.workspace = true
 modelrelay-skills.workspace = true
 clap.workspace = true
@@ -20,4 +21,3 @@ tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 modelrelay-tray.workspace = true
-windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }

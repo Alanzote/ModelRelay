@@ -243,13 +243,13 @@ dependencies = [
  "clap",
  "modelrelay-core",
  "modelrelay-mcp",
+ "modelrelay-ops",
  "modelrelay-plugin-sdk",
  "modelrelay-skills",
  "modelrelay-tray",
  "serde",
  "serde_json",
  "tokio",
- "windows-sys",
 ]
 
 [[package]]
@@ -295,6 +295,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "modelrelay-ops"
+version = "0.1.0"
+dependencies = [
+ "modelrelay-core",
+ "modelrelay-mcp",
+ "modelrelay-plugin-sdk",
+ "modelrelay-skills",
+ "serde",
+ "serde_json",
+ "windows-sys",
+]
+
+[[package]]
 name = "modelrelay-plugin-sdk"
 version = "0.1.0"
 dependencies = [
@@ -304,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "modelrelay-skills"
-version = "3.3.0"
+version = "3.4.0"
 dependencies = [
  "serde",
  "serde_json",

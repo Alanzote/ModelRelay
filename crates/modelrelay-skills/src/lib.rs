@@ -1,6 +1,6 @@
-//! Platform-agnostic embedded role skill renderer and SHA-256 digests (`v3.3`).
-//! Generic role definitions live in `roles/`; platform bindings are supplied at runtime by
-//! `skill_binding` plugins so zero agentic/skill platform schemas are hardcoded in core.
+//! Platform-agnostic embedded role skill renderer and SHA-256 digests (`v3.4`).
+//! Generic role definitions live in `templates/`; platform bindings are supplied at runtime by
+//! `skill_binding` / `platform` plugins so zero agentic/skill platform schemas are hardcoded in core.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -31,7 +31,7 @@ struct SkillManifest<'a> {
     version: &'static str,
 }
 
-pub const VERSION: &str = "v3.3";
+pub const VERSION: &str = "v3.4";
 pub const ROLES: [&str; 3] = [
     "modelrelay-architect",
     "modelrelay-coordinator",
@@ -78,6 +78,22 @@ pub fn valid_binding_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Validate a relative forward-slash skills directory path (e.g. `.opencode/skills`).
+/// Rejects absolute paths, drive letters, backslashes, traversal, leading `-`, or shell characters.
+pub fn safe_skills_dir(rel: &str) -> bool {
+    !rel.is_empty()
+        && rel.len() <= 240
+        && rel.is_ascii()
+        && !rel.starts_with(['/', '\\', '-'])
+        && rel.split('/').all(|seg| {
+            !matches!(seg, "" | "." | "..")
+                && !seg.contains(['\\', ':'])
+                && seg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
 }
 
 /// Pure-Rust FIPS 180-4 SHA-256 hex digest (no external crate or OS dependency).
@@ -153,6 +169,25 @@ pub fn sha256_hex(data: &[u8]) -> String {
 }
 
 pub fn render_with_binding(binding: &SkillBinding) -> Result<RenderedBundle, &'static str> {
+    render_inner(binding, None)
+}
+
+/// Render all three role skills using `binding`, substituting `{{skills_dir}}` with the
+/// validated relative `skills_dir` before computing SHA-256 digests.
+pub fn render_with_binding_in(
+    binding: &SkillBinding,
+    skills_dir: &str,
+) -> Result<RenderedBundle, &'static str> {
+    if !safe_skills_dir(skills_dir) {
+        return Err("invalid skills_dir");
+    }
+    render_inner(binding, Some(skills_dir))
+}
+
+fn render_inner(
+    binding: &SkillBinding,
+    skills_dir: Option<&str>,
+) -> Result<RenderedBundle, &'static str> {
     if !valid_binding_id(&binding.id)
         || binding.worker_md.trim().is_empty()
         || binding.dispatcher_md.trim().is_empty()
@@ -167,8 +202,12 @@ pub fn render_with_binding(binding: &SkillBinding) -> Result<RenderedBundle, &'s
     assert_eq!(routes.research.coordinator, routes.architect);
 
     let shared = lf(SHARED_MD);
-    let worker_binding = lf(&binding.worker_md);
-    let dispatcher_binding = lf(&binding.dispatcher_md);
+    let mut worker_binding = lf(&binding.worker_md);
+    let mut dispatcher_binding = lf(&binding.dispatcher_md);
+    if let Some(dir) = skills_dir {
+        worker_binding = worker_binding.replace("{{skills_dir}}", dir);
+        dispatcher_binding = dispatcher_binding.replace("{{skills_dir}}", dir);
+    }
     let dispatch_md = lf(DISPATCH_MD);
     let route_table = format!(
         "## Route table\n\nImplementation\n\n\
@@ -345,14 +384,17 @@ mod tests {
     fn render_with_synthetic_binding_is_deterministic_and_embeds_child_hashes() {
         let binding = SkillBinding {
             id: "synthetic-platform".into(),
-            worker_md: "## Synthetic worker binding\nEcho READY.\n".into(),
+            worker_md: "## Synthetic worker binding\nHash {{skills_dir}}/modelrelay-ROLE/SKILL.md and echo READY.\n".into(),
             dispatcher_md: "## Synthetic dispatch\nInvoke synthetic_spawn.\n".into(),
         };
-        let bundle = render_with_binding(&binding).unwrap();
-        assert_eq!(bundle.version, "v3.3");
+        let bundle = render_with_binding_in(&binding, ".custom/skills").unwrap();
+        assert_eq!(bundle.version, "v3.4");
         assert_eq!(bundle.binding, "synthetic-platform");
-        assert_eq!(render_with_binding(&binding).unwrap(), bundle);
-        assert_eq!(parse_version(&bundle.files[0].text), Some("v3.3"));
+        assert_eq!(
+            render_with_binding_in(&binding, ".custom/skills").unwrap(),
+            bundle
+        );
+        assert_eq!(parse_version(&bundle.files[0].text), Some("v3.4"));
         assert_eq!(
             parse_binding(&bundle.files[0].text),
             Some("synthetic-platform")
@@ -363,14 +405,46 @@ mod tests {
         let developer = &bundle.files[2].text;
         assert!(architect.contains(&bundle.files[1].sha256));
         assert!(architect.contains(&bundle.files[2].sha256));
+        assert!(developer.contains(".custom/skills/modelrelay-ROLE/SKILL.md"));
+        assert!(!developer.contains("{{skills_dir}}"));
         assert!(architect.contains("synthetic_spawn"));
         assert!(coordinator.contains("synthetic_spawn"));
         assert!(!developer.contains("synthetic_spawn"));
         assert!(architect.contains("mr_plan"));
         assert!(architect.contains("mr_close"));
         assert!(architect.contains("accept_settled"));
+        assert!(architect.contains("amend_scope"));
+        assert!(coordinator.contains("replace_pre_ready"));
         assert!(developer.contains("mr_submit"));
+        assert!(developer.contains("sync_worktree"));
         assert_eq!(role_routes().coordinator, "modelrelay/developer");
         assert_eq!(role_routes().research.coordinator, "modelrelay/architect");
+    }
+
+    #[test]
+    fn safe_skills_dir_rejects_unsafe_paths() {
+        assert!(safe_skills_dir(".agents/skills"));
+        assert!(safe_skills_dir("skills"));
+        for bad in [
+            "",
+            "../skills",
+            "a/../b",
+            "/abs/skills",
+            r"\abs\skills",
+            r"a\b",
+            "C:skills",
+            "-Path",
+            "a//b",
+            "a b",
+            "a;b",
+        ] {
+            assert!(!safe_skills_dir(bad), "expected '{bad}' to be rejected");
+        }
+        let binding = SkillBinding {
+            id: "synthetic-platform".into(),
+            worker_md: "worker".into(),
+            dispatcher_md: "dispatch".into(),
+        };
+        assert!(render_with_binding_in(&binding, "../bad").is_err());
     }
 }

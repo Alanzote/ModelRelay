@@ -1,4 +1,5 @@
 use crate::{Result, contract::State, engine::digest_in, git_in, pin_in, require};
+use serde::Serialize;
 use std::{
     env, fs,
     fs::{File, OpenOptions},
@@ -7,6 +8,22 @@ use std::{
 };
 
 pub const SCHEMA: &str = "v3-alpha";
+
+/// Read-only inspection result for a project's external `agent-v3` batch store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum BatchGuard {
+    None,
+    Closed { batch: String, state: String },
+    Active { batch: String, state: String },
+    CorruptOrUnverified { reason: String },
+}
+
+impl BatchGuard {
+    pub fn blocks_writes(&self) -> bool {
+        matches!(self, Self::Active { .. } | Self::CorruptOrUnverified { .. })
+    }
+}
 
 pub struct Store {
     pub dir: PathBuf,
@@ -25,16 +42,19 @@ pub fn outside_of(project: &Path, p: &Path) -> Result<()> {
     )
 }
 
-fn store_dir_in(project: &Path) -> Result<PathBuf> {
-    require(project.is_dir(), "project_root")?;
-    require(
-        git_in(project, &["rev-parse", "--show-prefix"])?
-            .trim()
-            .is_empty()
-            && git_in(project, &["rev-parse", "--is-inside-work-tree"])?.trim() == "true",
-        "project_root",
-    )?;
-    let root = io(project.canonicalize())?;
+fn resolve_main_repo(project: &Path) -> Result<PathBuf> {
+    if let Ok(porcelain) = git_in(project, &["worktree", "list", "--porcelain"])
+        && let Some(first) = porcelain
+            .lines()
+            .find_map(|line| line.strip_prefix("worktree "))
+    {
+        return io(Path::new(first.trim()).canonicalize());
+    }
+    let top = git_in(project, &["rev-parse", "--show-toplevel"])?;
+    io(Path::new(top.trim()).canonicalize())
+}
+
+fn store_dir_for_root(root: &Path) -> Result<PathBuf> {
     let home = env::var_os("MODELRELAY_AGENT_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| env::temp_dir().join("ModelRelay").join("agent-v3"));
@@ -46,12 +66,101 @@ fn store_dir_in(project: &Path) -> Result<PathBuf> {
         "state_path",
     )?;
     let ancestor = home.ancestors().find(|p| p.exists()).ok_or("state_path")?;
-    outside_of(&root, ancestor)?;
-    let dir = home.join(pin_in(&root, root.to_str().ok_or("encoding")?.as_bytes())?);
+    outside_of(root, ancestor)?;
+    let dir = home.join(pin_in(root, root.to_str().ok_or("encoding")?.as_bytes())?);
     if dir.exists() {
-        outside_of(&root, &dir)?;
+        outside_of(root, &dir)?;
     }
     Ok(dir)
+}
+
+fn store_dir_in(project: &Path) -> Result<PathBuf> {
+    require(project.is_dir(), "project_root")?;
+    require(
+        git_in(project, &["rev-parse", "--show-prefix"])?
+            .trim()
+            .is_empty()
+            && git_in(project, &["rev-parse", "--is-inside-work-tree"])?.trim() == "true",
+        "project_root",
+    )?;
+    let root = io(project.canonicalize())?;
+    store_dir_for_root(&root)
+}
+
+/// Inspect the target project's external `agent-v3` store without mutating it.
+/// Resolves linked Git worktrees to the common main repository root, returns `BatchGuard::None`
+/// for non-Git directories, and fails closed (`CorruptOrUnverified`) on interrupted `pending.json`
+/// or corrupted/unverified `current.json`.
+pub fn inspect_active_batch(project: &Path) -> BatchGuard {
+    if !project.is_dir() {
+        return BatchGuard::None;
+    }
+    let inside = matches!(
+        git_in(project, &["rev-parse", "--is-inside-work-tree"]),
+        Ok(out) if out.trim() == "true"
+    );
+    if !inside {
+        return BatchGuard::None;
+    }
+    let main_repo = match resolve_main_repo(project) {
+        Ok(root) => root,
+        Err(code) => {
+            return BatchGuard::CorruptOrUnverified {
+                reason: format!("unable to resolve Git repository root ({code})"),
+            };
+        }
+    };
+    let dir = match store_dir_for_root(&main_repo) {
+        Ok(dir) => dir,
+        Err(code) => {
+            return BatchGuard::CorruptOrUnverified {
+                reason: format!("unable to resolve agent-v3 store ({code})"),
+            };
+        }
+    };
+    match dir.try_exists() {
+        Ok(false) => return BatchGuard::None,
+        Err(_) => {
+            return BatchGuard::CorruptOrUnverified {
+                reason: "unable to inspect agent-v3 store directory".into(),
+            };
+        }
+        Ok(true) => (),
+    }
+    match dir.join("pending.json").try_exists() {
+        Ok(true) => {
+            return BatchGuard::CorruptOrUnverified {
+                reason: "interrupted pending.json in agent-v3 store".into(),
+            };
+        }
+        Err(_) => {
+            return BatchGuard::CorruptOrUnverified {
+                reason: "unable to inspect pending.json in agent-v3 store".into(),
+            };
+        }
+        Ok(false) => (),
+    }
+    match load_from(&main_repo, &dir) {
+        Ok(None) => BatchGuard::None,
+        Ok(Some(state)) => {
+            let batch = state.plan.batch.clone();
+            let phase = state.phase().to_owned();
+            if state.closed {
+                BatchGuard::Closed {
+                    batch,
+                    state: phase,
+                }
+            } else {
+                BatchGuard::Active {
+                    batch,
+                    state: phase,
+                }
+            }
+        }
+        Err(code) => BatchGuard::CorruptOrUnverified {
+            reason: format!("agent-v3 store verification failed ({code})"),
+        },
+    }
 }
 
 fn load_from(project: &Path, dir: &Path) -> Result<Option<State>> {
@@ -136,5 +245,195 @@ impl Store {
             io(fs::copy(self.dir.join("current.json"), old))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        contract::{Plan, Task},
+        scope::Grant,
+    };
+    use std::{collections::BTreeMap, process::Command, sync::Mutex};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "modelrelay-mcp-store-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn init_git(repo: &Path) -> String {
+        fs::create_dir_all(repo).unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(repo)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::write(repo.join("src.txt"), "hello\n").unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(repo)
+                .args(["add", "."])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(repo)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-qm",
+                    "init",
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        git_in(repo, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+
+    fn sample_state(repo: &Path, head: &str, closed: bool) -> State {
+        let plan = Plan {
+            schema: SCHEMA.into(),
+            batch: "B1".into(),
+            baseline: head.into(),
+            protected: vec![],
+            tasks: vec![Task {
+                read_only: false,
+                id: "T1".into(),
+                objective: "Edit src.txt".into(),
+                operations: vec![Grant {
+                    path: "src.txt".into(),
+                    op: "modify".into(),
+                    predicate: None,
+                }],
+                needs: vec!["src.txt".into()],
+                checks: vec!["unit".into()],
+                deliverables: vec!["code".into()],
+                dependencies: vec![],
+                workspaces: vec![],
+                estimate: 10,
+                attempts: 1,
+                facts: vec![],
+                milestones: vec![],
+                preview_paths: vec![],
+            }],
+        };
+        let binding = digest_in(repo, &plan).unwrap();
+        State {
+            plan,
+            binding,
+            started: 1,
+            cursor: 0,
+            records: vec![],
+            base: BTreeMap::new(),
+            blocked: false,
+            closed,
+            partial_acceptance: false,
+            acceptance: None,
+            head: head.into(),
+        }
+    }
+
+    #[test]
+    fn inspect_active_batch_handles_non_git_active_closed_corrupt_pending_and_worktree() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let root = temp_dir("guard");
+        let agent_home = root.join("agent-home");
+        fs::create_dir_all(&agent_home).unwrap();
+        let prev = env::var_os("MODELRELAY_AGENT_HOME");
+        // SAFETY: serialized by ENV_LOCK across tests in this module.
+        unsafe { env::set_var("MODELRELAY_AGENT_HOME", &agent_home) };
+
+        // 1. Non-Git directory returns None.
+        let plain = root.join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        assert_eq!(inspect_active_batch(&plain), BatchGuard::None);
+
+        // 2. Clean Git repo with no store returns None.
+        let repo = root.join("repo");
+        let head = init_git(&repo);
+        assert_eq!(inspect_active_batch(&repo), BatchGuard::None);
+
+        // 3. Active batch blocks writes, including from a linked Git worktree.
+        let store = open_in(&repo).unwrap();
+        store.save(&sample_state(&repo, &head, false)).unwrap();
+        let active = inspect_active_batch(&repo);
+        assert_eq!(
+            active,
+            BatchGuard::Active {
+                batch: "B1".into(),
+                state: "eligible".into()
+            }
+        );
+        assert!(active.blocks_writes());
+
+        let wt = root.join("wt1");
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["worktree", "add", "--detach", wt.to_str().unwrap(), &head])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(inspect_active_batch(&wt), active);
+
+        // 4. Closed batch allows writes.
+        store.save(&sample_state(&repo, &head, true)).unwrap();
+        let closed = inspect_active_batch(&repo);
+        assert_eq!(
+            closed,
+            BatchGuard::Closed {
+                batch: "B1".into(),
+                state: "accepted".into()
+            }
+        );
+        assert!(!closed.blocks_writes());
+
+        // 5. Interrupted pending.json blocks writes fail-closed even when current.json is closed.
+        fs::write(store.dir.join("pending.json"), b"{").unwrap();
+        let pending = inspect_active_batch(&repo);
+        assert!(matches!(pending, BatchGuard::CorruptOrUnverified { .. }));
+        assert!(pending.blocks_writes());
+        fs::remove_file(store.dir.join("pending.json")).unwrap();
+
+        // 6. Corrupted current.json blocks writes fail-closed.
+        fs::write(store.dir.join("current.json"), b"not json").unwrap();
+        let corrupt = inspect_active_batch(&repo);
+        assert!(matches!(corrupt, BatchGuard::CorruptOrUnverified { .. }));
+        assert!(corrupt.blocks_writes());
+
+        // Cleanup worktree before removing root.
+        let _ = Command::new("git")
+            .current_dir(&repo)
+            .args(["worktree", "remove", "--force", wt.to_str().unwrap()])
+            .status();
+        match prev {
+            Some(v) => unsafe { env::set_var("MODELRELAY_AGENT_HOME", v) },
+            None => unsafe { env::remove_var("MODELRELAY_AGENT_HOME") },
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

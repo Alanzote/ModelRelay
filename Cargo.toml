@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/modelrelay-core",
     "crates/modelrelay-cli",
+    "crates/modelrelay-ops",
     "crates/modelrelay-tray",
     "crates/modelrelay-mcp",
     "crates/modelrelay-skills",
@@ -18,7 +19,6 @@ exclude = [
     "plugins/lmstudio-backend",
     "plugins/opencode-provider",
     "plugins/t3-code",
-    "plugins/t3-opencode-binding",
     "tests/fixtures/mock-backend",
 ]
 
@@ -32,6 +32,7 @@ modelrelay-core = { path = "crates/modelrelay-core" }
 modelrelay-mcp = { path = "crates/modelrelay-mcp" }
 modelrelay-monitor = { path = "crates/modelrelay-monitor" }
 modelrelay-monitor-windows = { path = "crates/modelrelay-monitor-windows" }
+modelrelay-ops = { path = "crates/modelrelay-ops" }
 modelrelay-plugin-sdk = { path = "crates/modelrelay-plugin-sdk" }
 modelrelay-skills = { path = "crates/modelrelay-skills" }
 modelrelay-tray = { path = "crates/modelrelay-tray" }
