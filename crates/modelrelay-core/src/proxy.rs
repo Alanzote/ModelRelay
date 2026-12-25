@@ -934,6 +934,13 @@ enum BodyFailure {
     Read,
 }
 
+// Discard a single already-in-flight body chunk on early rejections (such as
+// 429 body_budget_exhausted) so Windows does not send TCP RST on unread bytes
+// before the client reads the JSON error response.
+async fn drain_initial_chunk(mut incoming: Incoming) {
+    let _ = timeout(Duration::from_millis(25), incoming.frame()).await;
+}
+
 // Copy frames directly so tiny chunks cannot accumulate per-frame metadata.
 async fn read_body(
     mut incoming: Incoming,
@@ -1013,6 +1020,7 @@ async fn handle(
     if request.headers().contains_key("content-encoding")
         || request.headers().contains_key("upgrade")
     {
+        drain_initial_chunk(request.into_body()).await;
         return Ok(reject(
             &s,
             400,
@@ -1031,6 +1039,7 @@ async fn handle(
     // Hold through queueing and upload. Bound simultaneous input payloads,
     // plus transient parse copies and per-slot upstream serialization.
     let Ok(_slot) = s.body_slots.try_acquire() else {
+        drain_initial_chunk(request.into_body()).await;
         return Ok(reject(
             &s,
             429,
