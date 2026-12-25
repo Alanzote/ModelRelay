@@ -221,18 +221,31 @@ async fn handle_command(install_dir: &Path, cmd: WorkerCommand) -> WorkerEvent {
         WorkerCommand::RefreshProjectsBadge => {
             WorkerEvent::ProjectsBadge(scan_projects_badge(install_dir))
         }
-        WorkerCommand::RunDoctor { port } => match live::run(port, true).await {
-            Ok(()) => WorkerEvent::DoctorFinished {
-                ok: true,
-                message: format!(
-                    "Offline doctor passed for port {port} (preset, hashes, history, and loopback bind verified)."
-                ),
-            },
-            Err(e) => WorkerEvent::DoctorFinished {
-                ok: false,
-                message: format_op_error("Doctor", e, None),
-            },
-        },
+        WorkerCommand::RunDoctor {
+            port,
+            relay_running,
+        } => {
+            let res = if relay_running {
+                live::verify_preset_offline().map(|()| {
+                    format!(
+                        "Config, plugin pins, and desktop pins verified (relay is running on port {port}; stop the relay to also verify port availability and run history)."
+                    )
+                })
+            } else {
+                live::run(port, true).await.map(|()| {
+                    format!(
+                        "Doctor passed for port {port} (config, pins, run history, and loopback port verified)."
+                    )
+                })
+            };
+            match res {
+                Ok(message) => WorkerEvent::DoctorFinished { ok: true, message },
+                Err(e) => WorkerEvent::DoctorFinished {
+                    ok: false,
+                    message: format_doctor_error(e, port),
+                },
+            }
+        }
         WorkerCommand::LoadProjects => {
             WorkerEvent::ProjectsLoaded(skills::list_managed_projects(install_dir))
         }
@@ -744,6 +757,31 @@ fn format_op_error(label: &str, err: Error, detail: Option<&str>) -> String {
     match detail.map(str::trim).filter(|d| !d.is_empty()) {
         Some(d) => format!("{label} failed ({err:?}): {d}"),
         None => format!("{label} failed ({err:?}). Check modelrelay logs or run Doctor."),
+    }
+}
+
+fn format_doctor_error(err: Error, port: u16) -> String {
+    match err {
+        Error::Endpoint => format!(
+            "Doctor failed: port {port} is already in use or matches the backend port. Stop any other proxy on port {port} or pick a different listener port."
+        ),
+        Error::Blocked => {
+            "Doctor failed: an active, interrupted, or unverified run exists under runs/. Stop any running relay or check Diagnostics -> Operator Logs."
+                .to_owned()
+        }
+        Error::Integrity | Error::Disabled | Error::Unsupported => {
+            "Doctor failed: a configuration file, plugin, or pinned executable hash did not match. Review Settings -> Plugins & Pins and Settings -> Backend & Desktop."
+                .to_owned()
+        }
+        Error::Config => {
+            "Doctor failed: invalid configuration in config/relay.json or config/pins.json. Review Settings and re-apply."
+                .to_owned()
+        }
+        Error::File | Error::Path => {
+            "Doctor failed: a required config file, plugin, or pinned desktop executable is missing or unsafe. Review Settings -> Backend & Desktop."
+                .to_owned()
+        }
+        other => format_op_error("Doctor", other, None),
     }
 }
 

@@ -871,6 +871,7 @@ pub enum WorkerCommand {
     RefreshProjectsBadge,
     RunDoctor {
         port: u16,
+        relay_running: bool,
     },
     // Projects tab
     LoadProjects,
@@ -1400,7 +1401,14 @@ impl AppState {
             UiAction::RunDoctor => {
                 if self.pending.is_none() {
                     self.pending = Some(LifecycleOp::Doctor);
-                    vec![WorkerCommand::RunDoctor { port: self.port }]
+                    let (port, relay_running) = match &self.snapshot {
+                        RelaySnapshot::Running(s) => (s.listener.port(), true),
+                        _ => (self.port, false),
+                    };
+                    vec![WorkerCommand::RunDoctor {
+                        port,
+                        relay_running,
+                    }]
                 } else {
                     Vec::new()
                 }

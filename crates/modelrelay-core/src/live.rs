@@ -626,6 +626,22 @@ pub async fn run(port: u16, doctor: bool) -> Result<()> {
     run_guarded(port, doctor, || Ok(())).await
 }
 
+/// Verify the operator executable, `config/{relay,pins}.json`, `plugins/pins.json`,
+/// backend plugin manifest/binary SHA-256, and optional desktop/probe pins offline
+/// without binding the listener port or rejecting an active run's open journal.
+pub fn verify_preset_offline() -> Result<()> {
+    let exe = operator_exe().and_then(|p| fs::canonicalize(p).map_err(|_| Error::Path))?;
+    let base = exe.parent().ok_or(Error::Path)?;
+    let _image = pin_image(&exe, &executable_hash(&exe)?)?;
+    let (_guard, _digest, pins, _preset) = preset(base)?;
+    let _desktop = pins
+        .desktop
+        .as_ref()
+        .map(desktop::Desktop::pin)
+        .transpose()?;
+    Ok(())
+}
+
 pub async fn run_guarded(
     port: u16,
     doctor: bool,
