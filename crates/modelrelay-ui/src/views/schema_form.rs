@@ -281,23 +281,39 @@ pub fn render_schema_form(
         }
         Frame::new()
             .stroke(Stroke::new(1.0, border))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::same(10))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::same(12))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(&section.title).strong());
+                let avail = ui.available_width();
+                ui.set_width(avail);
+                ui.label(RichText::new(&section.title).strong().size(13.0));
                 if let Some(ref desc) = section.description {
                     ui.label(RichText::new(desc).color(muted).size(11.5));
                 }
-                ui.add_space(4.0);
-                for field in visible_fields {
-                    if render_field(ui, id_salt, &section.id, field, root, muted) {
-                        changed = true;
+                ui.add_space(8.0);
+                let col_count = if avail >= 740.0 {
+                    3
+                } else if avail >= 440.0 {
+                    2
+                } else {
+                    1
+                };
+                for (row_idx, chunk) in visible_fields.chunks(col_count).enumerate() {
+                    if row_idx > 0 {
+                        ui.add_space(10.0);
                     }
-                    ui.add_space(4.0);
+                    ui.columns(col_count, |cols| {
+                        for (col_idx, field) in chunk.iter().enumerate() {
+                            cols[col_idx].vertical(|ui| {
+                                if render_field(ui, id_salt, &section.id, field, root, muted) {
+                                    changed = true;
+                                }
+                            });
+                        }
+                    });
                 }
             });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
     }
     changed
 }
@@ -316,22 +332,27 @@ fn render_field(
     let current = existing.as_ref().or(fallback.as_ref());
 
     ui.horizontal(|ui| {
-        ui.label(RichText::new(&field.label).size(12.5));
+        ui.label(RichText::new(&field.label).strong().size(12.0));
         if field.required {
             ui.label(RichText::new("*").color(egui::Color32::from_rgb(230, 120, 80)));
         }
     });
-    if let Some(ref help) = field.help {
-        ui.label(RichText::new(help).color(muted).size(11.0));
-    }
+    ui.add_space(2.0);
 
+    let ctrl_w = ui.available_width().max(80.0);
     match &field.kind {
         FieldKind::Boolean => {
             let mut val = current.and_then(Value::as_bool).unwrap_or(false);
-            if ui.checkbox(&mut val, "Enabled").changed() {
-                set_section_field_value(root, section_id, &field.key, Value::Bool(val));
-                changed = true;
-            }
+            ui.allocate_ui_with_layout(
+                egui::vec2(ctrl_w, 26.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    if ui.checkbox(&mut val, "Enabled").changed() {
+                        set_section_field_value(root, section_id, &field.key, Value::Bool(val));
+                        changed = true;
+                    }
+                },
+            );
         }
         FieldKind::Integer {
             min,
@@ -342,24 +363,17 @@ fn render_field(
             let lo = min.unwrap_or(i64::MIN / 2);
             let hi = max.unwrap_or(i64::MAX / 2);
             let mut val = current.and_then(Value::as_i64).unwrap_or(lo.max(0));
-            ui.horizontal(|ui| {
-                let mut drag = egui::DragValue::new(&mut val).range(lo..=hi);
-                if let Some(s) = step {
-                    drag = drag.speed((*s).max(1) as f64);
-                }
-                if ui.add(drag).changed() {
-                    set_section_field_value(
-                        root,
-                        section_id,
-                        &field.key,
-                        Value::Number(val.into()),
-                    );
-                    changed = true;
-                }
-                if let Some(u) = unit {
-                    ui.label(RichText::new(u).color(muted).size(11.5));
-                }
-            });
+            let mut drag = egui::DragValue::new(&mut val).range(lo..=hi);
+            if let Some(s) = step {
+                drag = drag.speed((*s).max(1) as f64);
+            }
+            if let Some(u) = unit {
+                drag = drag.suffix(format!(" {u}"));
+            }
+            if ui.add_sized([ctrl_w, 26.0], drag).changed() {
+                set_section_field_value(root, section_id, &field.key, Value::Number(val.into()));
+                changed = true;
+            }
         }
         FieldKind::Float {
             min,
@@ -370,25 +384,23 @@ fn render_field(
             let lo = min.unwrap_or(-1_000_000.0);
             let hi = max.unwrap_or(1_000_000.0);
             let mut val = current.and_then(Value::as_f64).unwrap_or(0.0);
-            ui.horizontal(|ui| {
-                let mut drag = egui::DragValue::new(&mut val)
-                    .range(lo..=hi)
-                    .speed(step.unwrap_or(0.05));
-                if let Some(s) = step
-                    && *s > 0.0
-                {
-                    drag = drag.speed(*s);
-                }
-                if ui.add(drag).changed()
-                    && let Some(num) = serde_json::Number::from_f64(val)
-                {
-                    set_section_field_value(root, section_id, &field.key, Value::Number(num));
-                    changed = true;
-                }
-                if let Some(u) = unit {
-                    ui.label(RichText::new(u).color(muted).size(11.5));
-                }
-            });
+            let mut drag = egui::DragValue::new(&mut val)
+                .range(lo..=hi)
+                .speed(step.unwrap_or(0.05));
+            if let Some(s) = step
+                && *s > 0.0
+            {
+                drag = drag.speed(*s);
+            }
+            if let Some(u) = unit {
+                drag = drag.suffix(format!(" {u}"));
+            }
+            if ui.add_sized([ctrl_w, 26.0], drag).changed()
+                && let Some(num) = serde_json::Number::from_f64(val)
+            {
+                set_section_field_value(root, section_id, &field.key, Value::Number(num));
+                changed = true;
+            }
         }
         FieldKind::Enum { options } => {
             let selected = current
@@ -402,6 +414,7 @@ fn render_field(
             let mut next = selected.clone();
             egui::ComboBox::from_id_salt(format!("{id_salt}_{}", field.key))
                 .selected_text(selected_label)
+                .width(ctrl_w)
                 .show_ui(ui, |ui| {
                     for opt in options {
                         ui.selectable_value(&mut next, opt.value.clone(), &opt.label);
@@ -417,11 +430,12 @@ fn render_field(
             placeholder,
         } => {
             let mut text = current.and_then(Value::as_str).unwrap_or("").to_owned();
-            let mut edit = egui::TextEdit::singleline(&mut text);
+            let mut edit =
+                egui::TextEdit::singleline(&mut text).vertical_align(egui::Align::Center);
             if let Some(ph) = placeholder {
                 edit = edit.hint_text(ph);
             }
-            if ui.add(edit).changed() {
+            if ui.add_sized([ctrl_w, 26.0], edit).changed() {
                 if let Some(limit) = max_len
                     && text.len() > *limit
                 {
@@ -437,7 +451,13 @@ fn render_field(
         }
         FieldKind::SocketAddr { .. } | FieldKind::FilePath { .. } => {
             let mut text = current.and_then(Value::as_str).unwrap_or("").to_owned();
-            if ui.text_edit_singleline(&mut text).changed() {
+            if ui
+                .add_sized(
+                    [ctrl_w, 26.0],
+                    egui::TextEdit::singleline(&mut text).vertical_align(egui::Align::Center),
+                )
+                .changed()
+            {
                 if text.is_empty() && !field.required {
                     remove_section_field_value(root, section_id, &field.key);
                 } else {
@@ -446,6 +466,10 @@ fn render_field(
                 changed = true;
             }
         }
+    }
+    if let Some(ref help) = field.help {
+        ui.add_space(2.0);
+        ui.label(RichText::new(help).color(muted).size(11.0));
     }
     changed
 }

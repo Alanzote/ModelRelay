@@ -154,26 +154,35 @@ fn render_relay_profiles(
             });
             cols[1].vertical(|ui| {
                 widgets::field_label(ui, "LOCAL LISTENER", pal);
-                widgets::header_row(ui, |ui| {
-                    ui.label(
-                        RichText::new("http://127.0.0.1:")
-                            .monospace()
-                            .color(pal.text_secondary)
-                            .size(12.5),
-                    );
-                    if ui
-                        .add_sized(
-                            [110.0, 26.0],
-                            egui::TextEdit::singleline(&mut state.settings.port_text)
-                                .vertical_align(Align::Center)
-                                .hint_text("1236"),
-                        )
-                        .changed()
-                        && let Ok(p) = state.settings.port_text.trim().parse::<u16>()
-                    {
-                        out.port_changed = Some(p);
-                    }
-                });
+                Frame::new()
+                    .fill(pal.bg_inset)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.set_min_height(18.0);
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            ui.label(
+                                RichText::new("http://127.0.0.1:")
+                                    .monospace()
+                                    .color(pal.text_muted),
+                            );
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut state.settings.port_text)
+                                        .frame(false)
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(64.0)
+                                        .hint_text("1236"),
+                                )
+                                .changed()
+                                && let Ok(p) = state.settings.port_text.trim().parse::<u16>()
+                            {
+                                out.port_changed = Some(p);
+                            }
+                        });
+                    });
             });
         });
     });
