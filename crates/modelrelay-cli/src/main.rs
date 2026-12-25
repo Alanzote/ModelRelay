@@ -5,18 +5,6 @@ mod skills;
 use clap::{CommandFactory, Parser};
 use cli::{Cli, Command};
 use modelrelay_core::{Error, Supervisor, control, discover};
-#[cfg(windows)]
-use modelrelay_tray as tray;
-#[cfg(not(windows))]
-mod tray {
-    use modelrelay_core::{Error, Result};
-    pub fn launch(_port: u16) -> Result<()> {
-        Err(Error::Unsupported)
-    }
-    pub fn host(_port: u16) -> Result<()> {
-        Err(Error::Unsupported)
-    }
-}
 use std::{path::Path, process::ExitCode, time::Duration};
 
 fn runtime() -> Result<tokio::runtime::Runtime, Error> {
@@ -355,8 +343,17 @@ fn run(command: Command) -> Result<(), Error> {
                 Error::Cancelled
             });
         }
-        Command::Tray { port } => return tray::launch(port),
-        Command::TrayHost { port } => return tray::host(port),
+        Command::Tray { port } => {
+            #[cfg(windows)]
+            {
+                return modelrelay_core::live::launch_tray(port);
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = port;
+                return Err(Error::Unsupported);
+            }
+        }
         Command::Skills { action } => {
             return skills::run(action).map_err(|error| {
                 eprintln!("Skills blocked: {error}");

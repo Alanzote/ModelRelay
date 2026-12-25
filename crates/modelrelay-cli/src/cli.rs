@@ -151,8 +151,6 @@ pub enum Command {
         #[arg(long, default_value = "1236", value_parser = parse_port)]
         port: u16,
     },
-    #[command(hide = true)]
-    TrayHost { port: u16 },
     /// Manage project-local role skills using pinned provider and skill binding plugins
     #[command(after_long_help = r"Examples:
   modelrelay skills plan C:\Projects\Example --binding t3-code

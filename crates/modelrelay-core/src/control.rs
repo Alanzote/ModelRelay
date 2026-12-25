@@ -357,7 +357,7 @@ pub fn format_phase(
     Some(text)
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
     #[serde(default)]
     pub diagnostics: String,

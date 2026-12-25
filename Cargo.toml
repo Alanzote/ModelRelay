@@ -5,6 +5,9 @@ members = [
     "crates/modelrelay-cli",
     "crates/modelrelay-ops",
     "crates/modelrelay-tray",
+    "crates/modelrelay-tray-platform",
+    "crates/modelrelay-tray-windows",
+    "crates/modelrelay-ui",
     "crates/modelrelay-mcp",
     "crates/modelrelay-skills",
     "crates/modelrelay-monitor",
@@ -36,11 +39,18 @@ modelrelay-ops = { path = "crates/modelrelay-ops" }
 modelrelay-plugin-sdk = { path = "crates/modelrelay-plugin-sdk" }
 modelrelay-skills = { path = "crates/modelrelay-skills" }
 modelrelay-tray = { path = "crates/modelrelay-tray" }
+modelrelay-tray-platform = { path = "crates/modelrelay-tray-platform" }
+modelrelay-tray-windows = { path = "crates/modelrelay-tray-windows" }
+modelrelay-ui = { path = "crates/modelrelay-ui" }
 bytes = "=1.12.2"
 clap = { version = "=4.5.23", features = ["derive"] }
+eframe = { version = "=0.33.3", default-features = false, features = ["glow", "default_fonts"] }
+egui = { version = "=0.33.3", default-features = false, features = ["default_fonts"] }
 http-body-util = { version = "=0.1.5", default-features = false }
 hyper = { version = "=1.13.1", default-features = false, features = ["client", "server", "http1"] }
 hyper-util = { version = "=0.1.22", default-features = false, features = ["tokio"] }
+image = { version = "=0.25.10", default-features = false, features = ["ico", "png"] }
+rfd = "=0.17.2"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["raw_value"] }
 tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net", "sync", "time", "io-util"] }

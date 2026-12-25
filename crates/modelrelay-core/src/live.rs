@@ -31,9 +31,13 @@ use tokio::{
     net::windows::named_pipe::{ClientOptions, NamedPipeClient, ServerOptions},
     time::timeout,
 };
-use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CreateProcessW, GetCurrentProcess,
-    PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
+use windows_sys::Win32::{
+    Foundation::WAIT_TIMEOUT,
+    System::Threading::{
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CreateProcessW, GetCurrentProcess,
+        GetExitCodeProcess, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
+    },
+    UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId},
 };
 
 fn launch_name(id: &str) -> String {
@@ -89,11 +93,54 @@ impl Launch {
 // Even with redirected stdio, inheriting the caller's other pipe handles
 // keeps PowerShell and captured CLI invocations waiting for the server to exit.
 fn spawn_operator(parent: &str) -> Result<(OwnedHandle, u32)> {
-    spawn_detached(&format!("__operator {parent}"))
+    let exe = std::env::current_exe().map_err(|_| Error::Path)?;
+    spawn_detached_exe(&exe, "modelrelay.exe", &format!("__operator {parent}"))
 }
 
 pub fn spawn_tray(port: u16) -> Result<(OwnedHandle, u32)> {
-    spawn_detached(&format!("tray-host {port}"))
+    let exe = std::env::current_exe()
+        .map_err(|_| Error::Path)?
+        .with_file_name("modelrelay-tray.exe");
+    if !exe.is_file() {
+        eprintln!("Place modelrelay-tray.exe beside modelrelay.exe and try again.");
+        return Err(Error::File);
+    }
+    spawn_detached_exe(&exe, "modelrelay-tray.exe", &format!("--port {port}"))
+}
+
+pub fn launch_tray(port: u16) -> Result<()> {
+    let (child, child_pid) = spawn_tray(port)?;
+    let class: Vec<u16> = "ModelRelay.Tray.Window".encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = "ModelRelay".encode_utf16().chain([0]).collect();
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(8) {
+        let mut pid = 0u32;
+        // SAFETY: both strings are NUL-terminated for the duration of the call.
+        unsafe {
+            let h = FindWindowW(class.as_ptr(), title.as_ptr());
+            if !h.is_null() {
+                GetWindowThreadProcessId(h, &mut pid);
+            }
+        }
+        if pid == child_pid {
+            println!(
+                "ModelRelay tray is open. Look for the M icon in the notification area or hidden icons."
+            );
+            return Ok(());
+        }
+        // SAFETY: owned child process handle remains valid throughout this bounded wait.
+        if unsafe { WaitForSingleObject(child.as_raw_handle(), 40) } != WAIT_TIMEOUT {
+            let mut exit_code = 1u32;
+            let got = unsafe { GetExitCodeProcess(child.as_raw_handle(), &mut exit_code) } != 0;
+            if got && exit_code == 0 {
+                println!("ModelRelay tray is already open; focused the existing companion window.");
+                return Ok(());
+            }
+            eprintln!("Tray startup failed or notification icon unavailable.");
+            return Err(Error::Launch);
+        }
+    }
+    Err(Error::Timeout)
 }
 
 // A hidden console does not separate a child from its launcher's job.
@@ -120,16 +167,13 @@ pub fn verify_independent_host() -> Result<()> {
     outside_jobs(unsafe { GetCurrentProcess() })
 }
 
-fn spawn_detached(arguments: &str) -> Result<(OwnedHandle, u32)> {
-    let image: Vec<u16> = std::env::current_exe()
-        .map_err(|_| Error::Path)?
-        .as_os_str()
-        .encode_wide()
-        .chain([0])
-        .collect();
-    let mut args: Vec<u16> = format!("modelrelay.exe {arguments}\0")
-        .encode_utf16()
-        .collect();
+fn spawn_detached_exe(
+    exe_path: &Path,
+    exe_name: &str,
+    arguments: &str,
+) -> Result<(OwnedHandle, u32)> {
+    let image: Vec<u16> = exe_path.as_os_str().encode_wide().chain([0]).collect();
+    let mut args: Vec<u16> = format!("{exe_name} {arguments}\0").encode_utf16().collect();
     let startup = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
         ..Default::default()

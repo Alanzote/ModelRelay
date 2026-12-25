@@ -78,6 +78,17 @@ try {
                             'plugins/t3-code/Cargo.toml', '--target-dir', 'local/t3-code-build')
     }
 
+    Write-Output "=== verify modelrelay-cli links zero GUI/tray crates ==="
+    $cliTree = (& cargo tree -p modelrelay-cli --offline) -join "`n"
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo tree -p modelrelay-cli --offline exited with $LASTEXITCODE"
+    }
+    foreach ($forbidden in @('egui', 'eframe', 'winit', 'glow', 'rfd', 'modelrelay-tray', 'modelrelay-ui')) {
+        if ($cliTree -match "\b$([regex]::Escape($forbidden))\b") {
+            throw "modelrelay-cli unexpectedly depends on GUI/tray crate: $forbidden"
+        }
+    }
+
     Write-Output "=== tests/offline/windows_resources.ps1 ==="
     & ./tests/offline/windows_resources.ps1
 

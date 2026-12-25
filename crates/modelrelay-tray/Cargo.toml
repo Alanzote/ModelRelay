@@ -9,14 +9,14 @@ name = "modelrelay-tray"
 path = "src/main.rs"
 
 [dependencies]
+eframe.workspace = true
+egui.workspace = true
 modelrelay-core.workspace = true
-tokio.workspace = true
+modelrelay-tray-platform.workspace = true
+modelrelay-tray-windows.workspace = true
+modelrelay-ui.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
-    "Win32_Graphics_Gdi",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Threading",
-    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

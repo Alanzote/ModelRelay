@@ -59,7 +59,7 @@ if ($manifest -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') { throw 'Missing
 $version = $Matches[1]
 $names = [ordered]@{
     'modelrelay.exe' = 'ModelRelay command-line interface'
-    'modelrelay-tray.exe' = 'ModelRelay tray launcher'
+    'modelrelay-tray.exe' = 'ModelRelay tray companion'
 }
 $sizes = 16, 20, 24, 32, 40, 48, 64, 128, 256
 # Shell extraction can scale a missing size. Check the source frames independently.
@@ -104,7 +104,7 @@ foreach ($name in $names.Keys) {
     Write-Output "$name $version | $($sizes.Count) shell sizes | SHA-256 $((Get-FileHash -LiteralPath $path).Hash)"
 }
 
-$hostPath = (Resolve-Path -LiteralPath (Join-Path $Directory 'modelrelay.exe')).Path
+$hostPath = (Resolve-Path -LiteralPath (Join-Path $Directory 'modelrelay-tray.exe')).Path
 foreach ($size in 16, 20, 24, 32, 40, 48, 64) {
     $states = foreach ($group in 1..5) { Read-RelayIconDigest $hostPath $size $group }
     if ($states[0] -ne $artwork[$size] -or ($states | Sort-Object -Unique).Count -ne 5) {

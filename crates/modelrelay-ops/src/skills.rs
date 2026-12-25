@@ -134,6 +134,8 @@ pub struct SkillsCommitResult {
     pub has_installed_skills: bool,
 }
 
+pub const AVAILABLE_VERSION: &str = modelrelay_skills::VERSION;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillDriftState {
