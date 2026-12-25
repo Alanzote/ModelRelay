@@ -16,13 +16,17 @@ Completed live-driven tray polish fixes, all three Windows linked-worktree fixes
 - Independent `python -B -m unittest discover -s tests -v` passed `41/41 OK` (`0.002s`).
 - **Sealed diagnostics (`session-2.jsonl` spanning diagnostic runs on `Run 28404-01dd948a0aec05c7`):** `387` requests (`383` ok, `4` canceled from intentional earlier smoke interrupts with clean `cancellation_settled` entries in `operator-20261225T160730Z-28404.jsonl`, `0` incomplete, `0` dropped, `0` reloads, `0` short switches; queue causes `kv_budget=14`, `profile_drain=8`, `slot_busy=1`).
 
-**Directly measured production `local/operator/` refresh to `3c2c709` (2026-12-25):**
+**Directly measured production `local/operator/` refresh to `3c2c709`..`52f3903` (2026-12-25):**
 - Cleanly stopped `Run 28404-01dd948a0aec05c7` (`Verified empty at shutdown. Owned desktop or listener shutdown verified.`, ports `127.0.0.1:1234` and `127.0.0.1:1236` verified closed) and closed running `modelrelay-tray.exe` via `WM_CLOSE`.
-- Backed up replaced files to ignored `local/backup-before-3c2c709-20261225/`, deployed release `modelrelay.exe` (`99fc1309...`), `modelrelay-tray.exe` (`57786a7d...`), and `plugins/t3-code/t3-code.exe` (`2cc8230b...`), updated `t3-code.executable_sha256` in `local/operator/plugins/pins.json`, and preserved `config/{relay,pins}.json` intact.
-- Verified `.\local\operator\modelrelay.exe doctor` (exit `0`), `provider status opencode` (`State: managed`, exit `0`), `provider status t3-code` (exit `0`), and `./tests/offline/windows_resources.ps1 -Directory local/operator`; deleted disposable T3 project `pilot-wt-v34-5` and cleaned disposable pilot files.
+- Fixed CLI `--version` name (`name = "modelrelay"` in `crates/modelrelay-cli/src/cli.rs`), updated `tests/desktop/{operator_cli,tray_windows,launcher_lifetime}.py` for `v3.4` commands, in-process tray GUI launch, and `wait_exit` teardown (`0738426`, `69e7c79`), and added bounded `drain_initial_chunk` on early `429`/`400` rejections in `crates/modelrelay-core/src/proxy.rs` (`52f3903`) to prevent Windows `TCP RST` (`WinError 10053`) before clients read JSON error responses.
+- Backed up replaced files to ignored `local/backup-before-3c2c709-20261225/`, deployed release `modelrelay.exe` (`f5b9ca38...`), `modelrelay-tray.exe` (`57786a7d...`), and `plugins/t3-code/t3-code.exe` (`2cc8230b...`), updated `t3-code.executable_sha256` in `local/operator/plugins/pins.json`, and preserved `config/{relay,pins}.json` intact.
+- Verified full `./tools/test.ps1 -Benchmarks` (`102/102` Rust tests across all 5 Cargo manifests, `96/96` across all 10 `tests/offline/` suites, `13/13` `benchmarks/tests/`), `operator_cli.py` (`12/12`), deterministic split-packet `429` test + `simulation.py` (`19/19`), `concurrency31.py Contracts` (`4/4`), `.\local\operator\modelrelay.exe doctor` (exit `0`), `provider status opencode` (`State: managed`, exit `0`), `provider status t3-code` (exit `0`), and `./tests/offline/windows_resources.ps1 -Directory local/operator`; deleted disposable T3 project `pilot-wt-v34-5` and cleaned disposable pilot files.
+
+**User-reported interactive Windows desktop suite (at `52f3903`, 2026-12-25):**
+- Full `./tools/test.ps1 -SkipBuild -Desktop -Tray -Lifetime` passed end-to-end on the interactive Windows desktop (`isolated_controls.py` with `launcher_lifetime`, `diagnostics`, `operator_cli`, `live_cli`, `desktop_windows`, `tray_windows`, plus `operator_deadlines.py` and `concurrency31.py`).
 
 **NOT RUN:**
-- Job-free isolated desktop suites (`./tools/test.ps1 -Desktop -Tray -Lifetime`, blocked in nested agent shell job) and opt-in OpenCode `2.5.1` suite (`-OpenCode`).
+- Opt-in OpenCode `2.5.1` suite (`./tools/test.ps1 -OpenCode`; machine has OpenCode `2.6.7`, verified isolated in `v33_acceptance.py`).
 
 ## ModelRelay `v3.4` Terminal OLED UI, Backend Auto-Detect, Automated Tray Harnesses & Live Benchmark | 2026-12-25
 
