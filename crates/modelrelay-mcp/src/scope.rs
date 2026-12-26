@@ -415,6 +415,7 @@ pub fn collect_plan_issues(project: &Path, plan: &Plan, files: &Snapshot) -> Vec
     }
     let mut seen = BTreeSet::new();
     let mut ids = BTreeSet::new();
+    let mut ancestors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut available: BTreeSet<_> = files.keys().cloned().collect();
     let mut owners = BTreeMap::new();
     for t in &plan.tasks {
@@ -496,6 +497,7 @@ pub fn collect_plan_issues(project: &Path, plan: &Plan, files: &Snapshot) -> Vec
         }
         // The submitted order is a topological order, never infer missing edges.
         let mut edges = BTreeSet::new();
+        let mut reach = BTreeSet::new();
         for (id, kind) in &t.dependencies {
             if !(edges.insert(id)
                 && seen.contains(id)
@@ -513,8 +515,14 @@ pub fn collect_plan_issues(project: &Path, plan: &Plan, files: &Snapshot) -> Vec
                     .with_field("dependencies")
                     .with_hint("dependencies must be unique [earlierTaskId, kind] pairs in topological order"),
                 );
+            } else {
+                reach.insert(id.clone());
+                if let Some(prev) = ancestors.get(id) {
+                    reach.extend(prev.iter().cloned());
+                }
             }
         }
+        ancestors.insert(t.id.clone(), reach);
         seen.insert(t.id.clone());
         let mut paths = BTreeSet::new();
         if !t.milestones.iter().all(|m| identifier(m)) {
@@ -554,13 +562,13 @@ pub fn collect_plan_issues(project: &Path, plan: &Plan, files: &Snapshot) -> Vec
                 );
             }
             if let Some(prior) = owners.insert(g.path.to_ascii_lowercase(), &t.id)
-                && !t.dependencies.iter().any(|(name, _)| name == prior)
+                && !ancestors.get(&t.id).is_some_and(|a| a.contains(prior))
             {
                 issues.push(
                     ValidationIssue::error(
                         "undeclared_overlap",
                         format!(
-                            "task {tid} overlaps {prior} on {} without declaring a dependency on {prior}",
+                            "task {tid} overlaps {prior} on {} without depending on {prior} (directly or transitively)",
                             g.path
                         ),
                     )
@@ -570,24 +578,27 @@ pub fn collect_plan_issues(project: &Path, plan: &Plan, files: &Snapshot) -> Vec
                 );
             }
             if (g.op == "create") == available.contains(&g.path) {
-                issues.push(
-                    ValidationIssue::error(
-                        "operation",
-                        format!(
-                            "task {tid}: operation '{}' conflicts with baseline existence of {}",
-                            g.op, g.path
-                        ),
+                let detail = if g.op == "create" {
+                    format!(
+                        "task {tid}: operation 'create' conflicts with existing path {} (already exists at baseline or created by an earlier task; use 'modify')",
+                        g.path
                     )
-                    .with_task(tid)
-                    .with_path(&g.path),
+                } else {
+                    format!(
+                        "task {tid}: operation '{}' requires {} to exist (absent at baseline and not created by an earlier task; use 'create')",
+                        g.op, g.path
+                    )
+                };
+                issues.push(
+                    ValidationIssue::error("operation", detail)
+                        .with_task(tid)
+                        .with_path(&g.path),
                 );
             }
-            if t.needs.contains(&g.path) {
-                if g.op == "delete" {
-                    available.remove(&g.path);
-                } else {
-                    available.insert(g.path.clone());
-                }
+            if g.op == "delete" {
+                available.remove(&g.path);
+            } else if g.op == "create" {
+                available.insert(g.path.clone());
             }
             if plan.protected.iter().any(|p| under(&g.path, p)) {
                 issues.push(

@@ -483,6 +483,8 @@ impl Server {
                     max_slots: Option<usize>,
                     isolation: Option<String>,
                     permit_dir: Option<String>,
+                    #[serde(default)]
+                    brief_file: bool,
                     skill_hash: Option<String>,
                     route: Option<String>,
                     relay_url: Option<String>,
@@ -510,6 +512,7 @@ impl Server {
                         "max_slots",
                         "isolation",
                         "permit_dir",
+                        "brief_file",
                         "skill_hash",
                         "route",
                         "relay_url",
@@ -545,6 +548,7 @@ impl Server {
                             ActivateOpts {
                                 slots: a.max_slots,
                                 permit_dir: permit_dir.as_deref(),
+                                brief_file: a.brief_file,
                                 skill_hash: a.skill_hash.as_deref(),
                                 route: a.route.as_deref(),
                                 isolation: a.isolation.as_deref(),
@@ -1267,7 +1271,7 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "mr_plan",
-            description: "Validate or freeze a typed batch plan directly without a temp file, returning deterministic workflow routing.",
+            description: "Validate or freeze a typed batch plan directly without a temp file, returning deterministic workflow routing (note: response 'tasks' is an integer count, not an array; dependent tasks touching files created by earlier tasks must use op 'modify').",
             input_schema: ObjectSchema {
                 kind: "object",
                 additional_properties: false,
@@ -1312,6 +1316,12 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                         "permit_dir",
                         PropertySchema::of("string").desc(
                             "Private absolute directory outside repo/store for one-use permit files (recommended)",
+                        ),
+                    ),
+                    (
+                        "brief_file",
+                        PropertySchema::of("boolean").desc(
+                            "When true (requires permit_dir), also write each assignment's verbatim dispatch.brief to <permit_dir>/<assignment>.brief.txt (auto-deleted on mr_settle) so tool-output truncation never loses brief text",
                         ),
                     ),
                     ("skill_hash", PropertySchema::of("string")),
@@ -1448,7 +1458,7 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "mr_close",
-            description: "Explicit root transition (approve/accept/accept_settled/block/abandon/amend_scope) with typed attestations.",
+            description: "Explicit root transition (approve/accept/accept_settled/block/abandon/amend_scope) with typed attestations. Note: accept_settled requires calling action 'block' first; amend_scope applies only to submitted assignments with omitted generated/research workspaces.",
             input_schema: ObjectSchema {
                 kind: "object",
                 additional_properties: false,
@@ -1466,7 +1476,11 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                             "amend_scope",
                         ]),
                     ),
-                    ("batch", PropertySchema::of("string")),
+                    (
+                        "batch",
+                        PropertySchema::of("string")
+                            .desc("Batch ID (required for accept, accept_settled, block, and abandon)"),
+                    ),
                     ("assignment", PropertySchema::of("string")),
                     (
                         "native_settled",

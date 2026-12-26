@@ -407,6 +407,8 @@ pub struct ActivatedAssignment {
     pub permit_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brief_file: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -532,6 +534,8 @@ pub struct SettledSummary {
     pub unchanged_claimed: Vec<UnchangedClaim>,
     pub drift_free_after_settled: Option<bool>,
     pub can_accept_settled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accept_settled_blocker: Option<&'static str>,
 }
 
 /// Compile-time redacted view of `FailedAttempt` omitting `permit_digest`.
@@ -1456,8 +1460,11 @@ fn build_workflow_plan(ctx: &Context, plan: &Plan, prefer_direct: bool) -> Workf
             "READY v3.4 {}/C/1 coordinator {coord_route} {short}",
             plan.batch
         );
+        let project_display = ctx.project.to_string_lossy();
         let brief = format!(
-            "1) Load modelrelay-coordinator skill and verify full SHA256 {}. 2) Emit exact standalone READY line: {ready}. 3) Call mr_status once for batch {} and run mr_activate_wave / mr_settle following each dispatch object verbatim. Keep permits strictly private via permit_dir/permit_file. Return DONE {} when verified or escalate on blocker.",
+            "Authorized ModelRelay v3.4 Implementation Coordinator assignment for repository {project_display}, batch {} ({} tasks). ModelRelay MCP tools (mr_status, mr_activate_wave, mr_settle, mr_close) are provided by the local `modelrelay` MCP server (via Code Mode `tools.modelrelay.*` / `search` or direct MCP calls). Steps: 1) Load modelrelay-coordinator skill in this repository and verify full SHA256 {}. 2) Emit exact standalone READY line: {ready}. 3) Call mr_status once for batch {} and run mr_activate_wave / mr_settle following each dispatch object verbatim. Keep permits strictly private via permit_dir/permit_file (and optional brief_file: true to avoid output truncation). Return DONE {} when verified or escalate on blocker.",
+            plan.batch,
+            plan.tasks.len(),
             coord_hash.as_deref().unwrap_or("<COORDINATOR_SHA256>"),
             plan.batch,
             plan.batch,
@@ -1804,6 +1811,7 @@ pub fn plan(
 pub struct ActivateOpts<'a> {
     pub slots: Option<usize>,
     pub permit_dir: Option<&'a Path>,
+    pub brief_file: bool,
     pub skill_hash: Option<&'a str>,
     pub route: Option<&'a str>,
     pub isolation: Option<&'a str>,
@@ -1831,6 +1839,7 @@ struct ReserveArgs<'a> {
     now: u64,
     slots: usize,
     permit_file: Option<&'a str>,
+    brief_file: Option<&'a str>,
     skill_hash: &'a str,
     use_worktree: bool,
 }
@@ -1916,7 +1925,7 @@ fn reserve_one(
     s: &mut State,
     db: &store::Store,
     args: ReserveArgs<'_>,
-) -> AgentResult<(ActivatedAssignment, Option<PathBuf>)> {
+) -> AgentResult<(ActivatedAssignment, Vec<PathBuf>)> {
     let ReserveArgs {
         files,
         current,
@@ -1924,6 +1933,7 @@ fn reserve_one(
         now,
         slots,
         permit_file,
+        brief_file,
         skill_hash,
         use_worktree,
     } = args;
@@ -1941,13 +1951,40 @@ fn reserve_one(
         s.base = f.clone();
     }
     let t = &s.plan.tasks[i];
+    let mut op_issues = Vec::new();
     for g in &t.operations {
-        require(
-            (g.op == "create") != s.base.contains_key(&g.path),
-            "operation",
-        )?;
+        let exists = s.base.contains_key(&g.path);
+        if (g.op == "create") == exists {
+            let detail = if exists {
+                format!(
+                    "task {}: operation 'create' conflicts with existing file '{}' (use 'modify' for files already present or created by an earlier task)",
+                    t.id, g.path
+                )
+            } else {
+                format!(
+                    "task {}: operation '{}' requires '{}' to exist in the current tree (file is absent; use 'create' or verify earlier task output)",
+                    t.id, g.op, g.path
+                )
+            };
+            op_issues.push(
+                ValidationIssue::error("operation", detail)
+                    .with_task(&t.id)
+                    .with_path(&g.path)
+                    .with_hint(if exists {
+                        "declare op 'modify' for files created by a dependency task"
+                    } else {
+                        "declare op 'create' for files absent at activation"
+                    }),
+            );
+        }
+    }
+    if !op_issues.is_empty() {
+        return Err(AgentError::from_issues(op_issues));
     }
     let prepared_permit = permit_file
+        .map(|raw| prepare_permit_write(&db.project, raw, &db.dir))
+        .transpose()?;
+    let prepared_brief = brief_file
         .map(|raw| prepare_permit_write(&db.project, raw, &db.dir))
         .transpose()?;
     let scratch = db.dir.join(format!("scratch-{}", s.assignment(i)));
@@ -1998,6 +2035,7 @@ fn reserve_one(
         worktree_sync_required: assign_worktree && needs_worktree_sync(s),
         worktree_synced: false,
     });
+    let mut written_files = Vec::new();
     if let Some(ref p) = prepared_permit {
         let mut f = fs::OpenOptions::new()
             .write(true)
@@ -2006,9 +2044,29 @@ fn reserve_one(
             .map_err(|_| "storage")?;
         f.write_all(permit.as_bytes()).map_err(|_| "storage")?;
         f.sync_all().map_err(|_| "storage")?;
+        written_files.push(p.clone());
     }
     let reference = s.assignment(i);
     let dispatch = build_dispatch_brief(s, i, &db.project);
+    if let Some(ref b) = prepared_brief {
+        let mut f = match fs::OpenOptions::new().write(true).create_new(true).open(b) {
+            Ok(f) => f,
+            Err(_) => {
+                for p in &written_files {
+                    let _ = fs::remove_file(p);
+                }
+                return Err("storage".into());
+            }
+        };
+        if f.write_all(dispatch.brief.as_bytes()).is_err() || f.sync_all().is_err() {
+            for p in &written_files {
+                let _ = fs::remove_file(p);
+            }
+            let _ = fs::remove_file(b);
+            return Err("storage".into());
+        }
+        written_files.push(b.clone());
+    }
     let item = ActivatedAssignment {
         assignment: reference,
         read_only: s.plan.tasks[i].read_only,
@@ -2018,8 +2076,9 @@ fn reserve_one(
         dispatch,
         permit_file: permit_file.map(str::to_owned),
         permit: permit_file.is_none().then_some(permit),
+        brief_file: brief_file.map(str::to_owned),
     };
-    Ok((item, prepared_permit))
+    Ok((item, written_files))
 }
 
 fn should_use_worktree_for_wave(s: &State, max_slots: usize, isolation: Option<&str>) -> bool {
@@ -2148,6 +2207,16 @@ pub fn activate_wave(
             );
         }
     }
+    if opts.brief_file && opts.permit_dir.is_none() {
+        issues.push(
+            ValidationIssue::error(
+                "schema",
+                "brief_file: true requires permit_dir (outside repo/store)",
+            )
+            .with_field("permit_dir")
+            .with_hint("pass permit_dir alongside brief_file: true"),
+        );
+    }
     if let Some(dir) = opts.permit_dir
         && let Some(next_t) = s.plan.tasks.get(s.records.len())
     {
@@ -2203,9 +2272,17 @@ pub fn activate_wave(
             .tasks
             .get(s.records.len())
             .map(|t| format!("{}.{}", s.plan.batch, t.id));
-        let pf_owned = match (opts.permit_dir, next_ref) {
+        let pf_owned = match (opts.permit_dir, next_ref.as_deref()) {
             (Some(dir), Some(r)) => Some(
                 dir.join(format!("{r}.permit"))
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            _ => None,
+        };
+        let bf_owned = match (opts.brief_file, opts.permit_dir, next_ref.as_deref()) {
+            (true, Some(dir), Some(r)) => Some(
+                dir.join(format!("{r}.brief.txt"))
                     .to_string_lossy()
                     .into_owned(),
             ),
@@ -2222,14 +2299,13 @@ pub fn activate_wave(
                 now,
                 slots: max_to_reserve,
                 permit_file: pf_owned.as_deref(),
+                brief_file: bf_owned.as_deref(),
                 skill_hash: &skill_hash,
                 use_worktree,
             },
         ) {
-            Ok((item, pf)) => {
-                if let Some(p) = pf {
-                    created_permits.push(p);
-                }
+            Ok((item, written)) => {
+                created_permits.extend(written);
                 reserved.push(item);
             }
             Err(err) => {
@@ -2612,6 +2688,7 @@ pub fn replace_pre_ready(
         dispatch,
         permit_file: pf_string.clone(),
         permit: pf_string.is_none().then_some(fresh_permit),
+        brief_file: None,
     };
     let mut sum = summary(&s);
     sum.next = "delegate";
@@ -3249,7 +3326,19 @@ pub fn settle(
     };
 
     let permit_deleted = if ok {
-        permit_path.as_ref().map(|p| fs::remove_file(p).is_ok())
+        permit_path.as_ref().map(|p| {
+            let deleted = fs::remove_file(p).is_ok();
+            // Clean up any sibling <assignment>.brief.txt created with brief_file: true.
+            if let Some(dir) = p.parent() {
+                let sibling_brief = dir.join(format!("{target}.brief.txt"));
+                if let Ok(meta) = fs::symlink_metadata(&sibling_brief)
+                    && meta.is_file()
+                {
+                    let _ = fs::remove_file(&sibling_brief);
+                }
+            }
+            deleted
+        })
     } else {
         None
     };
@@ -3265,7 +3354,7 @@ pub fn settle(
                         .into_owned()
                 })
             });
-        let (item, created_pf) = reserve_one(
+        let (item, created_files) = reserve_one(
             &mut s,
             &db,
             ReserveArgs {
@@ -3275,12 +3364,13 @@ pub fn settle(
                 now,
                 slots: 1,
                 permit_file: next_permit_file.as_deref(),
+                brief_file: None,
                 skill_hash: &next_skill,
                 use_worktree: false,
             },
         )?;
         if let Err(e) = db.save(&s) {
-            if let Some(p) = created_pf {
+            for p in created_files {
                 let _ = fs::remove_file(p);
             }
             return Err(e.into());
@@ -3465,6 +3555,23 @@ pub fn review(
             && prefix_clean
             && trailing_unsubmitted
             && drift_free == Some(true);
+        let accept_settled_blocker = if can_accept_settled {
+            None
+        } else if s.closed {
+            Some("batch is already closed")
+        } else if s.cursor == 0 {
+            Some("no settled prefix tasks to accept")
+        } else if s.cursor >= s.plan.tasks.len() {
+            Some("all tasks are already settled; use mr_close(action: 'accept')")
+        } else if !s.blocked {
+            Some("batch is not blocked yet; call mr_close(action: 'block') before accept_settled")
+        } else if !prefix_clean {
+            Some("settled prefix has unresolved non-info findings")
+        } else if !trailing_unsubmitted {
+            Some("trailing unsettled task already has a submission")
+        } else {
+            Some("checkout has post-settlement drift; accept_settled requires a drift-free tree")
+        };
         Some(SettledSummary {
             settled_count: s.cursor,
             settled_assignments,
@@ -3472,6 +3579,7 @@ pub fn review(
             unchanged_claimed,
             drift_free_after_settled: drift_free,
             can_accept_settled,
+            accept_settled_blocker,
         })
     } else {
         None
@@ -4315,6 +4423,7 @@ mod tests {
             ActivateOpts {
                 slots: None,
                 permit_dir: None,
+                brief_file: false,
                 skill_hash: Some(&skill_hash),
                 isolation: None,
                 route: None,
@@ -4424,6 +4533,7 @@ mod tests {
             ActivateOpts {
                 slots: None,
                 permit_dir: None,
+                brief_file: false,
                 skill_hash: Some(&skill_hash),
                 isolation: Some("worktree"),
                 route: None,
@@ -4488,6 +4598,225 @@ mod tests {
                 .args(["worktree", "remove", "--force", wt.to_str().unwrap()])
                 .status();
         }
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn chained_create_then_modify_without_needs_transitive_deps_and_review_blocker_hint() {
+        let _env_guard = crate::store::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let base_dir = std::env::temp_dir().join(format!(
+            "mr-mcp-chain-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let repo = base_dir.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let st = Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        fs::write(repo.join("base.txt"), "v0\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+        let head = String::from_utf8(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+
+        let mk_ops = |id: &str, ops: Vec<(&str, &str)>, deps: Vec<(&str, &str)>| Task {
+            read_only: false,
+            id: id.into(),
+            objective: format!("task {id}"),
+            estimate: 600,
+            attempts: 1,
+            dependencies: deps
+                .into_iter()
+                .map(|(d, k)| (d.into(), k.into()))
+                .collect(),
+            operations: ops
+                .into_iter()
+                .map(|(op, path)| crate::scope::Grant {
+                    op: op.into(),
+                    path: path.into(),
+                    predicate: None,
+                })
+                .collect(),
+            workspaces: vec![],
+            needs: vec![],
+            checks: vec!["chk".into()],
+            deliverables: vec!["done".into()],
+            facts: vec![],
+            milestones: vec![],
+            preview_paths: vec![],
+            route_override: None,
+        };
+
+        let ctx = Context::new(repo.clone(), None);
+
+        // 1. T2 declaring `create` on a file already created by T1 (even with `needs: []`) is rejected with actionable detail.
+        let bad_plan = Plan {
+            schema: SCHEMA.into(),
+            batch: "C1".into(),
+            baseline: head.clone(),
+            protected: vec![],
+            tasks: vec![
+                mk_ops("T1", vec![("create", "new.txt")], vec![]),
+                mk_ops("T2", vec![("create", "new.txt")], vec![("T1", "completed")]),
+            ],
+        };
+        let bad_err = plan(&ctx, bad_plan, true, false).err().unwrap();
+        assert_eq!(bad_err.code, "operation");
+        assert!(
+            bad_err
+                .detail
+                .as_deref()
+                .unwrap_or("")
+                .contains("use 'modify'"),
+            "expected actionable detail, got: {:?}",
+            bad_err.detail
+        );
+
+        // 2. T1 creates new.txt (needs: []) + modifies base.txt; T2 depends on T1 & modifies new.txt;
+        //    T3 depends ONLY on T2 (transitively on T1!) & modifies base.txt + new.txt.
+        let good_plan = Plan {
+            schema: SCHEMA.into(),
+            batch: "C1".into(),
+            baseline: head,
+            protected: vec![],
+            tasks: vec![
+                mk_ops(
+                    "T1",
+                    vec![("create", "new.txt"), ("modify", "base.txt")],
+                    vec![],
+                ),
+                mk_ops("T2", vec![("modify", "new.txt")], vec![("T1", "completed")]),
+                mk_ops(
+                    "T3",
+                    vec![("modify", "base.txt"), ("modify", "new.txt")],
+                    vec![("T2", "completed")],
+                ),
+            ],
+        };
+        plan(&ctx, good_plan.clone(), true, false).unwrap();
+        plan(&ctx, good_plan, false, false).unwrap();
+
+        let skill_hash = "0".repeat(64);
+        let permit_dir = base_dir.join("permits");
+        fs::create_dir_all(&permit_dir).unwrap();
+        let w1 = activate_wave(
+            &ctx,
+            "C1",
+            ActivateOpts {
+                slots: Some(1),
+                permit_dir: Some(&permit_dir),
+                brief_file: true,
+                skill_hash: Some(&skill_hash),
+                isolation: Some("shared"),
+                route: None,
+            },
+        )
+        .unwrap();
+        let pf1 = w1.assignments[0].permit_file.clone().unwrap();
+        let bf1 = w1.assignments[0].brief_file.clone().unwrap();
+        assert_eq!(
+            fs::read_to_string(&bf1).unwrap(),
+            w1.assignments[0].dispatch.brief
+        );
+        let p1 = fs::read_to_string(&pf1).unwrap();
+
+        // T1 actually creates new.txt and modifies base.txt.
+        fs::write(repo.join("new.txt"), "v1\n").unwrap();
+        fs::write(repo.join("base.txt"), "v1\n").unwrap();
+        let sub1 = submit(
+            &ctx,
+            "C1.T1",
+            Submission {
+                assignment: "C1.T1".into(),
+                outcome: "t1 done".into(),
+                checks: BTreeMap::from([("chk".into(), 0)]),
+                delivered: BTreeMap::from([("done".into(), "ok".into())]),
+                predicates: BTreeMap::new(),
+                unchanged: BTreeMap::new(),
+            },
+            None,
+        )
+        .unwrap();
+        assert!(matches!(sub1, SubmitResponse::Accepted(_)));
+        let set1 = settle(
+            &ctx,
+            "C1.T1",
+            Receipt {
+                assignment: "C1.T1".into(),
+                native_id: "n1".into(),
+                child_id: "c1".into(),
+                settled: true,
+                pending: 0,
+                permit: p1,
+                route: "modelrelay/developer".into(),
+                hash: skill_hash.clone(),
+                events: vec!["HASH".into(), "READY".into(), "WORK".into(), "DONE".into()],
+            },
+            Some(pf1.as_str()),
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(set1.ok);
+        assert!(
+            !Path::new(&pf1).exists(),
+            "permit file should be deleted on settle"
+        );
+        assert!(
+            !Path::new(&bf1).exists(),
+            "brief file should be deleted on settle"
+        );
+
+        // 3. Before calling block, mr_review explains why canAcceptSettled is false.
+        let rev = review(&ctx, Some("C1"), None, None, false).unwrap();
+        let ss = rev.settled_summary.expect("settled summary");
+        assert!(!ss.can_accept_settled);
+        assert!(
+            ss.accept_settled_blocker
+                .unwrap_or("")
+                .contains("mr_close(action: 'block')"),
+            "unexpected blocker: {:?}",
+            ss.accept_settled_blocker
+        );
+
+        // 4. T2 activates cleanly against the file T1 created (no `"operation"` mismatch!).
+        let w2 = activate_wave(
+            &ctx,
+            "C1",
+            ActivateOpts {
+                slots: Some(1),
+                permit_dir: None,
+                brief_file: false,
+                skill_hash: Some(&skill_hash),
+                isolation: Some("shared"),
+                route: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(w2.assignments[0].assignment, "C1.T2");
+
         let _ = fs::remove_dir_all(&base_dir);
     }
 }
