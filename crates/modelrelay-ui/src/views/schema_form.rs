@@ -4,7 +4,9 @@
 //! Reads and mutates arbitrary plugin-defined dot-separated keys inside a JSON object
 //! (`serde_json::Map<String, Value>`) and supports a validated raw-JSON fallback toggle.
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
-use modelrelay_plugin_sdk::settings::{FieldKind, SettingField, SettingValue, SettingsSchemaReply};
+use modelrelay_plugin_sdk::settings::{
+    FieldKind, ProfileFieldBinding, SettingField, SettingValue, SettingsSchemaReply,
+};
 use serde_json::{Map, Value};
 use std::net::SocketAddr;
 
@@ -258,7 +260,55 @@ pub fn validate_schema_object(
     errors
 }
 
+/// Synchronize any backend fields declared with `binds_to` from the top-level profile values.
+/// Returns `true` if `root` was modified.
+///
+/// When `max_parallel > 1`, `UnifiedKvCache` is always set to `true`. When `max_parallel == 1`,
+/// an existing `true` backend value is preserved rather than clobbered to `false`.
+pub fn sync_bound_profile_fields(
+    schema: &SettingsSchemaReply,
+    root: &mut Map<String, Value>,
+    context: u32,
+    max_parallel: u32,
+    unified_kv_cache: bool,
+) -> bool {
+    let mut changed = false;
+    let slots = max_parallel.max(1);
+    for section in &schema.sections {
+        for field in &section.fields {
+            let Some(binding) = field.binds_to else {
+                continue;
+            };
+            let desired = match binding {
+                ProfileFieldBinding::Context => Value::Number(i64::from(context).into()),
+                ProfileFieldBinding::MaxParallel => Value::Number(i64::from(slots).into()),
+                ProfileFieldBinding::UnifiedKvCache => {
+                    let existing_true = get_section_field_value(root, &section.id, &field.key)
+                        .and_then(Value::as_bool)
+                        == Some(true);
+                    Value::Bool(slots > 1 || unified_kv_cache || existing_true)
+                }
+            };
+            if get_section_field_value(root, &section.id, &field.key) != Some(&desired) {
+                set_section_field_value(root, &section.id, &field.key, desired);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Returns `true` if the schema binds any backend field to `binding`.
+pub fn schema_has_binding(schema: &SettingsSchemaReply, binding: ProfileFieldBinding) -> bool {
+    schema
+        .sections
+        .iter()
+        .any(|s| s.fields.iter().any(|f| f.binds_to == Some(binding)))
+}
+
 /// Render a declarative `SettingsSchemaReply` editor mutating `root` in-place.
+/// Fields with `binds_to` are hidden unless `show_advanced` is enabled (and shown read-only
+/// when visible, because they are synchronized from top-level profile fields).
 /// Returns `true` if any field was modified.
 pub fn render_schema_form(
     ui: &mut Ui,
@@ -274,7 +324,7 @@ pub fn render_schema_form(
         let visible_fields: Vec<&SettingField> = section
             .fields
             .iter()
-            .filter(|f| show_advanced || !f.advanced)
+            .filter(|f| show_advanced || (!f.advanced && f.binds_to.is_none()))
             .collect();
         if visible_fields.is_empty() {
             continue;
@@ -331,16 +381,24 @@ fn render_field(
     let fallback = field.default_value.as_ref().map(default_json);
     let current = existing.as_ref().or(fallback.as_ref());
 
+    let bound = field.binds_to.is_some();
     ui.horizontal(|ui| {
         ui.label(RichText::new(&field.label).strong().size(12.0));
-        if field.required {
+        if field.required && !bound {
             ui.label(RichText::new("*").color(egui::Color32::from_rgb(230, 120, 80)));
+        }
+        if bound {
+            ui.label(
+                RichText::new("(synced from profile)")
+                    .color(muted)
+                    .size(10.5),
+            );
         }
     });
     ui.add_space(2.0);
 
     let ctrl_w = ui.available_width().max(80.0);
-    match &field.kind {
+    ui.add_enabled_ui(!bound, |ui| match &field.kind {
         FieldKind::Boolean => {
             let mut val = current.and_then(Value::as_bool).unwrap_or(false);
             ui.allocate_ui_with_layout(
@@ -466,7 +524,7 @@ fn render_field(
                 changed = true;
             }
         }
-    }
+    });
     if let Some(ref help) = field.help {
         ui.add_space(2.0);
         ui.label(RichText::new(help).color(muted).size(11.0));
@@ -503,6 +561,7 @@ mod tests {
                             unit: None,
                         },
                         default_value: Some(SettingValue::Int(32)),
+                        binds_to: None,
                     },
                     SettingField {
                         key: "engine.load.flash".into(),
@@ -512,6 +571,7 @@ mod tests {
                         required: false,
                         kind: FieldKind::Boolean,
                         default_value: Some(SettingValue::Bool(true)),
+                        binds_to: None,
                     },
                     SettingField {
                         key: "engine.mode".into(),
@@ -532,6 +592,7 @@ mod tests {
                             ],
                         },
                         default_value: None,
+                        binds_to: None,
                     },
                     SettingField {
                         key: "engine.endpoint".into(),
@@ -543,6 +604,7 @@ mod tests {
                             default_port: Some(1234),
                         },
                         default_value: None,
+                        binds_to: None,
                     },
                 ],
             }],
@@ -606,6 +668,7 @@ mod tests {
                             unit: None,
                         },
                         default_value: None,
+                        binds_to: Some(ProfileFieldBinding::Context),
                     }],
                 },
                 SettingsSection {
@@ -625,6 +688,7 @@ mod tests {
                             unit: None,
                         },
                         default_value: None,
+                        binds_to: None,
                     }],
                 },
             ],
@@ -669,5 +733,124 @@ mod tests {
         assert_eq!(raw_entry["checked"], Value::Bool(true));
         assert_eq!(raw_entry["value"].as_f64(), Some(0.85));
         assert!(validate_schema_object(&schema, &root).is_empty());
+    }
+
+    #[test]
+    fn sync_bound_profile_fields_updates_context_parallel_and_preserves_single_slot_unified_kv() {
+        let schema = SettingsSchemaReply {
+            default_endpoint: None,
+            supports_local_desktop: false,
+            desktop_preset: None,
+            sections: vec![SettingsSection {
+                id: "load".into(),
+                title: "Load".into(),
+                description: None,
+                fields: vec![
+                    SettingField {
+                        key: "engine.load.contextLength".into(),
+                        label: "Context length".into(),
+                        help: None,
+                        advanced: false,
+                        required: true,
+                        kind: FieldKind::Integer {
+                            min: Some(1),
+                            max: Some(524_288),
+                            step: Some(1),
+                            unit: None,
+                        },
+                        default_value: None,
+                        binds_to: Some(ProfileFieldBinding::Context),
+                    },
+                    SettingField {
+                        key: "engine.load.numParallelSessions".into(),
+                        label: "Parallel sessions".into(),
+                        help: None,
+                        advanced: false,
+                        required: true,
+                        kind: FieldKind::Integer {
+                            min: Some(1),
+                            max: Some(4),
+                            step: Some(1),
+                            unit: None,
+                        },
+                        default_value: None,
+                        binds_to: Some(ProfileFieldBinding::MaxParallel),
+                    },
+                    SettingField {
+                        key: "engine.load.useUnifiedKvCache".into(),
+                        label: "Unified KV cache".into(),
+                        help: None,
+                        advanced: false,
+                        required: true,
+                        kind: FieldKind::Boolean,
+                        default_value: None,
+                        binds_to: Some(ProfileFieldBinding::UnifiedKvCache),
+                    },
+                ],
+            }],
+        };
+
+        assert!(schema_has_binding(
+            &schema,
+            ProfileFieldBinding::UnifiedKvCache
+        ));
+
+        // Existing 1-slot profile with backend unified KV = true must not be clobbered to false.
+        let mut root: Map<String, Value> = serde_json::from_str(
+            r#"{
+                "load": {
+                    "fields": [
+                        { "key": "engine.load.contextLength", "value": 524288 },
+                        { "key": "engine.load.numParallelSessions", "value": 1 },
+                        { "key": "engine.load.useUnifiedKvCache", "value": true }
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+
+        assert!(sync_bound_profile_fields(
+            &schema, &mut root, 393_216, 1, false
+        ));
+        assert_eq!(
+            get_section_field_value(&root, "load", "engine.load.contextLength")
+                .and_then(Value::as_i64),
+            Some(393_216)
+        );
+        assert_eq!(
+            get_section_field_value(&root, "load", "engine.load.useUnifiedKvCache")
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+
+        // Enabling 2 parallel slots flips unified KV cache on automatically even when previously false.
+        set_section_field_value(
+            &mut root,
+            "load",
+            "engine.load.useUnifiedKvCache",
+            Value::Bool(false),
+        );
+        assert!(sync_bound_profile_fields(
+            &schema, &mut root, 196_608, 2, false
+        ));
+        assert_eq!(
+            get_section_field_value(&root, "load", "engine.load.contextLength")
+                .and_then(Value::as_i64),
+            Some(196_608)
+        );
+        assert_eq!(
+            get_section_field_value(&root, "load", "engine.load.numParallelSessions")
+                .and_then(Value::as_i64),
+            Some(2)
+        );
+        assert_eq!(
+            get_section_field_value(&root, "load", "engine.load.useUnifiedKvCache")
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+        // Second call with identical values is a no-op.
+        assert!(!sync_bound_profile_fields(
+            &schema, &mut root, 196_608, 2, true
+        ));
     }
 }

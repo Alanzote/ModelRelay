@@ -240,7 +240,7 @@ impl ProfileDraft {
             backend: self.backend.trim().to_owned(),
             context: self.context,
             max_parallel: self.max_parallel.max(1),
-            unified_kv_cache: self.unified_kv_cache,
+            unified_kv_cache: self.unified_kv_cache || self.max_parallel > 1,
             switch_grace_ms: self.switch_grace_ms,
             settings: raw_val,
         })

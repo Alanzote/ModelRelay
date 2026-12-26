@@ -118,6 +118,7 @@ mod tests {
                             }],
                         },
                         default_value: Some(SettingValue::String("provider".into())),
+                        binds_to: None,
                     },
                     SettingField {
                         key: "context".into(),
@@ -132,11 +133,13 @@ mod tests {
                             unit: Some("tokens".into()),
                         },
                         default_value: Some(SettingValue::Int(131072)),
+                        binds_to: Some(settings::ProfileFieldBinding::Context),
                     },
                 ],
             }],
         };
         let json = serde_json::to_string(&schema).unwrap();
+        assert!(json.contains("\"binds_to\":\"context\""));
         let back: SettingsSchemaReply = serde_json::from_str(&json).unwrap();
         assert_eq!(back, schema);
 

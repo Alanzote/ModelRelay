@@ -470,28 +470,35 @@ fn render_relay_profiles(
                         ui.add_space(12.0);
 
                         // Row 2: Capacity & Scheduling (3 equal columns)
+                        let mut capacity_changed = false;
                         ui.columns(3, |cols| {
                             cols[0].vertical(|ui| {
                                 widgets::field_label(ui, "CONTEXT WINDOW", pal);
-                                changed |= ui
+                                if ui
                                     .add_sized(
                                         [ui.available_width(), 28.0],
                                         egui::DragValue::new(&mut prof.context)
                                             .range(1024..=1_048_576)
                                             .suffix(" tokens"),
                                     )
-                                    .changed();
+                                    .changed()
+                                {
+                                    capacity_changed = true;
+                                }
                             });
                             cols[1].vertical(|ui| {
                                 widgets::field_label(ui, "MAX PARALLEL SLOTS", pal);
-                                changed |= ui
+                                if ui
                                     .add_sized(
                                         [ui.available_width(), 28.0],
                                         egui::DragValue::new(&mut prof.max_parallel)
-                                            .range(1..=8)
+                                            .range(1..=4)
                                             .suffix(" slots"),
                                     )
-                                    .changed();
+                                    .changed()
+                                {
+                                    capacity_changed = true;
+                                }
                             });
                             cols[2].vertical(|ui| {
                                 widgets::field_label(ui, "SWITCH GRACE", pal);
@@ -506,21 +513,39 @@ fn render_relay_profiles(
                             });
                         });
 
-                        ui.add_space(12.0);
-
-                        // Row 3: Unified KV Cache toggle with plain-English hint
-                        ui.horizontal(|ui| {
-                            changed |= ui
-                                .checkbox(&mut prof.unified_kv_cache, "Unified KV Cache")
-                                .changed();
-                            ui.label(
-                                RichText::new(
-                                    "— share one KV cache pool across parallel slots (required when Max Parallel > 1)",
+                        if capacity_changed {
+                            if prof.max_parallel > 1 {
+                                prof.unified_kv_cache = true;
+                            }
+                            if !prof.use_raw_json
+                                && let Some(ref schema) = state.settings.backend_schema
+                                && schema_form::sync_bound_profile_fields(
+                                    schema,
+                                    &mut prof.settings_map,
+                                    prof.context,
+                                    prof.max_parallel,
+                                    prof.unified_kv_cache,
                                 )
-                                .color(pal.text_muted)
-                                .size(11.5),
-                            );
-                        });
+                            {
+                                prof.sync_raw_from_map();
+                            }
+                            changed = true;
+                        }
+
+                        if prof.max_parallel > 1 {
+                            ui.add_space(8.0);
+                            let note = if state.settings.backend_schema.as_ref().is_some_and(|s| {
+                                schema_form::schema_has_binding(
+                                    s,
+                                    modelrelay_plugin_sdk::settings::ProfileFieldBinding::UnifiedKvCache,
+                                )
+                            }) {
+                                "Concurrent slots require a shared/unified KV cache — enabled automatically and synced to backend options."
+                            } else {
+                                "Concurrent slots require a shared/unified KV cache — verified by the backend plugin on apply."
+                            };
+                            ui.label(RichText::new(note).color(pal.text_muted).size(11.5));
+                        }
 
                         ui.add_space(10.0);
                         ui.separator();

@@ -235,6 +235,7 @@ impl ProviderPlugin for OpenCodeProvider {
                             ("all", "Provider and MCP"),
                         ]),
                         default_value: Some(SettingValue::String("all".into())),
+                        binds_to: None,
                     },
                     SettingField {
                         key: "relay_url".into(),
@@ -247,6 +248,7 @@ impl ProviderPlugin for OpenCodeProvider {
                             placeholder: Some(DEFAULT_RELAY_URL.into()),
                         },
                         default_value: Some(SettingValue::String(DEFAULT_RELAY_URL.into())),
+                        binds_to: None,
                     },
                     SettingField {
                         key: "mcp_role".into(),
@@ -261,6 +263,7 @@ impl ProviderPlugin for OpenCodeProvider {
                             ("developer", "Developer"),
                         ]),
                         default_value: Some(SettingValue::String(String::new())),
+                        binds_to: None,
                     },
                 ],
             }],

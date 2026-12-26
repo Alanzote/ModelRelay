@@ -433,15 +433,37 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
 
         ui.add_space(8.0);
         for p in &mut state.setup.profiles {
+            let mut cap_changed = false;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&p.id).monospace().strong());
                 ui.add_space(8.0);
                 ui.label("Context:");
-                ui.add(egui::DragValue::new(&mut p.context).range(1024..=1_048_576));
+                cap_changed |= ui
+                    .add(egui::DragValue::new(&mut p.context).range(1024..=1_048_576))
+                    .changed();
                 ui.add_space(8.0);
                 ui.label("Max parallel:");
-                ui.add(egui::DragValue::new(&mut p.max_parallel).range(1..=8));
+                cap_changed |= ui
+                    .add(egui::DragValue::new(&mut p.max_parallel).range(1..=4))
+                    .changed();
             });
+            if cap_changed {
+                if p.max_parallel > 1 {
+                    p.unified_kv_cache = true;
+                }
+                if !p.use_raw_json
+                    && let Some(ref schema) = state.settings.backend_schema
+                    && crate::views::schema_form::sync_bound_profile_fields(
+                        schema,
+                        &mut p.settings_map,
+                        p.context,
+                        p.max_parallel,
+                        p.unified_kv_cache,
+                    )
+                {
+                    p.sync_raw_from_map();
+                }
+            }
         }
 
         ui.add_space(10.0);

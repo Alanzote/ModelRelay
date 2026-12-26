@@ -226,20 +226,35 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
             id: "s1".into(),
             title: "Engine".into(),
             description: Some("Declarative fields".into()),
-            fields: vec![SettingField {
-                key: "engine.threads".into(),
-                label: "Threads".into(),
-                help: None,
-                advanced: false,
-                required: false,
-                kind: FieldKind::Integer {
-                    min: Some(1),
-                    max: Some(64),
-                    step: Some(1),
-                    unit: None,
+            fields: vec![
+                SettingField {
+                    key: "engine.threads".into(),
+                    label: "Threads".into(),
+                    help: None,
+                    advanced: false,
+                    required: false,
+                    kind: FieldKind::Integer {
+                        min: Some(1),
+                        max: Some(64),
+                        step: Some(1),
+                        unit: None,
+                    },
+                    default_value: Some(SettingValue::Int(8)),
+                    binds_to: None,
                 },
-                default_value: Some(SettingValue::Int(8)),
-            }],
+                SettingField {
+                    key: "engine.unified_kv".into(),
+                    label: "Unified KV".into(),
+                    help: None,
+                    advanced: false,
+                    required: true,
+                    kind: FieldKind::Boolean,
+                    default_value: Some(SettingValue::Bool(true)),
+                    binds_to: Some(
+                        modelrelay_plugin_sdk::settings::ProfileFieldBinding::UnifiedKvCache,
+                    ),
+                },
+            ],
         }],
     });
     state.settings.discovered_plugins = vec![

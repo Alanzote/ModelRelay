@@ -53,6 +53,17 @@ pub struct SettingsSection {
     pub fields: Vec<SettingField>,
 }
 
+/// Generic hardware-profile field mirrored into a backend-specific load setting.
+/// When declared by a backend plugin, UI editors synchronize the bound backend field
+/// from the top-level profile control and hide the duplicate entry unless advanced view is enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileFieldBinding {
+    Context,
+    MaxParallel,
+    UnifiedKvCache,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingField {
@@ -67,6 +78,8 @@ pub struct SettingField {
     pub kind: FieldKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_value: Option<SettingValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binds_to: Option<ProfileFieldBinding>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

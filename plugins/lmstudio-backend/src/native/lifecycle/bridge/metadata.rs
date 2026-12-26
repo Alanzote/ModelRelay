@@ -102,7 +102,7 @@ fn schema() -> SettingsSchemaReply {
         step: None,
         unit: None,
     };
-    let field = |key: &str, label: &str, help: &str, kind, advanced| SettingField {
+    let field = |key: &str, label: &str, help: &str, kind, advanced, binds_to| SettingField {
         key: key.into(),
         label: label.into(),
         help: Some(help.into()),
@@ -110,6 +110,7 @@ fn schema() -> SettingsSchemaReply {
         required: true,
         kind,
         default_value: None,
+        binds_to,
     };
     SettingsSchemaReply {
         default_endpoint: Some(SocketAddr::from(([127, 0, 0, 1], 1234))),
@@ -150,6 +151,7 @@ fn schema() -> SettingsSchemaReply {
                         "Tokens available for input and output.",
                         integer(Some(524288)),
                         false,
+                        Some(modelrelay_plugin_sdk::settings::ProfileFieldBinding::Context),
                     ),
                     field(
                         "llm.load.numParallelSessions",
@@ -157,6 +159,7 @@ fn schema() -> SettingsSchemaReply {
                         "Match the profile concurrency limit.",
                         integer(Some(4)),
                         false,
+                        Some(modelrelay_plugin_sdk::settings::ProfileFieldBinding::MaxParallel),
                     ),
                     field(
                         "llm.load.useUnifiedKvCache",
@@ -164,6 +167,7 @@ fn schema() -> SettingsSchemaReply {
                         "Required for concurrent sessions.",
                         FieldKind::Boolean,
                         false,
+                        Some(modelrelay_plugin_sdk::settings::ProfileFieldBinding::UnifiedKvCache),
                     ),
                     field(
                         "llm.load.numCpuExpertLayersRatio",
@@ -171,6 +175,7 @@ fn schema() -> SettingsSchemaReply {
                         "Fraction of expert layers assigned to the CPU.",
                         float(Some(1.)),
                         true,
+                        None,
                     ),
                     field(
                         "llm.load.llama.cpuThreadPoolSize",
@@ -178,6 +183,7 @@ fn schema() -> SettingsSchemaReply {
                         "Reviewed profiles use eight load threads.",
                         integer(None),
                         true,
+                        None,
                     ),
                 ],
             },
@@ -192,6 +198,7 @@ fn schema() -> SettingsSchemaReply {
                         "Higher values increase sampling randomness.",
                         float(None),
                         false,
+                        None,
                     ),
                     field(
                         "llm.prediction.topPSampling",
@@ -199,6 +206,7 @@ fn schema() -> SettingsSchemaReply {
                         "Cumulative probability cutoff when enabled.",
                         float(Some(1.)),
                         false,
+                        None,
                     ),
                     field(
                         "llm.prediction.topKSampling",
@@ -206,6 +214,7 @@ fn schema() -> SettingsSchemaReply {
                         "Number of candidate tokens retained.",
                         integer(None),
                         true,
+                        None,
                     ),
                 ],
             },
@@ -314,13 +323,34 @@ mod tests {
         let reply: SettingsSchemaReply =
             serde_json::from_value(query("settings_schema", "{}").unwrap()).unwrap();
         assert_eq!(reply.sections.len(), 2);
+        let mut bindings = Vec::new();
         for section in reply.sections {
             assert!(!section.fields.is_empty());
             for field in section.fields {
                 assert!(field.key.starts_with(&format!("llm.{}.", section.id)));
                 assert!(!field.label.is_empty() && field.help.is_some());
+                if let Some(binding) = field.binds_to {
+                    bindings.push((field.key, binding));
+                }
             }
         }
+        assert_eq!(
+            bindings,
+            vec![
+                (
+                    "llm.load.contextLength".to_owned(),
+                    modelrelay_plugin_sdk::settings::ProfileFieldBinding::Context,
+                ),
+                (
+                    "llm.load.numParallelSessions".to_owned(),
+                    modelrelay_plugin_sdk::settings::ProfileFieldBinding::MaxParallel,
+                ),
+                (
+                    "llm.load.useUnifiedKvCache".to_owned(),
+                    modelrelay_plugin_sdk::settings::ProfileFieldBinding::UnifiedKvCache,
+                ),
+            ]
+        );
     }
 
     #[test]
