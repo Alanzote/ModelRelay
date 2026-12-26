@@ -11,6 +11,40 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn is_nommproj_override(val: &Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if obj.len() != 4
+        || obj.get("enabled") != Some(&Value::Bool(true))
+        || obj.get("excludeAllConfig") != Some(&Value::Bool(false))
+    {
+        return false;
+    }
+    let disabled_ok = obj
+        .get("disabledParameters")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.len() == 1 && a[0].as_str() == Some("--mmproj"));
+    let overrides_ok = obj
+        .get("overrideParameters")
+        .and_then(Value::as_array)
+        .is_some_and(|a| {
+            a.len() == 2
+                && a[0].as_object().is_some_and(|o| {
+                    o.len() == 2
+                        && o.get("key").and_then(Value::as_str) == Some("-ot")
+                        && o.get("value").and_then(Value::as_str)
+                            == Some("per_layer_token_embd=CPU")
+                })
+                && a[1].as_object().is_some_and(|o| {
+                    o.len() == 2
+                        && o.get("key").and_then(Value::as_str) == Some("--no-mmproj")
+                        && o.get("value").and_then(Value::as_str) == Some("")
+                })
+        });
+    disabled_ok && overrides_ok
+}
+
 // The operator pins the model and all nine prediction values in relay.json.
 // Match the reviewed SDK-derived load maps independently before connecting.
 fn reviewed(profile: &Profile) -> bool {
@@ -22,15 +56,26 @@ fn reviewed(profile: &Profile) -> bool {
         return false;
     };
     let native = match context {
-        524288 => include_str!("../../fixtures/architect-sdk-native.json"),
-        65536 | 131072 => include_str!("../../fixtures/developer-sdk-native.json"),
+        393216 | 524288 => include_str!("../../fixtures/architect-sdk-native.json"),
+        65536 | 131072 | 196608 | 262144 => {
+            include_str!("../../fixtures/developer-sdk-native.json")
+        }
         _ => return false,
     };
     let Ok(load) = serde_json::from_str::<Value>(native) else {
         return false;
     };
+    let load_mode_none = profile.load.get("llm.load.llama.tryMmap") == Some(&Value::from(false))
+        && profile.load.get("llm.load.llama.keepModelInMemory") == Some(&Value::from(false));
+    let mtp_enabled =
+        profile.load.get("llm.load.speculativeDecoding.draftMtp") == Some(&Value::from(true));
+    let extra_dspark_false = mtp_enabled
+        && matches!(context, 131072 | 196608 | 262144 | 393216 | 524288)
+        && profile.load.get("llm.load.speculativeDecoding.draftDspark")
+            == Some(&Value::from(false));
+    let expected_load_len = if extra_dspark_false { 41 } else { 40 };
     profile.prediction.len() == 9
-        && profile.load.len() == 40
+        && profile.load.len() == expected_load_len
         && profile.load.get("llm.load.llama.cpuThreadPoolSize") == Some(&Value::from(8))
         && load["fields"].as_array().is_some_and(|fields| {
             fields.len() == 39
@@ -38,18 +83,53 @@ fn reviewed(profile: &Profile) -> bool {
                     let Some(key) = f["key"].as_str() else {
                         return false;
                     };
-                    // Only the two reviewed 128K/2 expert splits are eligible.
+                    // Only benchmarked, reviewed Architect/Developer context/layer/flag profiles are eligible.
                     match (context, key) {
-                        (131072, "llm.load.contextLength") => {
-                            profile.load.get(key) == Some(&Value::from(131072))
+                        (131072 | 196608 | 262144 | 393216, "llm.load.contextLength") => {
+                            profile.load.get(key) == Some(&Value::from(context))
                         }
-                        (131072, "llm.load.numParallelSessions") => {
+                        (131072 | 196608 | 262144, "llm.load.numParallelSessions") => {
                             profile.load.get(key) == Some(&Value::from(2))
                         }
                         (131072, "llm.load.numCpuExpertLayersRatio") => {
                             let ratio = profile.load.get(key);
                             ratio == Some(&f["value"])
                                 || ratio == Some(&Value::from(19.0_f64 / 41.0))
+                        }
+                        (196608, "llm.load.numCpuExpertLayersRatio") => {
+                            let ratio = profile.load.get(key);
+                            ratio == Some(&Value::from(19.0_f64 / 41.0))
+                                || ratio == Some(&Value::from(21.0_f64 / 41.0))
+                        }
+                        (262144, "llm.load.numCpuExpertLayersRatio") => {
+                            let ratio = profile.load.get(key);
+                            ratio == Some(&Value::from(21.0_f64 / 41.0))
+                                || ratio == Some(&Value::from(23.0_f64 / 41.0))
+                        }
+                        (393216, "llm.load.numCpuExpertLayersRatio") => {
+                            let ratio = profile.load.get(key);
+                            ratio == Some(&f["value"])
+                                || ratio == Some(&Value::from(27.0_f64 / 41.0))
+                        }
+                        (524288, "llm.load.numCpuExpertLayersRatio") => {
+                            let ratio = profile.load.get(key);
+                            ratio == Some(&f["value"])
+                                || ratio == Some(&Value::from(33.0_f64 / 41.0))
+                        }
+                        (
+                            131072 | 196608 | 262144 | 393216 | 524288,
+                            "llm.load.llama.tryMmap" | "llm.load.llama.keepModelInMemory",
+                        ) => profile.load.get(key) == Some(&f["value"]) || load_mode_none,
+                        (
+                            131072 | 196608 | 262144 | 393216 | 524288,
+                            "llm.load.speculativeDecoding.draftMtp",
+                        ) => {
+                            profile.load.get(key) == Some(&Value::from(false))
+                                || profile.load.get(key) == Some(&Value::from(true))
+                        }
+                        (131072 | 196608 | 262144, "llm.load.llama.argumentsOverride") => {
+                            profile.load.get(key) == Some(&f["value"])
+                                || profile.load.get(key).is_some_and(is_nommproj_override)
                         }
                         _ => profile.load.get(key) == Some(&f["value"]),
                     }
@@ -278,6 +358,141 @@ mod metadata_tests {
                 p.load["llm.load.promptTemplate"]["jinjaPromptTemplate"]
             );
         }
+    }
+
+    #[test]
+    fn reviewed_admits_combo_b_and_rejects_unreviewed_combinations() {
+        let make_combo_b = || {
+            let mut dev = profiles().remove(1);
+            dev.load
+                .insert("llm.load.contextLength".into(), json!(262_144));
+            dev.load.insert(
+                "llm.load.numCpuExpertLayersRatio".into(),
+                json!(21.0_f64 / 41.0),
+            );
+            dev.load
+                .insert("llm.load.llama.tryMmap".into(), json!(false));
+            dev.load
+                .insert("llm.load.llama.keepModelInMemory".into(), json!(false));
+            dev.load
+                .insert("llm.load.speculativeDecoding.draftMtp".into(), json!(true));
+            dev.load.insert(
+                "llm.load.speculativeDecoding.draftDspark".into(),
+                json!(false),
+            );
+            dev.load.insert(
+                "llm.load.llama.argumentsOverride".into(),
+                json!({
+                    "disabledParameters": ["--mmproj"],
+                    "enabled": true,
+                    "excludeAllConfig": false,
+                    "overrideParameters": [
+                        {"key": "-ot", "value": "per_layer_token_embd=CPU"},
+                        {"key": "--no-mmproj", "value": ""}
+                    ]
+                }),
+            );
+            dev
+        };
+        assert!(reviewed(&make_combo_b()));
+
+        // Mismatched tryMmap=false + keepModelInMemory=true is rejected.
+        let mut mismatched_load = make_combo_b();
+        mismatched_load
+            .load
+            .insert("llm.load.llama.keepModelInMemory".into(), json!(true));
+        assert!(!reviewed(&mismatched_load));
+
+        // Unreviewed 256K + 19/41 split is rejected fail-closed.
+        let mut bad_split = make_combo_b();
+        bad_split.load.insert(
+            "llm.load.numCpuExpertLayersRatio".into(),
+            json!(19.0_f64 / 41.0),
+        );
+        assert!(!reviewed(&bad_split));
+
+        // Enabling draftDspark is rejected fail-closed.
+        let mut bad_dspark = make_combo_b();
+        bad_dspark.load.insert(
+            "llm.load.speculativeDecoding.draftDspark".into(),
+            json!(true),
+        );
+        assert!(!reviewed(&bad_dspark));
+
+        // Unknown argumentsOverride flag is rejected fail-closed.
+        let mut bad_override = make_combo_b();
+        bad_override.load.insert(
+            "llm.load.llama.argumentsOverride".into(),
+            json!({
+                "disabledParameters": ["--other"],
+                "enabled": true,
+                "excludeAllConfig": false,
+                "overrideParameters": []
+            }),
+        );
+        assert!(!reviewed(&bad_override));
+    }
+
+    #[test]
+    fn reviewed_admits_benchmarked_architect_profiles_and_preserves_mmproj() {
+        let make_opt_arch = || {
+            let mut arch = profiles().remove(0);
+            arch.load
+                .insert("llm.load.llama.tryMmap".into(), json!(false));
+            arch.load
+                .insert("llm.load.llama.keepModelInMemory".into(), json!(false));
+            arch.load
+                .insert("llm.load.speculativeDecoding.draftMtp".into(), json!(true));
+            arch.load.insert(
+                "llm.load.speculativeDecoding.draftDspark".into(),
+                json!(false),
+            );
+            arch
+        };
+        assert!(reviewed(&make_opt_arch()));
+
+        // High-headroom 512K cpu33 fallback is admitted.
+        let mut arch_cpu33 = make_opt_arch();
+        arch_cpu33.load.insert(
+            "llm.load.numCpuExpertLayersRatio".into(),
+            json!(33.0_f64 / 41.0),
+        );
+        assert!(reviewed(&arch_cpu33));
+
+        // Benchmarked 384K cpu27 profile is admitted.
+        let mut arch_384k = make_opt_arch();
+        arch_384k
+            .load
+            .insert("llm.load.contextLength".into(), json!(393_216));
+        arch_384k.load.insert(
+            "llm.load.numCpuExpertLayersRatio".into(),
+            json!(27.0_f64 / 41.0),
+        );
+        assert!(reviewed(&arch_384k));
+
+        // 512K cpu29 (WDDM spill cliff) is rejected fail-closed.
+        let mut arch_spill = make_opt_arch();
+        arch_spill.load.insert(
+            "llm.load.numCpuExpertLayersRatio".into(),
+            json!(29.0_f64 / 41.0),
+        );
+        assert!(!reviewed(&arch_spill));
+
+        // Architect must preserve mmproj (image viewing); --no-mmproj is rejected.
+        let mut arch_nommproj = make_opt_arch();
+        arch_nommproj.load.insert(
+            "llm.load.llama.argumentsOverride".into(),
+            json!({
+                "disabledParameters": ["--mmproj"],
+                "enabled": true,
+                "excludeAllConfig": false,
+                "overrideParameters": [
+                    {"key": "-ot", "value": "per_layer_token_embd=CPU"},
+                    {"key": "--no-mmproj", "value": ""}
+                ]
+            }),
+        );
+        assert!(!reviewed(&arch_nommproj));
     }
 
     #[test]

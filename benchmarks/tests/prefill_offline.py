@@ -92,6 +92,20 @@ class Offline(unittest.TestCase):
                 self.fail()
             proc.return_value.terminate.assert_called_once()
             proc.return_value.wait.assert_called_once()
+            cmd = proc.call_args.args[0]
+            self.assertIn("--mmproj", cmd)
+            self.assertNotIn("--no-mmproj", cmd)
+
+    def test_no_mmproj_flag(self):
+        arm = dict(version="2.90.0", cuda=11)
+        with patch.object(p, "idle"), patch.object(p, "request", side_effect=KeyboardInterrupt), \
+                patch.object(p.subprocess, "Popen") as proc, patch.object(p.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, create=True):
+            proc.return_value.poll.return_value = None
+            with self.assertRaises(KeyboardInterrupt), p.server(arm, dict(profile="developer", mmproj=False, flags=[])):
+                self.fail()
+            cmd = proc.call_args.args[0]
+            self.assertIn("--no-mmproj", cmd)
+            self.assertNotIn("--mmproj", cmd)
 
 
 if __name__ == "__main__":

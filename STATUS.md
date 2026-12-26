@@ -1,5 +1,40 @@
 # ModelRelay status
 
+## Developer Compaction Mitigation, Combo B & Architect Optimization Sweeps & Live Pilot | 2026-12-25
+
+Following analysis of pilot project batch **S38** (`86.3 min`, `119` Developer requests, `8` compactions with `0` truncations, `15.4 min` in compaction calls alone, full-file re-reads across every epoch) and live Taskboard Architect dispatch timings (`44.3 t/s` decode at `31/41` CPU layers without MTP):
+
+- **Developer skill context discipline ([`crates/modelrelay-skills/templates/developer.md`](crates/modelrelay-skills/templates/developer.md)):** Added bounded-range read guidance (`offset`/`limit`), persistent external scratch working notes (`notes.md`) for post-compaction recovery without full-file re-reads, incremental edit discipline, and script-verified offset/index arithmetic.
+- **Extended engine benchmark harness ([`benchmarks/prefill.py`](benchmarks/prefill.py), [`benchmarks/parallel_compare.py`](benchmarks/parallel_compare.py), [`docs/benchmarks.md`](docs/benchmarks.md)):** Added sweep/toggle flags for `--contexts` (`64`–`512`), `--slots`, `--layers` (`15`–`33`), `--load-modes` (`mmap+mlock`, `mmap`, `none`, `auto`), `--threads`, `--mmproj` (`on`/`off` → `--no-mmproj`), `--mtp` (`off`/`on` → `--spec-type draft-mtp --spec-draft-n-max N`), `--draft-max`, `--suite single`, and `--runtime VERSION:CUDA`, plus `load_s` in summary CSV/JSON outputs, `idle()` filtering so stateless `modelrelay.exe mcp` stdio children do not falsely block GPU sweeps, and offline coverage (`16/16` tests in [`benchmarks/tests/`](benchmarks/tests/)).
+- **Directly measured live GPU benchmark sweeps (`llama.cpp 2.90.0 CUDA 11`, RTX 4090 `24,564 MiB`, `--rounds 1`, `output=1024`):**
+  - **Developer (`p=2`, `--suite quick`):**
+    - MTP (`draft-mtp`, `draft-max=3`): `128K / cpu19` decode `67.29 → 115.05 t/s` (`+71%`), `together-16x16` wall throughput `62.93 → 87.61 out t/s` (`+39%`), `+1,353 MiB` VRAM (`21,792 → 23,145 MiB`).
+    - `--load-mode none` + `--no-mmproj`: load `13.76 → 7.69 s` (`-44%`), prefill `3,040.9 → 3,720.5 t/s` (`+22%`), VRAM `-1,991 MiB` (`21,787 → 19,796 MiB`).
+    - CPU threads: `8` beat `10` (`-11%` decode) and `12` (`-9%` decode).
+    - Combined winners (`--load-mode none`, `t=8`, `mtp3`):
+      - **Combo A** (`192K / cpu19 / nommproj`): `7.59 s` load, `22,410 MiB` VRAM, `3,936.6 t/s` prefill, `115.51 t/s` decode, `90.27 out t/s` wall (`together-16x16`).
+      - **Combo B (deployed)** (`256K / cpu21 / nommproj`): `7.67 s` load, `22,402 MiB` VRAM (`2,162 MiB` free), `3,740.6 t/s` prefill, `103.21 t/s` decode (`+53%`), `86.00 out t/s` wall (`+37%`).
+      - **Combo C** (`192K / cpu21 / mmproj`): `8.70 s` load, `23,124 MiB` VRAM, `3,750.8 t/s` prefill, `109.97 t/s` decode, `88.09 out t/s` wall.
+  - **Architect (`p=1`, `--suite single` `[16K, 64K]`, `mmproj` ON preserved for image viewing):**
+    - Baseline `512k-p1-cpu31` (`mmap+mlock`, `nomtp`): `13.78 s` load, `20,755 MiB` VRAM, `2,033 / 2,183 t/s` prefill, `48.6 / 48.5 t/s` decode (`29.16 s / 51.14 s` wall).
+    - **`512k-p1-cpu31-lm-none-mtp3` (deployed):** `9.74 s` load (`-29%`), `23,067 MiB` VRAM (`1,497 MiB` free), `2,503 / 2,832 t/s` prefill (`+23% / +30%`), `72.4 / 70.6 t/s` decode (`+49% / +46%`), `20.70 s / 37.67 s` wall (`-29% / -26%`).
+    - `512k-p1-cpu33-lm-none-mtp3` (high-headroom fallback): `15.81 s` load, `21,389 MiB` VRAM (`3,175 MiB` free), `2,120 / 2,732 t/s` prefill, `69.7 / 67.4 t/s` decode.
+    - `384k-p1-cpu27-lm-none-mtp3` (benchmarked alternative): `10.70 s` load, `22,663 MiB` VRAM (`1,901 MiB` free), `2,819 / 3,245 t/s` prefill, `81.8 / 78.7 t/s` decode (`18.36 s / 33.24 s` wall).
+    - `512k` `cpu29`/`cpu27`/`cpu25` and `384k` `cpu25`/`cpu23` hit or sat on the `~23.9 GiB` Windows WDDM spill cliff and remain rejected fail-closed.
+- **Directly measured live disposable Taskboard `B1` pilot with Combo B Developer (`pilot-taskboard-combob-3`, `Run 36320-01dd94d35ee919e8`, sealed `session-6.jsonl`):**
+  - During initial live bring-up, strict config-drift checks caught two LM Studio RPC details: (1) `draftMtp: true` emits a 41st load field `llm.load.speculativeDecoding.draftDspark = false`, and (2) `loadModel` does not send `settings.prediction`, so `getBasePredictionConfig` always returns LM Studio's shared per-model defaults (`cpuThreads: 12`, `reasoning.budgetTokens: 8192`; `llm.load.llama.cpuThreadPoolSize = 8` sets `--threads 8`). Both were resolved cleanly without relaxing fail-closed verification.
+  - Completed `B1` end-to-end autonomously (`mr_close(accept)` before committing `76fe05a` on `main`, clean Git tree, zero leaked worktrees or permit files, independent `python -B -m unittest discover -s tests -v` **`33/33 OK`** in `0.055 s`).
+  - **Sealed diagnostics (`session-6.jsonl`):** `102/102` requests completed (`0` canceled, `0` incomplete, `0` dropped, `0` blocks) in `2,050.29 s`; lifecycle `startup 1 | transition 2 | reload 0 | reuse 99 | short switches 0`; Combo B Developer (`ctx 262144`, `86/86` ok) loaded in `8.39 s` with zero `mmproj-F32.gguf`, median TTFT `705.7 ms`, live estimated generation `72.2 t/s` (LM Studio log median MTP draft acceptance `75.6%`, mean accepted length `3.27` across all 86 requests), and `0` compactions; unoptimized Architect (`ctx 524288`, `16/16` ok) ran at `45.1 t/s` and `13.83 s / 18.5 s` loads, motivating the Architect optimization sweep above.
+  - Cleaned up disposable T3 project `pilot-taskboard-combob-3` and temporary `local/pilot-*` directories.
+- **Directly measured backend plugin & live operator deployment ([`plugins/lmstudio-backend/src/native/live_adapter.rs`](plugins/lmstudio-backend/src/native/live_adapter.rs)):**
+  - Extended `reviewed()` fail-closed allowlist to admit benchmarked Developer (`128K`/`192K`/`256K` splits, paired `tryMmap=false + keepModelInMemory=false`, `draftMtp=true` + optional 41st field `draftDspark=false`, exact `--no-mmproj` `argumentsOverride`) and benchmarked Architect (`512K` `31/41` or `33/41`, `384K` `27/41`, paired `tryMmap=false + keepModelInMemory=false`, `draftMtp=true` + `draftDspark=false`, strictly preserving `mmproj` ON).
+  - Deployed locked offline release binaries (`modelrelay.exe` `26e70e80...`, `modelrelay-tray.exe` `3e4c8c86...`, `lmstudio-backend.exe` `26131f59...`) to `local/operator/` with backups preserved in ignored `local/backup-before-opt-20261225/` and `local/backup-before-combob-20261225/`.
+  - Updated `local/operator/config/relay.json` (`relay_sha256: 8b8ca696...`, `plugins/pins.json` updated): Developer on Combo B (`262144`, `21/41`, `lm-none`, `draftMtp=true`, `draftDspark=false`, `--no-mmproj`, `cpuThreadPoolSize: 8`, `input_limit: 245760`), Architect on `512K` optimized (`524288`, `31/41`, `lm-none`, `draftMtp=true`, `draftDspark=false`, `mmproj` ON, `cpuThreadPoolSize: 8`), both matching LM Studio's 9-field base prediction config (`cpuThreads: 12`, `budgetTokens: 8192`).
+  - Verified `modelrelay doctor` (exit `0`), `modelrelay provider status opencode` (`State: managed`, `Tx: 2`, `compaction.background: false`, Developer `limit: { context: 262144, input: 245760, output: 16384 }`), and `modelrelay skills status <pilot-project>` (`All three skills match the current release`, `d05a8c20...`, Developer `931d237b...`).
+
+**NOT RUN:**
+- Live Architect load with `512k-p1-cpu31-lm-none-mtp3` through LM Studio's server (will exercise on the next live operator start; isolated `llama-server.exe 2.90.0 CUDA 11` sweep verified `9.74 s` load, `23,067 MiB` VRAM, `2,832 t/s` prefill, `70.6–72.4 t/s` decode with `mmproj` ON).
+
 ## ModelRelay `v3.4` Tray Polish, Parallel Worktree E2E & Performance Pass | 2026-12-25
 
 Completed live-driven tray polish fixes, all three Windows linked-worktree fixes, Git/skill turn-batching performance optimizations, a full live 2-writer parallel worktree E2E verification, and a clean production `local/operator/` refresh to `3c2c709` (`a44ed95`..`3c2c709`), leaving `<pilot-project>` and `~/.config/opencode/opencode.json` untouched:

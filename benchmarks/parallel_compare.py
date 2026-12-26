@@ -24,6 +24,11 @@ def cases(context, suite):
                 for mode in ("serial", "alternating", "staggered"):
                     yield mode, [size, size]
         return
+    if suite == "single":
+        yield "single", [16]
+        if 64 + 2 < context:
+            yield "single", [64]
+        return
     # Leave space for both completions even at the smallest allocation.
     yield "single", [16]
     pairs = [(16, 16)]
@@ -36,21 +41,77 @@ def cases(context, suite):
             yield "together", [a, b]
 
 
+def parse_runtime(spec):
+    if ":" not in spec:
+        raise argparse.ArgumentTypeError("runtime must be VERSION:CUDA (e.g. 2.90.0:11)")
+    version, cuda = spec.rsplit(":", 1)
+    if not version or not cuda.isdigit():
+        raise argparse.ArgumentTypeError("runtime must be VERSION:CUDA (e.g. 2.90.0:11)")
+    return version, int(cuda)
+
+
+def set_flag(flags, name, value):
+    idx = flags.index(name)
+    flags[idx + 1] = str(value)
+
+
 def plan(args):
-    config = p.plan("developer", args.rounds, runtimes=[("2.89.0", 11)])
+    runtime = getattr(args, "runtime", None) or ("2.89.0", 11)
+    config = p.plan("developer", args.rounds, runtimes=[runtime])
     base = config.pop("flags")
     config.pop("sizes")
+    slots_list = list(dict.fromkeys(getattr(args, "slots", None) or [1, 2]))
+    load_modes = list(dict.fromkeys(getattr(args, "load_modes", None) or ["mmap+mlock"]))
+    threads_list = list(dict.fromkeys(getattr(args, "threads", None) or [8]))
+    mmproj_list = list(dict.fromkeys(getattr(args, "mmproj", None) or ["on"]))
+    mtp_list = list(dict.fromkeys(getattr(args, "mtp", None) or ["off"]))
+    draft_max = getattr(args, "draft_max", None) or 3
+    include_base_17 = (
+        load_modes == ["mmap+mlock"]
+        and threads_list == [8]
+        and mmproj_list == ["on"]
+        and mtp_list == ["off"]
+    )
     profiles = []
     for ctx in dict.fromkeys(args.contexts):
-        for slots in (1, 2):
-            # Keep the historical baseline even in a higher-offload sweep.
-            for layers in dict.fromkeys(([17] if ctx == 64 else []) + args.layers):
-                flags = base.copy()
-                for flag, value in [("--ctx-size", ctx*K), ("--parallel", slots),
-                                    ("--n-cpu-moe", layers)]:
-                    flags[flags.index(flag)+1] = str(value)
-                profiles.append(dict(profile="developer", label=f"{ctx}k-p{slots}-cpu{layers}", context=ctx,
-                                     slots=slots, layers=layers, flags=flags))
+        for slots in slots_list:
+            # Keep the historical baseline even in a higher-offload sweep when default flags are used.
+            layers_seq = ([17] if (ctx == 64 and include_base_17) else []) + list(args.layers)
+            for layers in dict.fromkeys(layers_seq):
+                for load_mode in load_modes:
+                    for threads in threads_list:
+                        for mmproj in mmproj_list:
+                            for mtp in mtp_list:
+                                flags = base.copy()
+                                set_flag(flags, "--ctx-size", ctx * K)
+                                set_flag(flags, "--parallel", slots)
+                                set_flag(flags, "--n-cpu-moe", layers)
+                                set_flag(flags, "--load-mode", load_mode)
+                                set_flag(flags, "--threads", threads)
+                                if mtp == "on":
+                                    flags += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(draft_max)]
+                                parts = [f"{ctx}k", f"p{slots}", f"cpu{layers}"]
+                                if load_mode != "mmap+mlock" or len(load_modes) > 1:
+                                    parts.append(f"lm-{load_mode.replace('+', '_')}")
+                                if threads != 8 or len(threads_list) > 1:
+                                    parts.append(f"t{threads}")
+                                if mmproj != "on" or len(mmproj_list) > 1:
+                                    parts.append("nommproj" if mmproj == "off" else "mmproj")
+                                if mtp != "off" or len(mtp_list) > 1:
+                                    parts.append(f"mtp{draft_max}" if mtp == "on" else "nomtp")
+                                profiles.append(dict(
+                                    profile="developer",
+                                    label="-".join(parts),
+                                    context=ctx,
+                                    slots=slots,
+                                    layers=layers,
+                                    load_mode=load_mode,
+                                    threads=threads,
+                                    mmproj=(mmproj == "on"),
+                                    mtp=(mtp == "on"),
+                                    draft_max=(draft_max if mtp == "on" else 0),
+                                    flags=flags,
+                                ))
     config.update(harness=p.digest(Path(__file__).read_bytes()), profiles=profiles,
                   suite=args.suite, output=args.output)
     if args.suite == "pilot project":
@@ -58,11 +119,13 @@ def plan(args):
     return config
 
 
-def inputs(port, key):
+def inputs(port, key, max_primary_k=120):
     banks = []
-    for j, size in enumerate((120, 48)):
+    # Generate enough synthetic lines to cover larger contexts (up to 256K).
+    lines_needed = max(8500, int(max_primary_k * 80))
+    for j, size in enumerate((max_primary_k, 48)):
         text = "".join(f"series{j}_item_{i} = ({i*37+j}, {i%257}, {(i*101)%7919})\n"
-                       for i in range(8500))
+                       for i in range(lines_needed))
         with p.request(port, key, "/tokenize", dict(content=text, add_special=True)) as resp:
             p.check(resp.status == 200, f"Tokenizer HTTP {resp.status}")
             ids = json.load(resp)["tokens"][:size*K]
@@ -242,6 +305,7 @@ def report(folder, config):
         row = dict(profile=label, inputs_k=sizes, mode=mode, runs=len(rows),
                    baseline_pairs=len(relative), vs_64k_serial=round(median(relative), 3) if relative else None,
                    paired_runs=len(speedups), speedup=round(median(speedups), 3) if speedups else None,
+                   load_s=round(median(d["load_s"] for d in rows), 2) if all("load_s" in d for d in rows) else None,
                    peak_vram_mib=max(vram, default=None))
         for field in ("makespan_s", "output_per_wall_s", "output_overlap_s"):
             row[field] = round(median(d[field] for d in rows), 3)
@@ -285,7 +349,8 @@ def run(folder, config, state):
         p.say(state["stage"])
         with p.Monitor() as mon, p.server(config["arms"][0], profile) as (port, key, load, modules):
             mon.stage = "tokenizing"
-            banks = inputs(port, key)
+            max_k = max([120] + [max(sizes) for _, _, _, sizes, _ in todo])
+            banks = inputs(port, key) if max_k <= 120 else inputs(port, key, max_primary_k=max_k)
             token_hash = p.digest(json.dumps(banks).encode())
             p.check(state.setdefault("tokens_sha256", token_hash) == token_hash, "Tokenization changed")
             for _, _, mode, sizes, name in todo:
@@ -310,10 +375,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", help="load isolated servers and run inference")
     parser.add_argument("--resume", metavar="RUN_ID")
-    parser.add_argument("--suite", choices=["quick", "full", "pilot project"], default="quick")
+    parser.add_argument("--suite", choices=["quick", "full", "pilot project", "single"], default="quick")
     parser.add_argument("--rounds", type=int, choices=range(1, 6), default=2)
-    parser.add_argument("--contexts", nargs="+", type=int, choices=[64, 96, 128], default=[64, 96, 128])
-    parser.add_argument("--layers", nargs="+", type=int, choices=[17, 19, 21, 23], default=[17])
+    parser.add_argument("--contexts", nargs="+", type=int, choices=[64, 96, 128, 192, 256, 384, 512], default=[64, 96, 128])
+    parser.add_argument("--slots", nargs="+", type=int, choices=[1, 2], default=[1, 2],
+                        help="parallel slot counts to test")
+    parser.add_argument("--layers", nargs="+", type=int, choices=[15, 16, 17, 18, 19, 21, 23, 25, 27, 29, 31, 33], default=[17])
+    parser.add_argument("--load-modes", nargs="+", choices=["mmap+mlock", "mmap", "none", "auto"],
+                        default=["mmap+mlock"], help="llama-server --load-mode values to sweep")
+    parser.add_argument("--threads", nargs="+", type=int, choices=[6, 8, 10, 12, 16], default=[8],
+                        help="CPU thread counts (--threads) to sweep")
+    parser.add_argument("--mmproj", nargs="+", choices=["on", "off"], default=["on"],
+                        help="load multimodal projector (on) or pass --no-mmproj (off)")
+    parser.add_argument("--mtp", nargs="+", choices=["off", "on"], default=["off"],
+                        help="toggle native MTP speculative decoding (--spec-type draft-mtp)")
+    parser.add_argument("--draft-max", type=int, choices=[1, 2, 3, 4], default=3,
+                        help="draft token count when --mtp includes on")
+    parser.add_argument("--runtime", type=parse_runtime, default=("2.89.0", 11),
+                        help="LM Studio llama.cpp runtime as VERSION:CUDA (e.g. 2.90.0:11)")
     parser.add_argument("--output", type=int, choices=[128, 256, 512, 1024, 2048, 4096])
     parser.add_argument("--history-k", type=int, choices=[16, 32], help="restrict pilot project starting length")
     args = parser.parse_args()

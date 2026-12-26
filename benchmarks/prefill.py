@@ -24,7 +24,7 @@ OUT = ROOT / "local" / "prefill"
 BACKENDS = Path.home() / ".lmstudio/extensions/backends"
 MODEL = Path("<models-dir>/unsloth/Qwen4-35B-A3B-GGUF")
 SHARD = "Qwen4-35B-A3B-UD-Q6_K_XL-0000{}-of-00002.gguf"
-ARMS = [("2.89.0", 11), ("2.86.0", 11), ("2.87.1", 11),
+ARMS = [("2.90.0", 11), ("2.90.0", 12), ("2.89.0", 11), ("2.86.0", 11), ("2.87.1", 11),
         ("2.89.0", 12), ("2.89.0", 13)]
 SIZES = [4096, 16384, 32768]
 GPU = "utilization.gpu,utilization.memory,memory.used,power.draw,temperature.gpu,clocks.sm,pcie.link.gen.current,pcie.link.width.current"
@@ -66,9 +66,12 @@ def ps(script):
 
 
 def idle():
-    busy = ps("Get-Process | Where-Object { $_.ProcessName -in "
-              "@('LM Studio','llama-server','llmster','modelrelay','prior host','lms') } "
-              "| Select-Object -ExpandProperty ProcessName -Unique")
+    busy = ps("Get-CimInstance Win32_Process | Where-Object { "
+              "$n = [IO.Path]::GetFileNameWithoutExtension($_.Name); "
+              "$n -in @('LM Studio','llama-server','llmster','modelrelay','prior host','lms') "
+              "-and -not ($n -eq 'modelrelay' -and $_.CommandLine -match '(?:^|\\s)mcp(?:\\s|$)') "
+              "} | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_.Name) } "
+              "| Select-Object -Unique")
     check(not busy, "Close or safely stop these first: " + busy.replace("\n", ", "))
 
 
@@ -180,7 +183,8 @@ def server(arm, config):
             port = sock.getsockname()[1]
         args = [str(exe), "--host", "127.0.0.1", "--port", str(port),
                 "--api-key-file", str(auth), "--model", str(MODEL / SHARD.format(1)),
-                "--mmproj", str(MODEL / "mmproj-F32.gguf"), "--chat-template-file", str(template),
+                *(["--mmproj", str(MODEL / "mmproj-F32.gguf")] if config.get("mmproj", True) else ["--no-mmproj"]),
+                "--chat-template-file", str(template),
                 *config["flags"]]
         start = CLOCK()
         child = subprocess.Popen(args, env=environment(vendor), cwd=tmp,

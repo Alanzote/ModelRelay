@@ -181,6 +181,81 @@ class Offline(unittest.TestCase):
             self.assertEqual(bench.main(), 0)
             server.assert_not_called()
 
+    def test_extended_sweep_flags_and_labels(self):
+        base = dict(flags=p.profile("developer")[0], sizes=[], arms=[{}], rounds=1)
+        args = SimpleNamespace(
+            contexts=[128, 192],
+            slots=[2],
+            layers=[19],
+            load_modes=["mmap+mlock", "none"],
+            threads=[8, 12],
+            mmproj=["on", "off"],
+            mtp=["off", "on"],
+            draft_max=2,
+            runtime=("2.90.0", 11),
+            rounds=1,
+            output=512,
+            suite="quick",
+        )
+        with patch.object(p, "plan", return_value=base) as plan_mock:
+            cfg = bench.plan(args)
+        plan_mock.assert_called_once_with("developer", 1, runtimes=[("2.90.0", 11)])
+        # 2 contexts * 1 slot * 1 layer * 2 load_modes * 2 threads * 2 mmproj * 2 mtp = 32 profiles
+        self.assertEqual(len(cfg["profiles"]), 32)
+        labels = [pr["label"] for pr in cfg["profiles"]]
+        self.assertEqual(len(labels), len(set(labels)))
+        tuned = next(
+            pr for pr in cfg["profiles"]
+            if pr["context"] == 192 and pr["load_mode"] == "none"
+            and pr["threads"] == 12 and not pr["mmproj"] and pr["mtp"]
+        )
+        self.assertEqual(tuned["label"], "192k-p2-cpu19-lm-none-t12-nommproj-mtp2")
+        flags = tuned["flags"]
+        self.assertEqual(flags[flags.index("--ctx-size") + 1], str(192 * 1024))
+        self.assertEqual(flags[flags.index("--parallel") + 1], "2")
+        self.assertEqual(flags[flags.index("--n-cpu-moe") + 1], "19")
+        self.assertEqual(flags[flags.index("--load-mode") + 1], "none")
+        self.assertEqual(flags[flags.index("--threads") + 1], "12")
+        self.assertEqual(flags[flags.index("--spec-type") + 1], "draft-mtp")
+        self.assertEqual(flags[flags.index("--spec-draft-n-max") + 1], "2")
+
+        baseline = next(
+            pr for pr in cfg["profiles"]
+            if pr["context"] == 128 and pr["load_mode"] == "mmap+mlock"
+            and pr["threads"] == 8 and pr["mmproj"] and not pr["mtp"]
+        )
+        self.assertNotIn("--spec-type", baseline["flags"])
+        self.assertEqual(bench.parse_runtime("2.90.0:12"), ("2.90.0", 12))
+        with self.assertRaises(bench.argparse.ArgumentTypeError):
+            bench.parse_runtime("invalid")
+
+    def test_single_suite_architect_512k(self):
+        base = dict(flags=p.profile("developer")[0], sizes=[], arms=[{}], rounds=1)
+        args = SimpleNamespace(
+            contexts=[512],
+            slots=[1],
+            layers=[23, 31],
+            load_modes=["none"],
+            threads=[8],
+            mmproj=["on"],
+            mtp=["on"],
+            draft_max=3,
+            runtime=("2.90.0", 11),
+            rounds=1,
+            output=1024,
+            suite="single",
+        )
+        with patch.object(p, "plan", return_value=base):
+            cfg = bench.plan(args)
+        tasks = list(bench.schedule(cfg))
+        self.assertEqual(len(tasks), 4)
+        self.assertEqual([(t[1]["label"], t[2], t[3]) for t in tasks], [
+            ("512k-p1-cpu23-lm-none-mtp3", "single", [16]),
+            ("512k-p1-cpu23-lm-none-mtp3", "single", [64]),
+            ("512k-p1-cpu31-lm-none-mtp3", "single", [16]),
+            ("512k-p1-cpu31-lm-none-mtp3", "single", [64]),
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
