@@ -13,6 +13,7 @@ use modelrelay_tray_platform::FilePicker;
 
 const RAIL_EXPANDED_WIDTH: f32 = 164.0;
 const RAIL_COLLAPSED_WIDTH: f32 = 54.0;
+pub(crate) const MAIN_FOOTER_HEIGHT: f32 = 68.0;
 
 pub struct WindowRenderOutput {
     pub actions: Vec<UiAction>,
@@ -134,133 +135,55 @@ pub fn render_main_window(
             .frame(
                 Frame::new()
                     .fill(pal.bg_rail)
-                    .inner_margin(Margin::symmetric(0, 10))
+                    .inner_margin(Margin::ZERO)
                     .stroke(Stroke::new(1.0, pal.border)),
             )
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                // Rail header + collapse toggle
-                if collapsed {
-                    ui.vertical_centered(|ui| {
-                        if widgets::icon_button(
-                            ui,
-                            Icon::ChevronRight,
-                            "Expand navigation rail",
-                            true,
-                            24.0,
-                            &pal,
-                        )
-                        .clicked()
-                        {
-                            state.prefs.rail_collapsed = false;
-                            out.rail_collapsed_changed = Some(false);
-                        }
-                    });
-                } else {
-                    Frame::new()
-                        .inner_margin(Margin::symmetric(12, 2))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("NAVIGATE")
-                                        .color(pal.text_muted)
-                                        .size(10.5),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if widgets::icon_button(
-                                        ui,
-                                        Icon::ChevronLeft,
-                                        "Collapse navigation rail",
-                                        true,
-                                        22.0,
-                                        &pal,
-                                    )
-                                    .clicked()
-                                    {
-                                        state.prefs.rail_collapsed = true;
-                                        out.rail_collapsed_changed = Some(true);
-                                    }
-                                });
-                            });
-                        });
-                }
-
-                ui.add_space(6.0);
-
-                let nav_items = [
-                    (Tab::Overview, Icon::Overview),
-                    (Tab::Projects, Icon::Projects),
-                    (Tab::Settings, Icon::Settings),
-                    (Tab::Diagnostics, Icon::Diagnostics),
-                ];
-                let proj_badge = compact_projects_badge(&state.projects_badge);
-
-                for (tab, icon) in nav_items {
-                    let selected = state.active_tab == tab;
-                    let badge = if tab == Tab::Projects {
-                        proj_badge.as_deref()
-                    } else {
-                        None
-                    };
-                    if widgets::nav_rail_item(
-                        ui,
-                        icon,
-                        tab.label(),
-                        badge,
-                        selected,
-                        collapsed,
-                        &pal,
-                    )
-                    .clicked()
-                    {
-                        out.actions.push(UiAction::OpenTab(tab));
-                    }
-                }
-
-                // Bottom utility footer: version & Quit tray
-                ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                    let build_ver = modelrelay_core::version::BUILD_VERSION;
-                    let short_ver = format!("v{}", modelrelay_core::version::VERSION);
-                    if collapsed {
-                        ui.label(
-                            RichText::new(&short_ver)
-                                .monospace()
-                                .color(pal.text_muted)
-                                .size(10.0),
-                        )
-                        .on_hover_text(format!("ModelRelay {build_ver}"));
-                    } else {
+                // Pinned bottom utility footer matching `MAIN_FOOTER_HEIGHT` so its top divider
+                // aligns seamlessly with the Settings `Save & Rollback` footer across the window.
+                egui::TopBottomPanel::bottom("mr_rail_footer")
+                    .resizable(false)
+                    .exact_height(MAIN_FOOTER_HEIGHT)
+                    .show_separator_line(false)
+                    .frame(
                         Frame::new()
-                            .inner_margin(Margin::symmetric(10, 0))
-                            .show(ui, |ui| {
+                            .fill(pal.bg_chrome)
+                            .inner_margin(Margin::symmetric(if collapsed { 4 } else { 10 }, 10)),
+                    )
+                    .show_inside(ui, |ui| {
+                        let pad_x = if collapsed { 4.0 } else { 10.0 };
+                        let panel_rect = ui.max_rect();
+                        ui.painter().hline(
+                            (panel_rect.left() - pad_x)..=(panel_rect.right() + pad_x),
+                            panel_rect.top() - 10.0,
+                            Stroke::new(1.0, pal.border),
+                        );
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        let tip = "Quit the tray app (any running relay stays active). Closing this window hides it back to the tray.";
+                        let build_ver = modelrelay_core::version::BUILD_VERSION;
+                        let short_ver = format!("v{}", modelrelay_core::version::VERSION);
+                        ui.vertical_centered(|ui| {
+                            if collapsed {
+                                if widgets::icon_button(
+                                    ui,
+                                    Icon::Power,
+                                    tip,
+                                    state.can_quit(),
+                                    28.0,
+                                    &pal,
+                                )
+                                .clicked()
+                                {
+                                    out.actions.push(UiAction::QuitTray);
+                                }
                                 ui.label(
-                                    RichText::new(build_ver)
+                                    RichText::new(&short_ver)
                                         .monospace()
                                         .color(pal.text_muted)
-                                        .size(10.5),
+                                        .size(10.0),
                                 )
                                 .on_hover_text(format!("ModelRelay {build_ver}"));
-                            });
-                    }
-                    ui.add_space(4.0);
-                    let tip = "Quit the tray app (any running relay stays active). Closing this window hides it back to the tray.";
-                    if collapsed {
-                        if widgets::icon_button(
-                            ui,
-                            Icon::Power,
-                            tip,
-                            state.can_quit(),
-                            30.0,
-                            &pal,
-                        )
-                        .clicked()
-                        {
-                            out.actions.push(UiAction::QuitTray);
-                        }
-                    } else {
-                        Frame::new()
-                            .inner_margin(Margin::symmetric(10, 2))
-                            .show(ui, |ui| {
+                            } else {
                                 let w = ui.available_width();
                                 if widgets::action_button_sized(
                                     ui,
@@ -269,7 +192,7 @@ pub fn render_main_window(
                                     ButtonTone::Subtle,
                                     state.can_quit(),
                                     Some(w),
-                                    30.0,
+                                    28.0,
                                     &pal,
                                 )
                                 .on_hover_text(tip)
@@ -277,11 +200,108 @@ pub fn render_main_window(
                                 {
                                     out.actions.push(UiAction::QuitTray);
                                 }
+                                ui.label(
+                                    RichText::new(build_ver)
+                                        .monospace()
+                                        .color(pal.text_muted)
+                                        .size(10.5),
+                                )
+                                .on_hover_text(format!("ModelRelay {build_ver}"));
+                            }
+                        });
+                    });
+
+                // Top navigation items above the pinned footer
+                egui::CentralPanel::default()
+                    .frame(
+                        Frame::new()
+                            .fill(pal.bg_rail)
+                            .inner_margin(Margin {
+                                left: 0,
+                                right: 0,
+                                top: 10,
+                                bottom: 6,
+                            }),
+                    )
+                    .show_inside(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if collapsed {
+                            ui.vertical_centered(|ui| {
+                                if widgets::icon_button(
+                                    ui,
+                                    Icon::ChevronRight,
+                                    "Expand navigation rail",
+                                    true,
+                                    24.0,
+                                    &pal,
+                                )
+                                .clicked()
+                                {
+                                    state.prefs.rail_collapsed = false;
+                                    out.rail_collapsed_changed = Some(false);
+                                }
                             });
-                    }
-                    ui.add_space(4.0);
-                    ui.separator();
-                });
+                        } else {
+                            Frame::new()
+                                .inner_margin(Margin::symmetric(12, 2))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("NAVIGATE")
+                                                .color(pal.text_muted)
+                                                .size(10.5),
+                                        );
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if widgets::icon_button(
+                                                ui,
+                                                Icon::ChevronLeft,
+                                                "Collapse navigation rail",
+                                                true,
+                                                22.0,
+                                                &pal,
+                                            )
+                                            .clicked()
+                                            {
+                                                state.prefs.rail_collapsed = true;
+                                                out.rail_collapsed_changed = Some(true);
+                                            }
+                                        });
+                                    });
+                                });
+                        }
+
+                        ui.add_space(6.0);
+
+                        let nav_items = [
+                            (Tab::Overview, Icon::Overview),
+                            (Tab::Projects, Icon::Projects),
+                            (Tab::Settings, Icon::Settings),
+                            (Tab::Diagnostics, Icon::Diagnostics),
+                        ];
+                        let proj_badge = compact_projects_badge(&state.projects_badge);
+
+                        for (tab, icon) in nav_items {
+                            let selected = state.active_tab == tab;
+                            let badge = if tab == Tab::Projects {
+                                proj_badge.as_deref()
+                            } else {
+                                None
+                            };
+                            if widgets::nav_rail_item(
+                                ui,
+                                icon,
+                                tab.label(),
+                                badge,
+                                selected,
+                                collapsed,
+                                &pal,
+                            )
+                            .clicked()
+                            {
+                                out.actions.push(UiAction::OpenTab(tab));
+                            }
+                        }
+                    });
             });
     }
 

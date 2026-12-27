@@ -126,9 +126,11 @@ pub fn render_settings(
             );
         });
 
-    // 2. Static Footer: Save & Rollback bar (pinned at bottom across all Settings sub-tabs).
+    // 2. Static Footer: Save & Rollback bar (pinned at bottom across all Settings sub-tabs,
+    // matching the nav rail footer height so the divider aligns seamlessly across the window).
     egui::TopBottomPanel::bottom("mr_settings_footer")
         .resizable(false)
+        .min_height(crate::window::MAIN_FOOTER_HEIGHT)
         .show_separator_line(false)
         .frame(
             Frame::new()
