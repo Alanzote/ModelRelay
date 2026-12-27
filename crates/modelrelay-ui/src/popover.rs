@@ -40,51 +40,59 @@ pub fn render_popover(ctx: &egui::Context, state: &AppState, dark: bool) -> Popo
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 4.0;
 
-                // Header row: Brand, version, status pill, and Refresh.
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("ModelRelay")
-                            .color(pal.text_primary)
-                            .strong()
-                            .size(14.5),
-                    )
-                    .on_hover_text(format!(
-                        "ModelRelay {}",
-                        modelrelay_core::version::BUILD_VERSION
-                    ));
-                    ui.label(
-                        RichText::new(format!("v{}", modelrelay_core::version::VERSION))
-                            .monospace()
-                            .color(pal.text_muted)
-                            .size(10.5),
-                    )
-                    .on_hover_text(format!(
-                        "ModelRelay {}",
-                        modelrelay_core::version::BUILD_VERSION
-                    ));
-                    ui.add_space(2.0);
-                    widgets::status_pill(
-                        ui,
-                        short_pill_label(&summary.label),
-                        pill_color,
-                        true,
-                        &pal,
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::icon_button(
+                // Header row: Brand + version, status pill, and Refresh — all vertically centered in a uniform 24px row.
+                let header_w = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(header_w, 24.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().interact_size.y = 24.0;
+                        let mut brand_job = egui::text::LayoutJob::default();
+                        brand_job.append(
+                            "ModelRelay",
+                            0.0,
+                            egui::TextFormat {
+                                font_id: egui::FontId::proportional(14.5),
+                                color: pal.text_primary,
+                                valign: Align::Center,
+                                ..Default::default()
+                            },
+                        );
+                        brand_job.append(
+                            &format!("v{}", modelrelay_core::version::VERSION),
+                            6.0,
+                            egui::TextFormat {
+                                font_id: egui::FontId::monospace(10.5),
+                                color: pal.text_muted,
+                                valign: Align::Center,
+                                ..Default::default()
+                            },
+                        );
+                        ui.label(brand_job);
+                        ui.add_space(4.0);
+                        widgets::status_pill(
                             ui,
-                            Icon::Refresh,
-                            "Refresh status",
-                            state.pending.is_none(),
-                            24.0,
+                            short_pill_label(&summary.label),
+                            pill_color,
+                            true,
                             &pal,
-                        )
-                        .clicked()
-                        {
-                            action = Some(UiAction::Refresh);
-                        }
-                    });
-                });
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if widgets::icon_button(
+                                ui,
+                                Icon::Refresh,
+                                "Refresh",
+                                state.pending.is_none(),
+                                24.0,
+                                &pal,
+                            )
+                            .clicked()
+                            {
+                                action = Some(UiAction::Refresh);
+                            }
+                        });
+                    },
+                );
 
                 ui.add_space(2.0);
 
@@ -197,14 +205,13 @@ pub fn render_popover(ctx: &egui::Context, state: &AppState, dark: bool) -> Popo
                 if widgets::action_button_sized(
                     ui,
                     Icon::Power,
-                    "Quit tray",
+                    "Quit tray (keeps relay running)",
                     ButtonTone::Subtle,
                     state.can_quit(),
                     Some(quit_w),
                     26.0,
                     &pal,
                 )
-                .on_hover_text("Closes the tray app while leaving any running relay active")
                 .clicked()
                 {
                     action = Some(UiAction::QuitTray);
