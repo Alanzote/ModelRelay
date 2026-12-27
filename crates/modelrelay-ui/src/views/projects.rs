@@ -405,6 +405,9 @@ pub fn render_projects(
                         )
                         .clicked()
                         {
+                            state.projects.pending_confirm = None;
+                            state.projects.selected_preview = None;
+                            state.projects.pending_forget = None;
                             actions.push(UiAction::Enqueue(WorkerCommand::LoadProjectSettings {
                                 project: proj.project.clone(),
                                 preferred_scope: None,
@@ -504,60 +507,110 @@ pub fn render_projects(
         }
     }
 
-    // Extensible Project Settings editor (repo .modelrelay/project.json + local overrides).
-    render_project_settings_editor(ui, state, pal, actions);
-
-    // Centered modal popup for confirmation, read-only Plan Preview, or Remove from list.
+    // Centered modal popups: Project Settings, Remove from list, or Skills Plan/Confirm.
+    render_project_settings_modal(ui.ctx(), state, pal, actions);
     render_forget_modal(ui.ctx(), state, pal, actions);
     render_skills_modal(ui.ctx(), state, pal, actions);
 }
 
-fn render_project_settings_editor(
-    ui: &mut Ui,
+fn render_project_settings_modal(
+    ctx: &egui::Context,
     state: &mut AppState,
     pal: &Palette,
     actions: &mut Vec<UiAction>,
 ) {
-    let mut close_editor = false;
-    let Some(ref mut ed) = state.projects.settings_editor else {
+    if state.projects.settings_editor.is_none() {
         return;
+    }
+    let modal_frame = Frame::new()
+        .fill(pal.bg_card)
+        .stroke(Stroke::new(1.5, pal.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(18));
+    let backdrop = if pal.dark {
+        Color32::from_black_alpha(185)
+    } else {
+        Color32::from_black_alpha(110)
     };
-    let writes_blocked = ed.loaded.batch_guard.blocks_writes();
+    let status_msg = state.projects.status_msg.clone();
+    let mut close_editor = false;
+    let resp = Modal::new(Id::new("projects_settings_modal"))
+        .frame(modal_frame)
+        .backdrop_color(backdrop)
+        .show(ctx, |ui| {
+            let Some(ref mut ed) = state.projects.settings_editor else {
+                return;
+            };
+            let writes_blocked = ed.loaded.batch_guard.blocks_writes();
 
-    ui.add_space(6.0);
-    widgets::card(ui, pal, |ui| {
-        ui.horizontal(|ui| {
-            let name = ed
-                .project
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("Project");
-            ui.label(
-                RichText::new(format!("Project Settings — {name}"))
-                    .color(pal.text_primary)
-                    .strong()
-                    .size(15.0),
-            );
-            if writes_blocked {
-                widgets::status_pill(ui, "Active batch — writes locked", pal.error, false, pal);
-            } else {
-                widgets::status_pill(ui, "Idle", pal.running, false, pal);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::action_button(ui, Icon::Close, "Close", ButtonTone::Default, true, pal)
-                    .clicked()
-                {
-                    close_editor = true;
+            ui.set_min_width(620.0);
+            ui.set_max_width(760.0);
+
+            ui.horizontal(|ui| {
+                let name = ed
+                    .project
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Project");
+                ui.label(
+                    RichText::new(format!("Project Settings — {name}"))
+                        .color(pal.text_primary)
+                        .strong()
+                        .size(15.5),
+                );
+                if writes_blocked {
+                    widgets::status_pill(
+                        ui,
+                        "Active batch — writes locked",
+                        pal.error,
+                        false,
+                        pal,
+                    );
+                } else {
+                    widgets::status_pill(ui, "Idle", pal.running, false, pal);
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::action_button(
+                        ui,
+                        Icon::Close,
+                        "Close",
+                        ButtonTone::Default,
+                        true,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        close_editor = true;
+                    }
+                });
             });
-        });
-
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Storage layer:")
+                RichText::new(ed.project.display().to_string())
+                    .monospace()
                     .color(pal.text_muted)
-                    .size(12.0),
+                    .size(11.5),
+            );
+            if let Some((ok, ref msg)) = status_msg {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(msg)
+                        .color(if ok { pal.running } else { pal.error })
+                        .size(12.0),
+                );
+            }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            egui::ScrollArea::vertical()
+                .id_salt("projects_settings_modal_scroll")
+                .max_height(440.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Storage layer:")
+                                .color(pal.text_muted)
+                                .size(12.0),
             );
             if ui
                 .selectable_label(
@@ -900,9 +953,10 @@ fn render_project_settings_editor(
                 ui.label(RichText::new(w).color(pal.pending).size(11.5));
             }
         }
-    });
+                });
+        });
 
-    if close_editor {
+    if close_editor || resp.should_close() {
         state.projects.settings_editor = None;
     }
 }
