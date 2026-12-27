@@ -268,7 +268,8 @@ fn read_settings_file(
     }
     let bytes = fs::read(path).map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
     let sha = modelrelay_skills::sha256_hex(&bytes);
-    let raw: ProjectSettings = serde_json::from_slice(&bytes)
+    let json_bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    let raw: ProjectSettings = serde_json::from_slice(json_bytes)
         .map_err(|e| format!("invalid project settings JSON in '{}': {e}", path.display()))?;
     let normalized = normalize_and_validate(raw)?;
     Ok(Some((normalized, sha)))
@@ -1008,5 +1009,29 @@ mod tests {
             roles: vec!["admin".into()],
         });
         assert!(normalize_and_validate(bad_role).is_err());
+    }
+
+    #[test]
+    fn loads_utf8_bom_prefixed_project_settings_json() {
+        let base = std::env::temp_dir().join(format!(
+            "mr-ps-bom-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let repo = base.join("repo");
+        fs::create_dir_all(repo.join(".modelrelay")).unwrap();
+        let mut raw = vec![0xEF, 0xBB, 0xBF];
+        raw.extend_from_slice(
+            br#"{"schema":1,"scope":{"protected":["assets"],"workspaces":[{"path":"build","kind":"generated","ops":["create"],"roles":["developer"]}]}}"#,
+        );
+        fs::write(repo.join(".modelrelay/project.json"), raw).unwrap();
+        let resolved = load_effective(&repo, None).unwrap();
+        assert_eq!(resolved.effective.scope.protected, vec!["assets"]);
+        assert_eq!(resolved.effective.scope.workspaces.len(), 1);
+        assert_eq!(resolved.effective.scope.workspaces[0].path, "build");
+        let _ = fs::remove_dir_all(&base);
     }
 }

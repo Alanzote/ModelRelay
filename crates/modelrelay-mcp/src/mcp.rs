@@ -406,7 +406,14 @@ impl Server {
                 let ok = out.is_ok();
                 encode_tool_result(id, out, !ok)
             }
-            Err(err) => encode_tool_error(id, err),
+            Err(err) => {
+                let err = if name == "mr_submit" && err.code == "schema" {
+                    err.with_next("correct_submission")
+                } else {
+                    err
+                };
+                encode_tool_error(id, err)
+            }
         }
     }
 
@@ -568,8 +575,9 @@ impl Server {
                                 ]));
                             }
                         };
-                        let plan: Plan = serde_json::from_slice(&raw)
-                            .map_err(|e| engine::diagnose_json_schema(&raw, &e, "plan"))?;
+                        let json_bytes = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw);
+                        let plan: Plan = serde_json::from_slice(json_bytes)
+                            .map_err(|e| engine::diagnose_json_schema(json_bytes, &e, "plan"))?;
                         engine::plan(&ctx, plan, a.validate_only, a.prefer_direct)
                             .map(ToolOutput::Plan)
                     }
@@ -1614,13 +1622,15 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                     ("outcome", PropertySchema::of("string")),
                     (
                         "checks",
-                        PropertySchema::map_of("integer")
-                            .desc("Map of check name -> process exit code (0 = passed)"),
+                        PropertySchema::map_of("integer").desc(
+                            "Map of EXACT verbatim check string from the frozen brief's Checks list -> numeric process exit code (0 = passed)",
+                        ),
                     ),
                     (
                         "deliverables",
-                        PropertySchema::map_of("string")
-                            .desc("Map of deliverable name -> concise non-empty result summary"),
+                        PropertySchema::map_of("string").desc(
+                            "Map of EXACT verbatim deliverable string from the frozen brief's Deliverables list -> concise non-empty result summary",
+                        ),
                     ),
                     (
                         "predicates",

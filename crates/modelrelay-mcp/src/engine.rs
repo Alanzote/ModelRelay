@@ -141,13 +141,30 @@ impl ValidationIssue {
             _ => "finding",
         };
         let critical = f.is_critical();
+        let detail = f.reason.clone().or_else(|| {
+            match (f.code.as_str(), f.name.as_deref(), f.path.as_deref()) {
+                ("check", Some(name), _) => Some(format!(
+                    "missing or non-zero check '{name}' (keys in checks must match the exact verbatim Checks entry)"
+                )),
+                ("deliverable", Some(name), _) => Some(format!(
+                    "missing or empty deliverable '{name}' (keys in deliverables must match the exact verbatim Deliverables entry)"
+                )),
+                ("predicate", _, Some(path)) => {
+                    Some(format!("missing conditional predicate evidence for '{path}'"))
+                }
+                ("missing_change", _, Some(path)) => Some(format!(
+                    "granted path '{path}' was not modified and not declared in unchanged"
+                )),
+                _ => Some(f.code.clone()),
+            }
+        });
         Self {
             code,
             severity: if critical { "critical" } else { "error" },
             field: f.name.clone(),
             task: None,
             path: f.path.clone(),
-            detail: f.reason.clone().or_else(|| Some(f.code.clone())),
+            detail,
             hint: None,
             recoverable: !critical,
         }
@@ -159,6 +176,7 @@ pub struct AgentError {
     pub code: &'static str,
     pub detail: Option<String>,
     pub hint: Option<&'static str>,
+    pub next: Option<&'static str>,
     pub errors: Vec<ValidationIssue>,
 }
 
@@ -185,6 +203,7 @@ impl AgentError {
             code,
             detail: Some(detail.into()),
             hint: None,
+            next: None,
             errors: Vec::new(),
         }
     }
@@ -193,6 +212,7 @@ impl AgentError {
             code,
             detail: Some(detail.into()),
             hint: Some(hint),
+            next: None,
             errors: Vec::new(),
         }
     }
@@ -201,8 +221,13 @@ impl AgentError {
             code,
             detail: None,
             hint: Some(hint),
+            next: None,
             errors: Vec::new(),
         }
+    }
+    pub fn with_next(mut self, next: &'static str) -> Self {
+        self.next = Some(next);
+        self
     }
     pub fn from_issues(issues: Vec<ValidationIssue>) -> Self {
         let Some(first) = issues.first() else {
@@ -212,6 +237,7 @@ impl AgentError {
             code: first.code,
             detail: first.detail.clone(),
             hint: first.hint,
+            next: None,
             errors: issues,
         }
     }
@@ -220,7 +246,7 @@ impl AgentError {
             ok: false,
             schema: SCHEMA,
             code: self.code,
-            next: "review",
+            next: self.next.unwrap_or("review"),
             unevaluated: ["remaining_checks"],
             detail: self.detail.as_deref(),
             hint: self.hint,
@@ -235,6 +261,7 @@ impl From<&'static str> for AgentError {
             code,
             detail: None,
             hint: None,
+            next: None,
             errors: Vec::new(),
         }
     }
@@ -4415,7 +4442,13 @@ pub fn close(
                             let reval_ok = reval_findings.iter().all(Finding::is_info);
                             if !reval_ok {
                                 for rf in reval_findings.iter().filter(|item| !item.is_info()) {
-                                    issues.push(ValidationIssue::from_finding(rf));
+                                    let mut issue = ValidationIssue::from_finding(rf);
+                                    if !rf.is_critical() && issue.hint.is_none() {
+                                        issue = issue.with_hint(
+                                            "last_submission has unresolved non-scope findings; switch to mode='resume' (with the same reviewed file_hashes) so Coordinator resumes the same Developer thread to fix and resubmit",
+                                        );
+                                    }
+                                    issues.push(issue);
                                 }
                             }
                             if issues.is_empty() {

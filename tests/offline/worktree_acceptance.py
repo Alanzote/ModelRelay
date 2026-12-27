@@ -384,6 +384,15 @@ class V34Phase3aAcceptance(unittest.TestCase):
         self.assertTrue(is_err)
         self.assertIn("grant", {e["code"] for e in bad_pred["errors"]})
 
+        # Negative gate: mr_submit schema error returns next='correct_submission' (aligned with developer skill).
+        schema_err, is_err = dev.call_tool(
+            "mr_submit",
+            {"action": "submit", "assignment": "AMOPS1.T2"},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(schema_err["code"], "schema")
+        self.assertEqual(schema_err["next"], "correct_submission")
+
         # Positive path: Architect amends T2 with modify CMakeLists.txt + exact hash (default mode=revalidate).
         am_a, is_err = arch.call_tool(
             "mr_close",
