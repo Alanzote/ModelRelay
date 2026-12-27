@@ -7,6 +7,7 @@ use crate::{
         self, ActivateOpts, AgentError, AgentResult, AmendScopeRequest, CloseAction, Context,
         ReplacePreReadyRequest, ToolOutput, ValidationIssue,
     },
+    project_settings::{ProjectSettings, SettingsScope},
     scope::Workspace,
 };
 use serde::{Deserialize, Serialize};
@@ -450,26 +451,191 @@ impl Server {
                 #[serde(deny_unknown_fields)]
                 struct Args {
                     project: Option<String>,
-                    plan: Value,
+                    #[serde(default = "default_plan_action")]
+                    action: String,
+                    plan: Option<Value>,
+                    plan_file: Option<String>,
                     #[serde(default)]
                     validate_only: bool,
                     #[serde(default)]
                     prefer_direct: bool,
+                    settings: Option<Value>,
+                    scope: Option<String>,
+                    proposal_hash: Option<String>,
+                    #[serde(default)]
+                    user_approved: bool,
+                    reason: Option<String>,
+                }
+                fn default_plan_action() -> String {
+                    "plan".into()
                 }
                 let a: Args = parse_tool_args(
                     args,
                     "mr_plan",
-                    &["plan"],
-                    &["project", "plan", "validate_only", "prefer_direct"],
+                    &[],
+                    &[
+                        "project",
+                        "action",
+                        "plan",
+                        "plan_file",
+                        "validate_only",
+                        "prefer_direct",
+                        "settings",
+                        "scope",
+                        "proposal_hash",
+                        "user_approved",
+                        "reason",
+                    ],
                 )?;
                 let ctx = Context::new(
                     self.resolve_project(a.project.as_deref())?,
                     Some(self.relay_url.clone()),
                 );
-                let raw = serde_json::to_vec(&a.plan).map_err(|_| "schema")?;
-                let plan: Plan = serde_json::from_slice(&raw)
-                    .map_err(|e| engine::diagnose_json_schema(&raw, &e, "plan"))?;
-                engine::plan(&ctx, plan, a.validate_only, a.prefer_direct).map(ToolOutput::Plan)
+                let parse_scope = |raw: Option<&str>| -> AgentResult<SettingsScope> {
+                    match raw.unwrap_or("repo") {
+                        "repo" => Ok(SettingsScope::Repo),
+                        "local" => Ok(SettingsScope::Local),
+                        _ => Err(AgentError::from_issues(vec![
+                            ValidationIssue::error("schema", "scope must be 'repo' or 'local'")
+                                .with_field("scope"),
+                        ])),
+                    }
+                };
+                match a.action.as_str() {
+                    "plan" => {
+                        let raw = match (a.plan, a.plan_file) {
+                            (Some(v), None) => serde_json::to_vec(&v).map_err(|_| "schema")?,
+                            (None, Some(path_str)) => {
+                                let p = PathBuf::from(&path_str);
+                                let meta = std::fs::symlink_metadata(&p).map_err(|_| {
+                                    AgentError::from_issues(vec![
+                                        ValidationIssue::error(
+                                            "schema",
+                                            "plan_file does not exist or cannot be inspected",
+                                        )
+                                        .with_field("plan_file"),
+                                    ])
+                                })?;
+                                #[cfg(windows)]
+                                {
+                                    use std::os::windows::fs::MetadataExt;
+                                    if meta.file_attributes() & 0x400 != 0 {
+                                        return Err(AgentError::from_issues(vec![
+                                            ValidationIssue::error(
+                                                "schema",
+                                                "plan_file cannot be a symlink or reparse point",
+                                            )
+                                            .with_field("plan_file"),
+                                        ]));
+                                    }
+                                }
+                                if meta.file_type().is_symlink() || !meta.is_file() {
+                                    return Err(AgentError::from_issues(vec![
+                                        ValidationIssue::error(
+                                            "schema",
+                                            "plan_file must be a regular file",
+                                        )
+                                        .with_field("plan_file"),
+                                    ]));
+                                }
+                                if meta.len() > MAX_MESSAGE_BYTES as u64 {
+                                    return Err(AgentError::from_issues(vec![
+                                        ValidationIssue::error(
+                                            "schema",
+                                            "plan_file exceeds maximum size limit",
+                                        )
+                                        .with_field("plan_file"),
+                                    ]));
+                                }
+                                std::fs::read(&p).map_err(|_| "storage")?
+                            }
+                            (Some(_), Some(_)) => {
+                                return Err(AgentError::from_issues(vec![
+                                    ValidationIssue::error(
+                                        "schema",
+                                        "pass either 'plan' or 'plan_file', not both",
+                                    )
+                                    .with_field("plan"),
+                                ]));
+                            }
+                            (None, None) => {
+                                return Err(AgentError::from_issues(vec![
+                                    ValidationIssue::error(
+                                        "schema",
+                                        "mr_plan action 'plan' requires 'plan' or 'plan_file'",
+                                    )
+                                    .with_field("plan"),
+                                ]));
+                            }
+                        };
+                        let plan: Plan = serde_json::from_slice(&raw)
+                            .map_err(|e| engine::diagnose_json_schema(&raw, &e, "plan"))?;
+                        engine::plan(&ctx, plan, a.validate_only, a.prefer_direct)
+                            .map(ToolOutput::Plan)
+                    }
+                    "propose_project_settings" => {
+                        let scope = parse_scope(a.scope.as_deref())?;
+                        let settings_val = a.settings.ok_or_else(|| {
+                            AgentError::from_issues(vec![
+                                ValidationIssue::error(
+                                    "schema",
+                                    "propose_project_settings requires 'settings'",
+                                )
+                                .with_field("settings"),
+                            ])
+                        })?;
+                        let settings: ProjectSettings = serde_json::from_value(settings_val)
+                            .map_err(|e| {
+                                AgentError::from_issues(vec![
+                                    ValidationIssue::error(
+                                        "schema",
+                                        format!("invalid project settings object: {e}"),
+                                    )
+                                    .with_field("settings"),
+                                ])
+                            })?;
+                        engine::propose_project_settings(&ctx, scope, settings)
+                            .map(|r| ToolOutput::ProjectSettingsPropose(Box::new(r)))
+                    }
+                    "apply_project_settings" => {
+                        let scope = parse_scope(a.scope.as_deref())?;
+                        let settings_val = a.settings.ok_or_else(|| {
+                            AgentError::from_issues(vec![
+                                ValidationIssue::error(
+                                    "schema",
+                                    "apply_project_settings requires 'settings'",
+                                )
+                                .with_field("settings"),
+                            ])
+                        })?;
+                        let settings: ProjectSettings = serde_json::from_value(settings_val)
+                            .map_err(|e| {
+                                AgentError::from_issues(vec![
+                                    ValidationIssue::error(
+                                        "schema",
+                                        format!("invalid project settings object: {e}"),
+                                    )
+                                    .with_field("settings"),
+                                ])
+                            })?;
+                        engine::apply_project_settings(
+                            &ctx,
+                            scope,
+                            settings,
+                            a.proposal_hash.as_deref().unwrap_or_default(),
+                            a.user_approved,
+                            a.reason.as_deref().unwrap_or_default(),
+                        )
+                        .map(|r| ToolOutput::ProjectSettingsApply(Box::new(r)))
+                    }
+                    _ => Err(AgentError::from_issues(vec![
+                        ValidationIssue::error(
+                            "schema",
+                            "action must be one of: plan, propose_project_settings, apply_project_settings",
+                        )
+                        .with_field("action"),
+                    ])),
+                }
             }
             "mr_activate_wave" => {
                 #[derive(Deserialize)]
@@ -485,6 +651,8 @@ impl Server {
                     permit_dir: Option<String>,
                     #[serde(default)]
                     brief_file: bool,
+                    #[serde(default)]
+                    coordinator: bool,
                     skill_hash: Option<String>,
                     route: Option<String>,
                     relay_url: Option<String>,
@@ -513,6 +681,7 @@ impl Server {
                         "isolation",
                         "permit_dir",
                         "brief_file",
+                        "coordinator",
                         "skill_hash",
                         "route",
                         "relay_url",
@@ -552,6 +721,8 @@ impl Server {
                                 skill_hash: a.skill_hash.as_deref(),
                                 route: a.route.as_deref(),
                                 isolation: a.isolation.as_deref(),
+                                coordinator: a.coordinator,
+                                caller_role: self.role,
                             },
                         )
                         .map(|r| ToolOutput::Wave(Box::new(r)))
@@ -1271,14 +1442,30 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "mr_plan",
-            description: "Validate or freeze a typed batch plan directly without a temp file, returning deterministic workflow routing (note: response 'tasks' is an integer count, not an array; dependent tasks touching files created by earlier tasks must use op 'modify').",
+            description: "Validate or freeze a typed batch plan (inline 'plan' or JSON 'plan_file'; auto-merges configured projectSettings.scope; response 'tasks' is an integer count; multi-task coordinated plans return next='delegate_coordinator' — do NOT call mr_activate_wave from Architect), OR propose/apply approval-gated per-project settings via action='propose_project_settings'/'apply_project_settings'.",
             input_schema: ObjectSchema {
                 kind: "object",
                 additional_properties: false,
-                required: Some(&["plan"]),
+                required: None,
                 properties: BTreeMap::from([
                     ("project", PropertySchema::of("string")),
+                    (
+                        "action",
+                        PropertySchema::of("string").str_enum(&[
+                            "plan",
+                            "propose_project_settings",
+                            "apply_project_settings",
+                        ]).desc(
+                            "Default 'plan' freezes/validates a batch; 'propose_project_settings' previews a diff + proposalHash; 'apply_project_settings' writes after explicit user approval",
+                        ),
+                    ),
                     ("plan", plan_schema()),
+                    (
+                        "plan_file",
+                        PropertySchema::of("string").desc(
+                            "Optional path to a JSON file containing the Plan object (alternative to inline 'plan')",
+                        ),
+                    ),
                     ("validate_only", PropertySchema::of("boolean")),
                     (
                         "prefer_direct",
@@ -1286,12 +1473,42 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                             "Optional override selecting direct workflow mode even for multi-task plans",
                         ),
                     ),
+                    (
+                        "settings",
+                        PropertySchema::of("object").desc(
+                            "ProjectSettings JSON object ({ schema: 1, scope: { protected: [...], workspaces: [{ path, kind, ops, roles }] } }) for propose/apply_project_settings",
+                        ),
+                    ),
+                    (
+                        "scope",
+                        PropertySchema::of("string")
+                            .str_enum(&["repo", "local"])
+                            .desc("Target settings layer: 'repo' (.modelrelay/project.json, portable) or 'local' (this machine only)"),
+                    ),
+                    (
+                        "proposal_hash",
+                        PropertySchema::of("string").desc(
+                            "Exact 64-char proposalHash returned by propose_project_settings (required for apply_project_settings)",
+                        ),
+                    ),
+                    (
+                        "user_approved",
+                        PropertySchema::of("boolean").desc(
+                            "Required true attestation for apply_project_settings confirming the user explicitly approved the diff",
+                        ),
+                    ),
+                    (
+                        "reason",
+                        PropertySchema::of("string").desc(
+                            "Concise rationale for apply_project_settings",
+                        ),
+                    ),
                 ]),
             },
         },
         ToolDefinition {
             name: "mr_activate_wave",
-            description: "Reserve 1-2 compatible tasks with enriched dispatch objects, or recover a terminal pre-READY child failure via replace_pre_ready.",
+            description: "Reserve 1-2 compatible tasks with enriched dispatch objects, or recover a terminal pre-READY child failure via replace_pre_ready. For coordinated multi-task batches, ONLY the Implementation Coordinator may call this tool (with coordinator: true) — never the Architect.",
             input_schema: ObjectSchema {
                 kind: "object",
                 additional_properties: false,
@@ -1322,6 +1539,12 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                         "brief_file",
                         PropertySchema::of("boolean").desc(
                             "When true (requires permit_dir), also write each assignment's verbatim dispatch.brief to <permit_dir>/<assignment>.brief.txt (auto-deleted on mr_settle) so tool-output truncation never loses brief text",
+                        ),
+                    ),
+                    (
+                        "coordinator",
+                        PropertySchema::of("boolean").desc(
+                            "Set true ONLY when called by the Implementation Coordinator for a coordinated multi-task batch (never by Architect)",
                         ),
                     ),
                     ("skill_hash", PropertySchema::of("string")),
@@ -1458,7 +1681,7 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "mr_close",
-            description: "Explicit root transition (approve/accept/accept_settled/block/abandon/amend_scope) with typed attestations. Note: accept_settled requires calling action 'block' first; amend_scope applies only to submitted assignments with omitted generated/research workspaces.",
+            description: "Explicit root transition (approve/accept/accept_settled/block/abandon/amend_scope) with typed attestations. Notes: 'abandon' works directly from any open state with native_settled=true and reason; 'accept_settled' requires 'block' first; 'amend_scope' revalidates into 'submitted' (next='settle' — proceed straight to mr_settle, do NOT ask Developer to resubmit).",
             input_schema: ObjectSchema {
                 kind: "object",
                 additional_properties: false,

@@ -164,6 +164,18 @@ Review the preview and type APPLY to confirm. Keep this installation for rollbac
         #[command(subcommand)]
         action: crate::skills::Action,
     },
+    /// Manage extensible per-project settings (.modelrelay/project.json and local overrides)
+    #[command(after_long_help = r"Examples:
+  modelrelay project status C:\Projects\Example
+  modelrelay project add-protected original --project C:\Projects\Example
+  modelrelay project add-workspace build-windows --kind generated --roles developer --project C:\Projects\Example
+
+Use --scope repo (default, portable .modelrelay/project.json) or --scope local (this machine only).
+Only apply changes between batches. Review the preview and type APPLY to confirm.")]
+    Project {
+        #[command(subcommand)]
+        action: crate::project::Action,
+    },
     /// Review the startup plan and verify preset, history and loopback bind offline
     #[command(after_help = "Example: modelrelay doctor --port 1236")]
     Doctor {

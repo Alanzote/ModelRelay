@@ -1,4 +1,5 @@
 mod cli;
+mod project;
 mod provider;
 mod skills;
 
@@ -358,6 +359,12 @@ fn run(command: Command) -> Result<(), Error> {
             return skills::run(action).map_err(|error| {
                 eprintln!("Skills blocked: {error}");
                 // The command already reported a specific diagnostic.
+                Error::Cancelled
+            });
+        }
+        Command::Project { action } => {
+            return project::run(action).map_err(|error| {
+                eprintln!("Project settings blocked: {error}");
                 Error::Cancelled
             });
         }

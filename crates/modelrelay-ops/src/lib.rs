@@ -5,6 +5,7 @@ pub mod diagnostics_report;
 pub mod fs_safe;
 pub mod logs;
 pub mod plugins;
+pub mod project_settings;
 pub mod provider;
 pub mod skills;
 

@@ -9,6 +9,7 @@ use crate::{
 use egui::{Align, Color32, CornerRadius, Frame, Id, Layout, Margin, Modal, RichText, Stroke, Ui};
 use modelrelay_ops::{
     plugins::PluginPinStatus,
+    project_settings::{SettingsScope, WorkspaceRule},
     skills::{
         AVAILABLE_VERSION, Action as SkillsAction, Options as SkillsOptions, SkillDriftState,
         SkillsPreview,
@@ -393,6 +394,24 @@ pub fn render_projects(
                         };
                         if widgets::action_button(
                             ui,
+                            Icon::Sliders,
+                            "Settings…",
+                            ButtonTone::Default,
+                            true,
+                            pal,
+                        )
+                        .on_hover_text(
+                            "Configure portable (.modelrelay/project.json) or local protected paths and per-role default workspaces",
+                        )
+                        .clicked()
+                        {
+                            actions.push(UiAction::Enqueue(WorkerCommand::LoadProjectSettings {
+                                project: proj.project.clone(),
+                                preferred_scope: None,
+                            }));
+                        }
+                        if widgets::action_button(
+                            ui,
                             Icon::Eye,
                             "Plan",
                             ButtonTone::Default,
@@ -485,9 +504,407 @@ pub fn render_projects(
         }
     }
 
+    // Extensible Project Settings editor (repo .modelrelay/project.json + local overrides).
+    render_project_settings_editor(ui, state, pal, actions);
+
     // Centered modal popup for confirmation, read-only Plan Preview, or Remove from list.
     render_forget_modal(ui.ctx(), state, pal, actions);
     render_skills_modal(ui.ctx(), state, pal, actions);
+}
+
+fn render_project_settings_editor(
+    ui: &mut Ui,
+    state: &mut AppState,
+    pal: &Palette,
+    actions: &mut Vec<UiAction>,
+) {
+    let mut close_editor = false;
+    let Some(ref mut ed) = state.projects.settings_editor else {
+        return;
+    };
+    let writes_blocked = ed.loaded.batch_guard.blocks_writes();
+
+    ui.add_space(6.0);
+    widgets::card(ui, pal, |ui| {
+        ui.horizontal(|ui| {
+            let name = ed
+                .project
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Project");
+            ui.label(
+                RichText::new(format!("Project Settings — {name}"))
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(15.0),
+            );
+            if writes_blocked {
+                widgets::status_pill(ui, "Active batch — writes locked", pal.error, false, pal);
+            } else {
+                widgets::status_pill(ui, "Idle", pal.running, false, pal);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::action_button(ui, Icon::Close, "Close", ButtonTone::Default, true, pal)
+                    .clicked()
+                {
+                    close_editor = true;
+                }
+            });
+        });
+
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Storage layer:")
+                    .color(pal.text_muted)
+                    .size(12.0),
+            );
+            if ui
+                .selectable_label(
+                    ed.scope == SettingsScope::Repo,
+                    "Repository (.modelrelay/project.json — portable)",
+                )
+                .clicked()
+            {
+                ed.switch_scope(SettingsScope::Repo);
+            }
+            if ui
+                .selectable_label(
+                    ed.scope == SettingsScope::Local,
+                    "This machine only (local override)",
+                )
+                .clicked()
+            {
+                ed.switch_scope(SettingsScope::Local);
+            }
+        });
+        ui.label(
+            RichText::new(if ed.scope == SettingsScope::Repo {
+                "Committed with the repository so protected folders and default workspaces travel across clones."
+            } else {
+                "Stored outside the repository in ModelRelay's project-state directory; merges additively on top of repo settings."
+            })
+            .color(pal.text_muted)
+            .size(11.5),
+        );
+
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Protected Paths (read-only across all tasks)")
+                .color(pal.text_primary)
+                .strong()
+                .size(13.0),
+        );
+        let mut remove_prot: Option<usize> = None;
+        for (idx, p) in ed.draft.scope.protected.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(p)
+                        .monospace()
+                        .color(pal.text_primary)
+                        .size(12.0),
+                );
+                if widgets::action_button(
+                    ui,
+                    Icon::Trash,
+                    "Remove",
+                    ButtonTone::Default,
+                    !writes_blocked,
+                    pal,
+                )
+                .clicked()
+                {
+                    remove_prot = Some(idx);
+                }
+            });
+        }
+        if let Some(idx) = remove_prot {
+            ed.draft.scope.protected.remove(idx);
+            ed.pending_plan = None;
+        }
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut ed.new_protected)
+                    .desired_width(240.0)
+                    .hint_text("e.g. original"),
+            );
+            let can_add = !writes_blocked && !ed.new_protected.trim().is_empty();
+            if widgets::action_button(
+                ui,
+                Icon::Plus,
+                "Add protected",
+                ButtonTone::Default,
+                can_add,
+                pal,
+            )
+            .clicked()
+            {
+                let val = ed.new_protected.trim().trim_end_matches('/').to_owned();
+                if !val.is_empty() && !ed.draft.scope.protected.iter().any(|p| p == &val) {
+                    ed.draft.scope.protected.push(val);
+                    ed.pending_plan = None;
+                }
+                ed.new_protected.clear();
+            }
+        });
+
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new("Default Workspaces (auto-merged per role in mr_plan)")
+                .color(pal.text_primary)
+                .strong()
+                .size(13.0),
+        );
+        let mut remove_ws: Option<usize> = None;
+        for (idx, w) in ed.draft.scope.workspaces.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let roles = if w.roles.is_empty() {
+                    "all".to_owned()
+                } else {
+                    w.roles.join(", ")
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "{}  [{} | ops: {} | roles: {}]",
+                        w.path,
+                        w.kind,
+                        w.ops.join(","),
+                        roles
+                    ))
+                    .monospace()
+                    .color(pal.text_primary)
+                    .size(12.0),
+                );
+                if widgets::action_button(
+                    ui,
+                    Icon::Trash,
+                    "Remove",
+                    ButtonTone::Default,
+                    !writes_blocked,
+                    pal,
+                )
+                .clicked()
+                {
+                    remove_ws = Some(idx);
+                }
+            });
+        }
+        if let Some(idx) = remove_ws {
+            ed.draft.scope.workspaces.remove(idx);
+            ed.pending_plan = None;
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut ed.new_ws_path)
+                    .desired_width(210.0)
+                    .hint_text("e.g. build-windows or _rea"),
+            );
+            egui::ComboBox::from_id_salt("proj_ws_kind")
+                .selected_text(ed.new_ws_kind.as_str())
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut ed.new_ws_kind, "generated".to_owned(), "generated");
+                    ui.selectable_value(&mut ed.new_ws_kind, "research".to_owned(), "research");
+                });
+            ui.checkbox(&mut ed.new_ws_create, "create");
+            ui.checkbox(&mut ed.new_ws_modify, "modify");
+            ui.checkbox(&mut ed.new_ws_delete, "delete");
+            ui.separator();
+            ui.checkbox(&mut ed.new_ws_dev, "developer");
+            ui.checkbox(&mut ed.new_ws_research, "research");
+            let can_add_ws = !writes_blocked
+                && !ed.new_ws_path.trim().is_empty()
+                && (ed.new_ws_create || ed.new_ws_modify || ed.new_ws_delete);
+            if widgets::action_button(
+                ui,
+                Icon::Plus,
+                "Add workspace",
+                ButtonTone::Default,
+                can_add_ws,
+                pal,
+            )
+            .clicked()
+            {
+                let p = ed.new_ws_path.trim().trim_end_matches('/').to_owned();
+                let mut ops = Vec::new();
+                if ed.new_ws_create {
+                    ops.push("create".to_owned());
+                }
+                if ed.new_ws_modify {
+                    ops.push("modify".to_owned());
+                }
+                if ed.new_ws_delete {
+                    ops.push("delete".to_owned());
+                }
+                let mut roles = Vec::new();
+                if ed.new_ws_dev {
+                    roles.push("developer".to_owned());
+                }
+                if ed.new_ws_research {
+                    roles.push("research".to_owned());
+                }
+                ed.draft
+                    .scope
+                    .workspaces
+                    .retain(|w| !(w.path == p && w.kind == ed.new_ws_kind));
+                ed.draft.scope.workspaces.push(WorkspaceRule {
+                    path: p,
+                    kind: ed.new_ws_kind.clone(),
+                    ops,
+                    roles,
+                });
+                ed.new_ws_path.clear();
+                ed.pending_plan = None;
+            }
+        });
+
+        // Quick-add detected gitignored folders not yet listed in draft protected or workspaces.
+        let uncovered: Vec<String> = ed
+            .loaded
+            .detected_ignored_dirs
+            .iter()
+            .filter(|d| {
+                !ed.draft.scope.protected.iter().any(|p| p == *d)
+                    && !ed.draft.scope.workspaces.iter().any(|w| w.path == **d)
+            })
+            .cloned()
+            .collect();
+        if !uncovered.is_empty() {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Detected ignored folders:")
+                        .color(pal.text_muted)
+                        .size(11.5),
+                );
+                for dir in uncovered {
+                    if ui
+                        .add_enabled(
+                            !writes_blocked,
+                            egui::Button::new(format!("+ {dir} (generated)")),
+                        )
+                        .clicked()
+                    {
+                        ed.draft.scope.workspaces.push(WorkspaceRule {
+                            path: dir.clone(),
+                            kind: "generated".to_owned(),
+                            ops: vec!["create".into(), "modify".into(), "delete".into()],
+                            roles: vec!["developer".into()],
+                        });
+                        ed.pending_plan = None;
+                    }
+                    if ui
+                        .add_enabled(
+                            !writes_blocked,
+                            egui::Button::new(format!("+ {dir} (protected)")),
+                        )
+                        .clicked()
+                    {
+                        ed.draft.scope.protected.push(dir);
+                        ed.pending_plan = None;
+                    }
+                }
+            });
+        }
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if widgets::action_button(
+                ui,
+                Icon::Eye,
+                "Preview diff",
+                ButtonTone::Primary,
+                !writes_blocked,
+                pal,
+            )
+            .clicked()
+            {
+                actions.push(UiAction::Enqueue(WorkerCommand::PlanProjectSettings {
+                    project: ed.project.clone(),
+                    scope: ed.scope,
+                    proposed: ed.draft.clone(),
+                }));
+            }
+            if let Some(ref plan) = ed.pending_plan {
+                let can_apply = !writes_blocked && plan.changed;
+                if widgets::action_button(
+                    ui,
+                    Icon::Check,
+                    "Save changes",
+                    ButtonTone::Primary,
+                    can_apply,
+                    pal,
+                )
+                .clicked()
+                {
+                    actions.push(UiAction::Enqueue(WorkerCommand::ApplyProjectSettings {
+                        project: ed.project.clone(),
+                        scope: plan.scope,
+                        proposed: plan.proposed.clone(),
+                        proposal_hash: plan.proposal_hash.clone(),
+                    }));
+                }
+            }
+        });
+
+        if let Some(ref plan) = ed.pending_plan {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "Preview: {}  ·  proposal {}  ·  {}",
+                    plan.target_display,
+                    &plan.proposal_hash[..12.min(plan.proposal_hash.len())],
+                    if plan.changed {
+                        "changes ready to save"
+                    } else {
+                        "no changes"
+                    }
+                ))
+                .monospace()
+                .color(pal.text_muted)
+                .size(11.5),
+            );
+            for p in &plan.diff.added_protected {
+                ui.label(
+                    RichText::new(format!("+ protected: {p}"))
+                        .monospace()
+                        .color(pal.running)
+                        .size(11.5),
+                );
+            }
+            for p in &plan.diff.removed_protected {
+                ui.label(
+                    RichText::new(format!("- protected: {p}"))
+                        .monospace()
+                        .color(pal.error)
+                        .size(11.5),
+                );
+            }
+            for w in &plan.diff.added_workspaces {
+                ui.label(
+                    RichText::new(format!("+ workspace: {} ({})", w.path, w.kind))
+                        .monospace()
+                        .color(pal.running)
+                        .size(11.5),
+                );
+            }
+            for w in &plan.diff.removed_workspaces {
+                ui.label(
+                    RichText::new(format!("- workspace: {} ({})", w.path, w.kind))
+                        .monospace()
+                        .color(pal.error)
+                        .size(11.5),
+                );
+            }
+            for w in &plan.warnings {
+                ui.label(RichText::new(w).color(pal.pending).size(11.5));
+            }
+        }
+    });
+
+    if close_editor {
+        state.projects.settings_editor = None;
+    }
 }
 
 fn render_forget_modal(

@@ -18,6 +18,9 @@ use modelrelay_ops::{
     diagnostics_report::Report,
     logs::{LogInspectResult, LogQuery},
     plugins::DiscoveredPlugin,
+    project_settings::{
+        LoadedProjectSettings, ProjectSettings, ProjectSettingsPlan, SettingsScope,
+    },
     provider::{
         Action as ProviderAction, IntegrationPreview, Options as ProviderOptions,
         Target as ProviderTarget,
@@ -254,6 +257,58 @@ pub struct PendingSkillConfirm {
     pub preview: SkillsPreview,
 }
 
+#[derive(Clone, Debug)]
+pub struct ProjectSettingsEditorState {
+    pub project: PathBuf,
+    pub loaded: LoadedProjectSettings,
+    pub scope: SettingsScope,
+    pub draft: ProjectSettings,
+    pub new_protected: String,
+    pub new_ws_path: String,
+    pub new_ws_kind: String,
+    pub new_ws_create: bool,
+    pub new_ws_modify: bool,
+    pub new_ws_delete: bool,
+    pub new_ws_dev: bool,
+    pub new_ws_research: bool,
+    pub pending_plan: Option<ProjectSettingsPlan>,
+}
+
+impl ProjectSettingsEditorState {
+    pub fn from_loaded(loaded: LoadedProjectSettings, scope: SettingsScope) -> Self {
+        let draft = match scope {
+            SettingsScope::Repo => loaded.repo.clone(),
+            SettingsScope::Local => loaded.local.clone(),
+        };
+        Self {
+            project: loaded.project.clone(),
+            loaded,
+            scope,
+            draft,
+            new_protected: String::new(),
+            new_ws_path: String::new(),
+            new_ws_kind: "generated".to_owned(),
+            new_ws_create: true,
+            new_ws_modify: true,
+            new_ws_delete: true,
+            new_ws_dev: true,
+            new_ws_research: false,
+            pending_plan: None,
+        }
+    }
+
+    pub fn switch_scope(&mut self, scope: SettingsScope) {
+        if self.scope != scope {
+            self.scope = scope;
+            self.draft = match scope {
+                SettingsScope::Repo => self.loaded.repo.clone(),
+                SettingsScope::Local => self.loaded.local.clone(),
+            };
+            self.pending_plan = None;
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ProjectsState {
     pub projects: Vec<ManagedProjectSummary>,
@@ -262,6 +317,7 @@ pub struct ProjectsState {
     pub selected_preview: Option<SkillsPreview>,
     pub pending_confirm: Option<PendingSkillConfirm>,
     pub pending_forget: Option<ManagedProjectSummary>,
+    pub settings_editor: Option<ProjectSettingsEditorState>,
     pub add_project_path: String,
     pub add_binding: String,
     pub add_provider: String,
@@ -888,6 +944,21 @@ pub enum WorkerCommand {
         state_dir: PathBuf,
         project: PathBuf,
     },
+    LoadProjectSettings {
+        project: PathBuf,
+        preferred_scope: Option<SettingsScope>,
+    },
+    PlanProjectSettings {
+        project: PathBuf,
+        scope: SettingsScope,
+        proposed: ProjectSettings,
+    },
+    ApplyProjectSettings {
+        project: PathBuf,
+        scope: SettingsScope,
+        proposed: ProjectSettings,
+        proposal_hash: String,
+    },
     // Settings & Setup
     LoadSettingsData,
     LoadBackendSchema {
@@ -998,6 +1069,16 @@ pub enum WorkerEvent {
     },
     SkillsCommitted(Result<String, String>),
     ProjectForgotten(Result<String, String>),
+    ProjectSettingsLoaded {
+        preferred_scope: Option<SettingsScope>,
+        result: Result<LoadedProjectSettings, String>,
+    },
+    ProjectSettingsPlanned(Result<ProjectSettingsPlan, String>),
+    ProjectSettingsApplied {
+        project: PathBuf,
+        scope: SettingsScope,
+        result: Result<String, String>,
+    },
     SettingsDataLoaded {
         config: Result<Option<LoadedOperatorConfig>, String>,
         can_rollback: bool,
@@ -1561,6 +1642,51 @@ impl AppState {
                     }
                 }
             }
+            WorkerEvent::ProjectSettingsLoaded {
+                preferred_scope,
+                result,
+            } => match result {
+                Ok(loaded) => {
+                    let scope = preferred_scope.unwrap_or(
+                        if !loaded.repo_present && loaded.local_present {
+                            SettingsScope::Local
+                        } else {
+                            SettingsScope::Repo
+                        },
+                    );
+                    self.projects.settings_editor =
+                        Some(ProjectSettingsEditorState::from_loaded(loaded, scope));
+                }
+                Err(e) => {
+                    self.projects.status_msg = Some((false, e));
+                }
+            },
+            WorkerEvent::ProjectSettingsPlanned(res) => match res {
+                Ok(plan) => {
+                    if let Some(ref mut ed) = self.projects.settings_editor {
+                        ed.pending_plan = Some(plan);
+                    }
+                }
+                Err(e) => {
+                    self.projects.status_msg = Some((false, e));
+                }
+            },
+            WorkerEvent::ProjectSettingsApplied {
+                project,
+                scope,
+                result,
+            } => match result {
+                Ok(msg) => {
+                    self.projects.status_msg = Some((true, msg));
+                    followup.push(WorkerCommand::LoadProjectSettings {
+                        project,
+                        preferred_scope: Some(scope),
+                    });
+                }
+                Err(e) => {
+                    self.projects.status_msg = Some((false, e));
+                }
+            },
             WorkerEvent::SettingsDataLoaded {
                 config,
                 can_rollback,

@@ -387,6 +387,7 @@ pub fn validate_workspace_decl(
     w: &Workspace,
 ) -> std::result::Result<(), &'static str> {
     if !safe(&w.path)
+        || crate::project_settings::is_modelrelay_metadata_path(&w.path)
         || !matches!(w.kind.as_str(), "generated" | "research")
         || w.ops.is_empty()
         || !w.ops.iter().all(|o| valid_op(o))
@@ -401,9 +402,21 @@ pub fn validate_workspace_decl(
 
 /// Collect ALL validation blockers across the entire plan in a single non-mutating pass.
 pub fn collect_plan_issues(project: &Path, plan: &Plan, files: &Snapshot) -> Vec<ValidationIssue> {
+    collect_plan_issues_with_defaults(project, plan, files, &BTreeSet::new())
+}
+
+/// Collect ALL validation blockers across the plan, allowing `inherited_protected` paths from
+/// project settings even if a local clone does not currently contain those files on disk.
+pub fn collect_plan_issues_with_defaults(
+    project: &Path,
+    plan: &Plan,
+    files: &Snapshot,
+    inherited_protected: &BTreeSet<String>,
+) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     for p in &plan.protected {
-        if !(safe(p) && files.keys().any(|k| under(k, p))) {
+        let ok_presence = inherited_protected.contains(p) || files.keys().any(|k| under(k, p));
+        if !(safe(p) && ok_presence) {
             issues.push(
                 ValidationIssue::error(
                     "protected_input",
@@ -600,7 +613,9 @@ pub fn collect_plan_issues(project: &Path, plan: &Plan, files: &Snapshot) -> Vec
             } else if g.op == "create" {
                 available.insert(g.path.clone());
             }
-            if plan.protected.iter().any(|p| under(&g.path, p)) {
+            if plan.protected.iter().any(|p| under(&g.path, p))
+                || crate::project_settings::is_modelrelay_metadata_path(&g.path)
+            {
                 issues.push(
                     ValidationIssue::error(
                         "protected",
@@ -919,7 +934,9 @@ pub fn delta(plan: &Plan, t: &Task, base: &Snapshot, now: &Snapshot) -> Vec<Delt
             .any(|e| e.hash.starts_with("link:"))
         {
             "unexpected"
-        } else if plan.protected.iter().any(|k| under(p, k)) {
+        } else if plan.protected.iter().any(|k| under(p, k))
+            || crate::project_settings::is_modelrelay_metadata_path(p)
+        {
             "protected"
         } else if let Some(g) = t.operations.iter().find(|g| g.path == *p) {
             if g.op == op {

@@ -395,9 +395,15 @@ pub struct State {
     pub head_base: Option<Snapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub amendments: Vec<ScopeAmendment>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prefer_direct: bool,
 }
 
 impl State {
+    /// True when this multi-task batch uses Coordinator-managed workflow (not single-task or `prefer_direct`).
+    pub fn is_coordinated(&self) -> bool {
+        self.plan.tasks.len() > 1 && !self.prefer_direct
+    }
     pub fn assignment(&self, i: usize) -> String {
         format!("{}.{}", self.plan.batch, self.plan.tasks[i].id)
     }
@@ -745,6 +751,7 @@ mod tests {
             head: String::new(),
             head_base: None,
             amendments: vec![],
+            prefer_direct: false,
         };
         s.records.push(Record {
             v31: false,

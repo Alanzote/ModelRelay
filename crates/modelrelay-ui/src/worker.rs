@@ -12,7 +12,9 @@ use modelrelay_core::{
     executable_hash, live,
     plugin_host::PluginClient,
 };
-use modelrelay_ops::{config_mgr, diagnostics_report, logs, plugins, provider, skills};
+use modelrelay_ops::{
+    config_mgr, diagnostics_report, logs, plugins, project_settings, provider, skills,
+};
 use modelrelay_plugin_sdk::{
     EmptyParams,
     backend::{
@@ -286,6 +288,43 @@ async fn handle_command(install_dir: &Path, cmd: WorkerCommand) -> WorkerEvent {
             let result = skills::forget_project(install_dir, &state_dir)
                 .map(|()| format!("Removed '{}' from the projects list.", project.display()));
             WorkerEvent::ProjectForgotten(result)
+        }
+        WorkerCommand::LoadProjectSettings {
+            project,
+            preferred_scope,
+        } => WorkerEvent::ProjectSettingsLoaded {
+            preferred_scope,
+            result: project_settings::load(&project, Some(install_dir)),
+        },
+        WorkerCommand::PlanProjectSettings {
+            project,
+            scope,
+            proposed,
+        } => WorkerEvent::ProjectSettingsPlanned(project_settings::plan(
+            &project,
+            Some(install_dir),
+            scope,
+            proposed,
+        )),
+        WorkerCommand::ApplyProjectSettings {
+            project,
+            scope,
+            proposed,
+            proposal_hash,
+        } => {
+            let result = project_settings::apply(
+                &project,
+                Some(install_dir),
+                scope,
+                proposed,
+                &proposal_hash,
+            )
+            .map(|applied| format!("Saved project settings to {}.", applied.target_display));
+            WorkerEvent::ProjectSettingsApplied {
+                project,
+                scope,
+                result,
+            }
         }
         WorkerCommand::LoadSettingsData => {
             let config = config_mgr::load_operator_config(install_dir);

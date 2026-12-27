@@ -3,7 +3,13 @@ use crate::{
     Result,
     capacity::{self, CapacitySnapshot},
     contract::*,
-    git_in, pin_in, preview, require,
+    git_in,
+    mcp::RoleScope,
+    normalize_rel_path, pin_in, preview,
+    project_settings::{
+        self, ProjectSettings, ProjectSettingsApplied, ProjectSettingsPlan, SettingsScope,
+    },
+    require,
     scope::{
         self, Delta, Entry, Snapshot, Workspace, delta, reader_seal_in, snapshot_in,
         undeclared_ignored_dirs,
@@ -254,6 +260,8 @@ pub struct BatchSummary {
     pub current: Option<String>,
     pub next: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     pub active_assignments: Vec<ActiveAssignmentSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -264,6 +272,51 @@ pub struct BatchSummary {
     pub last_milestone: Option<Option<(String, u64)>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub advisory: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSettingsStatusSummary {
+    pub repo_file: &'static str,
+    pub repo_present: bool,
+    pub local_present: bool,
+    pub effective: ProjectSettings,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub detected_ignored_dirs: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedProjectSettingsSummary {
+    pub repo_present: bool,
+    pub local_present: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub protected_added: Vec<String>,
+    pub workspaces_added: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSettingsProposeResponse {
+    pub ok: bool,
+    pub schema: &'static str,
+    pub action: &'static str,
+    pub next: &'static str,
+    pub next_hint: &'static str,
+    #[serde(flatten)]
+    pub plan: ProjectSettingsPlan,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSettingsApplyResponse {
+    pub ok: bool,
+    pub schema: &'static str,
+    pub action: &'static str,
+    pub next: &'static str,
+    pub next_hint: &'static str,
+    #[serde(flatten)]
+    pub applied: ProjectSettingsApplied,
 }
 
 #[derive(Serialize)]
@@ -318,10 +371,14 @@ pub struct EmptyStatusResponse {
     pub active_batch: Option<String>,
     pub store_clear: bool,
     pub next: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_hint: Option<String>,
     pub capacity: CapacitySnapshot,
     pub role_routes: RoleRoutes,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub research_routing: Option<ResearchRouting>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_settings: Option<ProjectSettingsStatusSummary>,
 }
 
 #[derive(Serialize)]
@@ -335,6 +392,8 @@ pub struct ActiveStatusResponse {
     pub role_routes: RoleRoutes,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub research_routing: Option<ResearchRouting>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_settings: Option<ProjectSettingsStatusSummary>,
 }
 
 #[derive(Serialize)]
@@ -357,6 +416,8 @@ pub struct PlanValidationResponse {
     pub active_batch: Option<String>,
     pub warnings: Vec<String>,
     pub workflow: WorkflowPlan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied_project_settings: Option<AppliedProjectSettingsSummary>,
     pub next: &'static str,
 }
 
@@ -368,6 +429,8 @@ pub struct PlanFrozenResponse {
     #[serde(flatten)]
     pub summary: BatchSummary,
     pub workflow: WorkflowPlan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied_project_settings: Option<AppliedProjectSettingsSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -679,6 +742,8 @@ pub struct CloseResponse {
 pub enum ToolOutput {
     Status(StatusResponse),
     Plan(PlanResponse),
+    ProjectSettingsPropose(Box<ProjectSettingsProposeResponse>),
+    ProjectSettingsApply(Box<ProjectSettingsApplyResponse>),
     Wave(Box<WaveActivationResponse>),
     TaskInfo(Box<TaskInfoResponse>),
     Progress(Box<ProgressResponse>),
@@ -694,6 +759,8 @@ impl ToolOutput {
         match self {
             Self::Status(_)
             | Self::Plan(_)
+            | Self::ProjectSettingsPropose(_)
+            | Self::ProjectSettingsApply(_)
             | Self::Wave(_)
             | Self::TaskInfo(_)
             | Self::SyncWorktree(_)
@@ -1077,14 +1144,51 @@ pub fn collect_approval_issues(a: &Approval, s: &State, issues: &mut Vec<Validat
 
 pub fn summary(s: &State) -> BatchSummary {
     let phase = s.phase();
-    let next = match phase {
-        "active" => "resume",
-        "submitted" => "await_native_settlement",
-        "eligible" => "activate-next",
-        "verified" => "independent_review",
-        "review_required" => "architect_approval",
-        "blocked" => "escalate",
-        _ => "none",
+    let (next, next_hint) = match phase {
+        "active" => (
+            "resume",
+            Some("Wait for active delegated child threads to finish before settling.".to_owned()),
+        ),
+        "submitted" => (
+            "settle",
+            Some(
+                "Assignment is already in 'submitted' state and ready for mr_settle with its permit_file. Do NOT ask the Developer to retry mr_submit."
+                    .to_owned(),
+            ),
+        ),
+        "eligible" if s.is_coordinated() && s.records.is_empty() => (
+            "delegate_coordinator",
+            Some(
+                "Coordinated multi-task batch: do NOT call mr_activate_wave from Architect. Dispatch ONE Implementation Coordinator using workflow.brief verbatim; the Coordinator calls mr_activate_wave with coordinator: true."
+                    .to_owned(),
+            ),
+        ),
+        "eligible" => (
+            "activate-next",
+            Some("Call mr_activate_wave to reserve the next eligible wave.".to_owned()),
+        ),
+        "verified" => (
+            "independent_review",
+            Some(
+                "Run independent review/checks, then call mr_close(action: 'accept') BEFORE staging or committing."
+                    .to_owned(),
+            ),
+        ),
+        "review_required" => (
+            "architect_approval",
+            Some(
+                "Verify completed prerequisite task(s) and call mr_close(action: 'approve') to unlock the next wave."
+                    .to_owned(),
+            ),
+        ),
+        "blocked" => (
+            "escalate",
+            Some(
+                "Inspect mr_review for findings; use Recovery Path 1 (amend_scope), Path 2 (accept_settled), or Path 3 (abandon)."
+                    .to_owned(),
+            ),
+        ),
+        _ => ("none", None),
     };
     let action = (phase == "verified").then(|| {
         format!(
@@ -1140,6 +1244,7 @@ pub fn summary(s: &State) -> BatchSummary {
             s.plan.tasks.get(s.cursor).map(|_| s.assignment(s.cursor))
         },
         next,
+        next_hint,
         action,
         active_assignments,
         elapsed_since_activation_sec,
@@ -1462,7 +1567,7 @@ fn build_workflow_plan(ctx: &Context, plan: &Plan, prefer_direct: bool) -> Workf
         );
         let project_display = ctx.project.to_string_lossy();
         let brief = format!(
-            "Authorized ModelRelay v3.4 Implementation Coordinator assignment for repository {project_display}, batch {} ({} tasks). ModelRelay MCP tools (mr_status, mr_activate_wave, mr_settle, mr_close) are provided by the local `modelrelay` MCP server (via Code Mode `tools.modelrelay.*` / `search` or direct MCP calls). Steps: 1) Load modelrelay-coordinator skill in this repository and verify full SHA256 {}. 2) Emit exact standalone READY line: {ready}. 3) Call mr_status once for batch {} and run mr_activate_wave / mr_settle following each dispatch object verbatim. Keep permits strictly private via permit_dir/permit_file (and optional brief_file: true to avoid output truncation). Return DONE {} when verified or escalate on blocker.",
+            "Authorized ModelRelay v3.4 Implementation Coordinator assignment for repository {project_display}, batch {} ({} tasks). ModelRelay MCP tools (mr_status, mr_activate_wave, mr_settle, mr_close) are provided by the local `modelrelay` MCP server (via Code Mode `tools.modelrelay.*` / `search` or direct MCP calls). Steps: 1) Load modelrelay-coordinator skill in this repository and verify full SHA256 {}. 2) Emit exact standalone READY line: {ready}. 3) Call mr_activate_wave({{ project: \"{project_display}\", batch: \"{}\", coordinator: true, permit_dir: \"<private-dir-outside-repo>\", brief_file: true }}) alongside platform capability discovery, then dispatch each assignment verbatim and settle via mr_settle. Keep permits strictly private via permit_dir/permit_file. Return DONE {} when verified or escalate on blocker.",
             plan.batch,
             plan.tasks.len(),
             coord_hash.as_deref().unwrap_or("<COORDINATOR_SHA256>"),
@@ -1536,6 +1641,17 @@ fn resolve_target(db: &store::Store, s: &State, id: &str) -> AgentResult<Option<
     Ok(assignment)
 }
 
+fn load_project_settings_summary(ctx: &Context) -> Option<ProjectSettingsStatusSummary> {
+    let loaded = project_settings::load_effective(&ctx.project, ctx.exe_dir.as_deref()).ok()?;
+    Some(ProjectSettingsStatusSummary {
+        repo_file: project_settings::REPO_SETTINGS_REL_PATH,
+        repo_present: loaded.repo_present,
+        local_present: loaded.local_present,
+        effective: loaded.effective,
+        detected_ignored_dirs: loaded.detected_ignored_dirs,
+    })
+}
+
 pub fn status(
     ctx: &Context,
     batch: Option<&str>,
@@ -1573,6 +1689,7 @@ pub fn status(
     let role_routes = modelrelay_skills::role_routes();
     let research_routing =
         research_tasks.map(|n| build_research_routing(ctx, &role_routes, n, research_override));
+    let project_settings = load_project_settings_summary(ctx);
 
     if let Some(id) = batch {
         let db = store::open_in(&ctx.project)?;
@@ -1585,6 +1702,7 @@ pub fn status(
             capacity: cap,
             role_routes,
             research_routing,
+            project_settings,
         })))
     } else {
         let (_, old) = store::peek_in(&ctx.project)?;
@@ -1596,6 +1714,7 @@ pub fn status(
                 capacity: cap,
                 role_routes,
                 research_routing,
+                project_settings,
             }))),
             None => Ok(StatusResponse::Empty(Box::new(EmptyStatusResponse {
                 ok: true,
@@ -1604,17 +1723,188 @@ pub fn status(
                 active_batch: None,
                 store_clear: true,
                 next: "plan",
+                next_hint: Some(
+                    "Store is clear; inspect projectSettings (if any) and call mr_plan to freeze the next batch."
+                        .to_owned(),
+                ),
                 capacity: cap,
                 role_routes,
                 research_routing,
+                project_settings,
             }))),
         }
     }
 }
 
+fn normalize_and_merge_project_settings(
+    ctx: &Context,
+    main_repo: &Path,
+    plan: &mut Plan,
+    issues: &mut Vec<ValidationIssue>,
+) -> (BTreeSet<String>, Option<AppliedProjectSettingsSummary>) {
+    // Normalize trailing slashes on explicit plan.protected and task workspaces before validation.
+    for p in &mut plan.protected {
+        *p = normalize_rel_path(p.trim());
+    }
+    for t in &mut plan.tasks {
+        for w in &mut t.workspaces {
+            w.path = normalize_rel_path(w.path.trim());
+        }
+    }
+
+    let loaded = match project_settings::load_effective(main_repo, ctx.exe_dir.as_deref()) {
+        Ok(l) => l,
+        Err(msg) => {
+            issues.push(ValidationIssue::error("project_settings", msg).with_hint(
+                "fix invalid .modelrelay/project.json or local project settings before planning",
+            ));
+            return (BTreeSet::new(), None);
+        }
+    };
+
+    let mut inherited_protected = BTreeSet::new();
+    let mut protected_added = Vec::new();
+    for p in &loaded.effective.scope.protected {
+        inherited_protected.insert(p.clone());
+        if !plan.protected.iter().any(|existing| existing == p) {
+            plan.protected.push(p.clone());
+            protected_added.push(p.clone());
+        }
+    }
+
+    let mut workspaces_added = 0usize;
+    for t in &mut plan.tasks {
+        if t.read_only {
+            // Read-only tasks must keep workspaces empty (side-effect-free contract).
+            continue;
+        }
+        let default_ws = project_settings::workspaces_for_role(&loaded.effective, "developer");
+        for dw in default_ws {
+            if plan
+                .protected
+                .iter()
+                .any(|p| scope::under(p, &dw.path) || scope::under(&dw.path, p))
+            {
+                continue;
+            }
+            if let Some(existing) = t
+                .workspaces
+                .iter_mut()
+                .find(|w| w.path == dw.path && w.kind == dw.kind)
+            {
+                for op in dw.ops {
+                    if !existing.ops.iter().any(|o| o == &op) {
+                        existing.ops.push(op);
+                    }
+                }
+            } else {
+                t.workspaces.push(dw);
+                workspaces_added += 1;
+            }
+        }
+    }
+
+    let applied = if loaded.repo_present || loaded.local_present {
+        Some(AppliedProjectSettingsSummary {
+            repo_present: loaded.repo_present,
+            local_present: loaded.local_present,
+            protected_added,
+            workspaces_added,
+        })
+    } else {
+        None
+    };
+    (inherited_protected, applied)
+}
+
+pub fn propose_project_settings(
+    ctx: &Context,
+    scope: SettingsScope,
+    settings: ProjectSettings,
+) -> AgentResult<ProjectSettingsProposeResponse> {
+    let plan = project_settings::plan_update(&ctx.project, ctx.exe_dir.as_deref(), scope, settings)
+        .map_err(|msg| {
+            AgentError::from_issues(vec![
+                ValidationIssue::error("project_settings", msg).with_field("settings"),
+            ])
+        })?;
+    Ok(ProjectSettingsProposeResponse {
+        ok: true,
+        schema: SCHEMA,
+        action: "propose_project_settings",
+        next: "request_user_approval",
+        next_hint: "Present this exact diff to the user and obtain explicit approval before calling mr_plan with action: 'apply_project_settings', proposal_hash, user_approved: true, and reason.",
+        plan,
+    })
+}
+
+pub fn apply_project_settings(
+    ctx: &Context,
+    scope: SettingsScope,
+    settings: ProjectSettings,
+    proposal_hash: &str,
+    user_approved: bool,
+    reason: &str,
+) -> AgentResult<ProjectSettingsApplyResponse> {
+    let mut issues = Vec::new();
+    if !user_approved {
+        issues.push(
+            ValidationIssue::error(
+                "approval",
+                "apply_project_settings requires explicit user_approved: true after presenting the proposal diff",
+            )
+            .with_field("user_approved"),
+        );
+    }
+    if proposal_hash.trim().is_empty() || !is_hex64(proposal_hash.trim()) {
+        issues.push(
+            ValidationIssue::error(
+                "proposal_hash",
+                "apply_project_settings requires the exact 64-char proposalHash from propose_project_settings",
+            )
+            .with_field("proposal_hash"),
+        );
+    }
+    if reason.trim().is_empty() {
+        issues.push(
+            ValidationIssue::error(
+                "approval",
+                "apply_project_settings requires a non-empty reason",
+            )
+            .with_field("reason"),
+        );
+    }
+    if !issues.is_empty() {
+        return Err(AgentError::from_issues(issues));
+    }
+    let applied = project_settings::apply_update(
+        &ctx.project,
+        ctx.exe_dir.as_deref(),
+        scope,
+        settings,
+        proposal_hash.trim(),
+    )
+    .map_err(|msg| {
+        AgentError::from_issues(vec![ValidationIssue::error("project_settings", msg)])
+    })?;
+    let next_hint = if scope == SettingsScope::Repo {
+        "Saved .modelrelay/project.json. Commit it cleanly (with user approval) before freezing the next batch."
+    } else {
+        "Saved machine-local project settings override outside the repository."
+    };
+    Ok(ProjectSettingsApplyResponse {
+        ok: true,
+        schema: SCHEMA,
+        action: "apply_project_settings",
+        next: "none",
+        next_hint,
+        applied,
+    })
+}
+
 pub fn plan(
     ctx: &Context,
-    plan: Plan,
+    mut plan: Plan,
     validate_only: bool,
     prefer_direct: bool,
 ) -> AgentResult<PlanResponse> {
@@ -1631,6 +1921,8 @@ pub fn plan(
     let main_for_plan = store::resolve_git_roots(&ctx.project)
         .map(|(m, _)| m)
         .unwrap_or_else(|_| ctx.project.clone());
+    let (inherited_protected, applied_project_settings) =
+        normalize_and_merge_project_settings(ctx, &main_for_plan, &mut plan, &mut issues);
     let binding = digest_in(&main_for_plan, &plan)?;
     if validate_only {
         let (dir, old) = store::peek_in(&main_for_plan)?;
@@ -1676,7 +1968,12 @@ pub fn plan(
             );
         }
         let base = snapshot_in(&main_for_plan)?;
-        issues.extend(scope::collect_plan_issues(&main_for_plan, &plan, &base));
+        issues.extend(scope::collect_plan_issues_with_defaults(
+            &main_for_plan,
+            &plan,
+            &base,
+            &inherited_protected,
+        ));
         if !issues.is_empty() {
             return Err(AgentError::from_issues(issues));
         }
@@ -1698,6 +1995,7 @@ pub fn plan(
             active_batch,
             warnings,
             workflow,
+            applied_project_settings,
             next: "plan",
         })));
     }
@@ -1715,6 +2013,7 @@ pub fn plan(
             schema: SCHEMA,
             summary: summary(s),
             workflow,
+            applied_project_settings,
             warnings: Vec::new(),
         })));
     }
@@ -1773,7 +2072,12 @@ pub fn plan(
         );
     }
     let base = snapshot_in(&db.project)?;
-    issues.extend(scope::collect_plan_issues(&db.project, &plan, &base));
+    issues.extend(scope::collect_plan_issues_with_defaults(
+        &db.project,
+        &plan,
+        &base,
+        &inherited_protected,
+    ));
     if !issues.is_empty() {
         return Err(AgentError::from_issues(issues));
     }
@@ -1797,6 +2101,7 @@ pub fn plan(
         acceptance: None,
         head_base,
         amendments: vec![],
+        prefer_direct,
     };
     db.save(&s)?;
     Ok(PlanResponse::Frozen(Box::new(PlanFrozenResponse {
@@ -1804,6 +2109,7 @@ pub fn plan(
         schema: SCHEMA,
         summary: summary(&s),
         workflow,
+        applied_project_settings,
         warnings,
     })))
 }
@@ -1815,6 +2121,8 @@ pub struct ActivateOpts<'a> {
     pub skill_hash: Option<&'a str>,
     pub route: Option<&'a str>,
     pub isolation: Option<&'a str>,
+    pub coordinator: bool,
+    pub caller_role: Option<RoleScope>,
 }
 
 pub struct ReplacePreReadyRequest<'a> {
@@ -2161,6 +2469,28 @@ pub fn activate_wave(
             return Err("no_plan".into());
         }
     };
+    if s.is_coordinated() {
+        let installed_skills =
+            detect_installed_skills(&main_ctx.project, main_ctx.exe_dir.as_deref()).is_some();
+        let blocked_architect = opts.caller_role == Some(RoleScope::Architect);
+        let blocked_unscoped = opts.caller_role.is_none() && installed_skills && !opts.coordinator;
+        if blocked_architect || blocked_unscoped {
+            issues.push(
+                ValidationIssue::error(
+                    "coordinator_required",
+                    format!(
+                        "batch '{}' is in coordinated mode ({} tasks); Architect must NOT call mr_activate_wave directly",
+                        s.plan.batch,
+                        s.plan.tasks.len()
+                    ),
+                )
+                .with_field("coordinator")
+                .with_hint(
+                    "Dispatch ONE Implementation Coordinator using mr_plan.workflow.brief verbatim. Only the Coordinator calls mr_activate_wave (passing coordinator: true).",
+                ),
+            );
+        }
+    }
     match resolve_target(&db, &s, batch) {
         Ok(Some(_)) => issues.push(
             ValidationIssue::error(
@@ -3668,9 +3998,12 @@ pub fn close(
 
     match action {
         CloseAction::AmendScope => {
-            let req = amend.ok_or_else(|| {
+            let mut req = amend.ok_or_else(|| {
                 AgentError::detail("schema", "amend_scope requires structured amendment fields")
             })?;
+            for w in &mut req.workspaces {
+                w.path = normalize_rel_path(w.path.trim());
+            }
             let i_opt = match assignment {
                 Some(i) if s.active().any(|k| k == i) && s.records[i].settled_at.is_none() => {
                     Some(i)
@@ -4021,24 +4354,12 @@ pub fn close(
                     .with_hint("abandon targets the batch ID, not an assignment"),
                 );
             }
-            if !s.blocked {
-                issues.push(
-                    ValidationIssue::error(
-                        "state",
-                        format!(
-                            "batch '{}' is in state '{}', not 'blocked'",
-                            s.plan.batch,
-                            s.phase()
-                        ),
-                    )
-                    .with_hint("call mr_close (action: block) first, then abandon with native_settled and reason"),
-                );
-            }
             let a = approval.ok_or("schema")?;
             collect_approval_issues(&a, &s, &mut issues);
             if !issues.is_empty() {
                 return Err(AgentError::from_issues(issues));
             }
+            s.blocked = true;
             s.acceptance = Some(a);
             s.closed = true;
             db.save(&s)?;
@@ -4427,6 +4748,8 @@ mod tests {
                 skill_hash: Some(&skill_hash),
                 isolation: None,
                 route: None,
+                coordinator: false,
+                caller_role: None,
             },
         )
         .unwrap();
@@ -4537,6 +4860,8 @@ mod tests {
                 skill_hash: Some(&skill_hash),
                 isolation: Some("worktree"),
                 route: None,
+                coordinator: false,
+                caller_role: None,
             },
         )
         .unwrap();
@@ -4731,6 +5056,8 @@ mod tests {
                 skill_hash: Some(&skill_hash),
                 isolation: Some("shared"),
                 route: None,
+                coordinator: false,
+                caller_role: None,
             },
         )
         .unwrap();
@@ -4812,11 +5139,267 @@ mod tests {
                 skill_hash: Some(&skill_hash),
                 isolation: Some("shared"),
                 route: None,
+                coordinator: false,
+                caller_role: None,
             },
         )
         .unwrap();
         assert_eq!(w2.assignments[0].assignment, "C1.T2");
 
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn project_settings_approval_flow_auto_merge_coordinator_guard_and_direct_abandon() {
+        let _env_guard = crate::store::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base_dir = std::env::temp_dir().join(format!(
+            "mr-projsettings-coord-{}-{stamp}",
+            std::process::id()
+        ));
+        let repo = base_dir.join("repo");
+        let agent_home = base_dir.join("agent-home");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&agent_home).unwrap();
+        let prev_home = std::env::var_os("MODELRELAY_AGENT_HOME");
+        // Safety: serialized by `TEST_ENV_LOCK`.
+        unsafe { std::env::set_var("MODELRELAY_AGENT_HOME", &agent_home) };
+
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?} failed");
+        };
+
+        git(&repo, &["init", "-q"]);
+        fs::write(repo.join(".gitignore"), "build/\noriginal/\n").unwrap();
+        fs::write(repo.join("a.txt"), "a0\n").unwrap();
+        fs::write(repo.join("b.txt"), "b0\n").unwrap();
+        fs::create_dir_all(repo.join("build")).unwrap();
+        fs::create_dir_all(repo.join("original")).unwrap();
+        fs::write(repo.join("original/rom.dat"), b"rom").unwrap();
+        git(&repo, &["add", "."]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+
+        let ctx = Context {
+            project: repo.clone(),
+            relay_url: "http://127.0.0.1:1".into(),
+            exe_dir: Some(base_dir.join("install")),
+        };
+        fs::create_dir_all(ctx.exe_dir.as_ref().unwrap()).unwrap();
+
+        // 1. Propose + apply repo project settings with trailing slashes and role-scoped workspace.
+        let mut cfg = ProjectSettings::default();
+        cfg.scope.protected.push("original/".into());
+        cfg.scope
+            .workspaces
+            .push(crate::project_settings::WorkspaceRule {
+                path: "build/".into(),
+                kind: "generated".into(),
+                ops: vec!["create".into(), "modify".into()],
+                roles: vec!["developer".into()],
+            });
+        let prop = propose_project_settings(&ctx, SettingsScope::Repo, cfg.clone()).unwrap();
+        assert_eq!(prop.next, "request_user_approval");
+        assert!(prop.plan.changed);
+
+        // Refuses apply without explicit user_approved: true.
+        assert!(
+            apply_project_settings(
+                &ctx,
+                SettingsScope::Repo,
+                cfg.clone(),
+                &prop.plan.proposal_hash,
+                false,
+                "user approved"
+            )
+            .is_err()
+        );
+
+        let applied = apply_project_settings(
+            &ctx,
+            SettingsScope::Repo,
+            cfg.clone(),
+            &prop.plan.proposal_hash,
+            true,
+            "add default protected original and build workspace",
+        )
+        .unwrap();
+        assert!(applied.applied.changed);
+        git(&repo, &["add", ".modelrelay/project.json"]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "add modelrelay project settings",
+            ],
+        );
+        let head = git_in(&repo, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned();
+
+        // 2. mr_status exposes projectSettings automatically.
+        let st = status(&ctx, None, None, None).unwrap();
+        match st {
+            StatusResponse::Empty(e) => {
+                let ps = e.project_settings.expect("projectSettings present");
+                assert!(ps.repo_present);
+                assert_eq!(ps.effective.scope.protected, vec!["original"]);
+                assert_eq!(ps.effective.scope.workspaces.len(), 1);
+            }
+            _ => panic!("expected empty status"),
+        }
+
+        // 3. Multi-task plan inherits protected + build workspace automatically and returns
+        //    next == "delegate_coordinator" (NOT "activate-next").
+        let make_t = |id: &str, path: &str, deps: Vec<(String, String)>| Task {
+            read_only: false,
+            id: id.into(),
+            objective: format!("update {path}"),
+            operations: vec![crate::scope::Grant {
+                path: path.into(),
+                op: "modify".into(),
+                predicate: None,
+            }],
+            needs: vec![],
+            checks: vec!["unit".into()],
+            deliverables: vec!["done".into()],
+            dependencies: deps,
+            workspaces: vec![], // intentionally empty — inherited from .modelrelay/project.json!
+            estimate: 10,
+            attempts: 1,
+            facts: vec![],
+            milestones: vec![],
+            preview_paths: vec![],
+            route_override: None,
+        };
+        let p = Plan {
+            schema: SCHEMA.into(),
+            batch: "PS1".into(),
+            baseline: head.clone(),
+            protected: vec![], // intentionally empty — inherited from .modelrelay/project.json!
+            tasks: vec![
+                make_t("T1", "a.txt", vec![]),
+                make_t("T2", "b.txt", vec![("T1".into(), "completed".into())]),
+            ],
+        };
+        let frozen = match plan(&ctx, p, false, false).unwrap() {
+            PlanResponse::Frozen(f) => f,
+            _ => panic!("expected frozen response"),
+        };
+        assert_eq!(frozen.workflow.mode, "coordinated");
+        assert_eq!(frozen.summary.next, "delegate_coordinator");
+        let applied_ps = frozen
+            .applied_project_settings
+            .expect("applied project settings summary");
+        assert_eq!(applied_ps.protected_added, vec!["original"]);
+        assert_eq!(applied_ps.workspaces_added, 2);
+
+        // 4. Structural Coordinator guard: Architect role is refused on coordinated batch.
+        let skill_hash = "b".repeat(64);
+        let arch_err = match activate_wave(
+            &ctx,
+            "PS1",
+            ActivateOpts {
+                slots: Some(1),
+                permit_dir: None,
+                brief_file: false,
+                skill_hash: Some(&skill_hash),
+                isolation: Some("shared"),
+                route: None,
+                coordinator: false,
+                caller_role: Some(RoleScope::Architect),
+            },
+        ) {
+            Err(e) => e,
+            Ok(_) => panic!("expected coordinator_required error"),
+        };
+        assert_eq!(arch_err.code, "coordinator_required");
+
+        // Coordinator role succeeds, and build/ churn is accepted thanks to inherited workspace!
+        let wave = activate_wave(
+            &ctx,
+            "PS1",
+            ActivateOpts {
+                slots: Some(1),
+                permit_dir: None,
+                brief_file: false,
+                skill_hash: Some(&skill_hash),
+                isolation: Some("shared"),
+                route: None,
+                coordinator: true,
+                caller_role: Some(RoleScope::Coordinator),
+            },
+        )
+        .unwrap();
+        assert_eq!(wave.assignments[0].assignment, "PS1.T1");
+        fs::write(repo.join("a.txt"), "a1\n").unwrap();
+        fs::write(repo.join("build/out.obj"), "compiled\n").unwrap();
+        let sub = submit(
+            &ctx,
+            "PS1.T1",
+            Submission {
+                assignment: "PS1.T1".into(),
+                outcome: "updated a.txt".into(),
+                checks: BTreeMap::from([("unit".into(), 0)]),
+                delivered: BTreeMap::from([("done".into(), "ok".into())]),
+                predicates: BTreeMap::new(),
+                unchanged: BTreeMap::new(),
+            },
+            None,
+        )
+        .unwrap();
+        assert!(matches!(sub, SubmitResponse::Accepted(_)));
+
+        // Direct abandon from "submitted" state (without calling block first) succeeds and marks abandoned!
+        let closed = close(
+            &ctx,
+            CloseAction::Abandon,
+            "PS1",
+            Some(Approval {
+                batch: "PS1".into(),
+                native_settled: true,
+                pending: 0,
+                scope_reviewed: false,
+                checks_passed: false,
+                reason: "user stop".into(),
+            }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(closed.summary.state, "abandoned");
+
+        match prev_home {
+            Some(v) => unsafe { std::env::set_var("MODELRELAY_AGENT_HOME", v) },
+            None => unsafe { std::env::remove_var("MODELRELAY_AGENT_HOME") },
+        }
         let _ = fs::remove_dir_all(&base_dir);
     }
 }

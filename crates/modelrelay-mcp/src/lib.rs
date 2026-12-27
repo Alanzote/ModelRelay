@@ -6,6 +6,7 @@ pub mod contract;
 pub mod engine;
 pub mod mcp;
 pub mod preview;
+pub mod project_settings;
 pub mod scope;
 pub mod store;
 
@@ -15,6 +16,16 @@ pub type Result<T> = std::result::Result<T, &'static str>;
 
 pub fn require(ok: bool, code: &'static str) -> Result<()> {
     if ok { Ok(()) } else { Err(code) }
+}
+
+/// Trim trailing forward slashes from a repo-relative path (e.g. `"original/"` -> `"original"`).
+pub fn normalize_rel_path(p: &str) -> String {
+    let trimmed = p.trim_end_matches('/');
+    if trimmed.is_empty() {
+        p.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 pub fn safe(p: &str) -> bool {

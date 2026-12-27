@@ -403,6 +403,7 @@ mod tests {
             head: head.into(),
             head_base: None,
             amendments: vec![],
+            prefer_direct: false,
         }
     }
 
