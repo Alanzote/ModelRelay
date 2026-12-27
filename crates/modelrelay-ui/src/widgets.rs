@@ -1,5 +1,6 @@
 //! Shared Terminal OLED UI components: icon buttons, labeled action buttons,
-//! bordered status pills, underline tabs, collapsible side-rail items, cards, and KPI tiles.
+//! bordered status pills, underline tabs, collapsible side-rail items, cards, KPI tiles,
+//! and viewport-responsive centered modal primitives.
 use crate::{
     icons::{self, Icon},
     theme::Palette,
@@ -806,4 +807,241 @@ pub fn chip_tab(ui: &mut Ui, label: &str, selected: bool, pal: &Palette) -> Resp
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+// ── Viewport-Responsive Modal Primitives ──────────────────────────────────────
+
+/// Responsive width presets for centered modals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModalSize {
+    /// Narrow confirmation or alert dialogs (`400..=560 px`).
+    Compact,
+    /// Standard detail, preview, or diff dialogs (`440..=640 px`).
+    Medium,
+    /// Structured editors with tables, forms, and tabs (`480..=760 px`).
+    Wide,
+}
+
+impl ModalSize {
+    /// Preferred `(min_width, max_width)` bounds before viewport clamping.
+    pub const fn width_bounds(self) -> (f32, f32) {
+        match self {
+            Self::Compact => (400.0, 560.0),
+            Self::Medium => (440.0, 640.0),
+            Self::Wide => (480.0, 760.0),
+        }
+    }
+
+    const fn inner_margin(self) -> i8 {
+        match self {
+            Self::Wide => 20,
+            Self::Compact | Self::Medium => 18,
+        }
+    }
+}
+
+/// Visual accent tone for centered modal borders and titles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModalTone {
+    /// Neutral border with primary title text.
+    Default,
+    /// Accent border and title (previews, informational dialogs).
+    Accent,
+    /// Pending/amber border and title (cautionary confirmations).
+    Warning,
+    /// Error/red border and title (destructive confirmations).
+    Danger,
+}
+
+impl ModalTone {
+    pub fn border_color(self, pal: &Palette) -> Color32 {
+        match self {
+            Self::Default => pal.border,
+            Self::Accent => pal.accent,
+            Self::Warning => pal.pending,
+            Self::Danger => pal.error,
+        }
+    }
+
+    pub fn title_color(self, pal: &Palette) -> Color32 {
+        match self {
+            Self::Default => pal.text_primary,
+            Self::Accent => pal.accent,
+            Self::Warning => pal.pending,
+            Self::Danger => pal.error,
+        }
+    }
+}
+
+/// Viewport-derived modal geometry passed to modal bodies so scroll areas and
+/// inline inputs automatically scale with window size without clipping.
+#[derive(Clone, Copy, Debug)]
+pub struct ModalLayout {
+    /// Resolved inner modal width in logical pixels.
+    pub width: f32,
+    /// Full viewport width in logical pixels.
+    pub viewport_width: f32,
+    /// Full viewport height in logical pixels.
+    pub viewport_height: f32,
+}
+
+impl ModalLayout {
+    /// Horizontal outer margin kept clear around a modal when room permits.
+    const HORIZONTAL_MARGIN: f32 = 80.0;
+    /// Hard minimum outer margin so modals never touch viewport edges even on tiny windows.
+    const MIN_HORIZONTAL_MARGIN: f32 = 32.0;
+    /// Hard vertical margin kept outside the scroll body so header/footer stay reachable.
+    const MIN_VERTICAL_CHROME: f32 = 160.0;
+
+    /// Compute responsive modal geometry for a given viewport size and preset.
+    pub fn for_viewport(viewport: Vec2, size: ModalSize) -> Self {
+        let (min_w, max_w) = size.width_bounds();
+        let hard_max_w = (viewport.x - Self::MIN_HORIZONTAL_MARGIN).max(260.0);
+        let preferred = (viewport.x - Self::HORIZONTAL_MARGIN).clamp(min_w, max_w);
+        let width = preferred.min(hard_max_w);
+        Self {
+            width,
+            viewport_width: viewport.x,
+            viewport_height: viewport.y,
+        }
+    }
+
+    /// Compute a safe bounded height for a vertical scroll area inside the modal,
+    /// reserving `reserved_chrome` pixels for pinned header, tabs, footer, and outer margin.
+    pub fn scroll_height(self, reserved_chrome: f32, min_h: f32, max_h: f32) -> f32 {
+        let hard_cap = (self.viewport_height - Self::MIN_VERTICAL_CHROME).max(80.0);
+        let upper = max_h.min(hard_cap).max(80.0);
+        let lower = min_h.min(upper);
+        (self.viewport_height - reserved_chrome).clamp(lower, upper)
+    }
+
+    /// Compute a responsive single-line text input width inside a horizontal modal row.
+    pub fn input_width(self, ui: &Ui, reserved_siblings: f32, min_w: f32, max_w: f32) -> f32 {
+        let avail = (ui.available_width() - reserved_siblings).max(60.0);
+        let upper = max_w.max(60.0);
+        let lower = min_w.min(upper).min(avail);
+        avail.clamp(lower, upper)
+    }
+}
+
+/// Render a centered, viewport-responsive modal dialog with a dimmed backdrop,
+/// standardized frame, and Escape/outside-click dismissal.
+///
+/// The closure receives `(ui, layout, &mut close_requested)`. Returns `true`
+/// when the modal should be closed (either via `*close_requested = true` or
+/// native Escape / backdrop click).
+pub fn modal_dialog(
+    ctx: &egui::Context,
+    id_salt: impl std::hash::Hash,
+    size: ModalSize,
+    tone: ModalTone,
+    pal: &Palette,
+    body: impl FnOnce(&mut Ui, ModalLayout, &mut bool),
+) -> bool {
+    let layout = ModalLayout::for_viewport(ctx.content_rect().size(), size);
+    let modal_frame = Frame::new()
+        .fill(pal.bg_card)
+        .stroke(Stroke::new(1.5, tone.border_color(pal)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(size.inner_margin()));
+    let backdrop = if pal.dark {
+        Color32::from_black_alpha(185)
+    } else {
+        Color32::from_black_alpha(110)
+    };
+    let mut close_requested = false;
+    let resp = egui::Modal::new(egui::Id::new(id_salt))
+        .frame(modal_frame)
+        .backdrop_color(backdrop)
+        .show(ctx, |ui| {
+            ui.set_min_width(layout.width);
+            ui.set_max_width(layout.width);
+            body(ui, layout, &mut close_requested);
+        });
+    close_requested || resp.should_close()
+}
+
+/// Pinned modal header row with title, optional status pills/badges, and close button.
+pub fn modal_header(
+    ui: &mut Ui,
+    title: &str,
+    tone: ModalTone,
+    pal: &Palette,
+    close: &mut bool,
+    badges: impl FnOnce(&mut Ui),
+) {
+    header_row(ui, |ui| {
+        ui.label(
+            RichText::new(title)
+                .color(tone.title_color(pal))
+                .strong()
+                .size(15.5),
+        );
+        badges(ui);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if icon_button(ui, Icon::Close, "Close", true, 26.0, pal).clicked() {
+                *close = true;
+            }
+        });
+    });
+}
+
+/// Viewport-bounded scrollable body inside a modal. Keeps full horizontal width
+/// while shrinking vertically to fit short content and scrolling when tall.
+pub fn modal_scroll_body(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash,
+    max_height: f32,
+    body: impl FnOnce(&mut Ui),
+) {
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(max_height)
+        .auto_shrink([false, true])
+        .show(ui, body);
+}
+
+/// Pinned modal footer with a divider, optional left status content, and
+/// right-aligned action buttons.
+pub fn modal_footer(ui: &mut Ui, left: impl FnOnce(&mut Ui), right_rtl: impl FnOnce(&mut Ui)) {
+    ui.add_space(10.0);
+    ui.separator();
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        left(ui);
+        ui.with_layout(Layout::right_to_left(Align::Center), right_rtl);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modal_layout_fits_min_window_and_scales_across_viewports() {
+        let min_vp = vec2(840.0, 600.0);
+        let compact = ModalLayout::for_viewport(min_vp, ModalSize::Compact);
+        let medium = ModalLayout::for_viewport(min_vp, ModalSize::Medium);
+        let wide = ModalLayout::for_viewport(min_vp, ModalSize::Wide);
+
+        assert_eq!(compact.width, 560.0);
+        assert_eq!(medium.width, 640.0);
+        assert_eq!(wide.width, 760.0);
+        assert!(wide.width < min_vp.x);
+        assert_eq!(wide.scroll_height(270.0, 160.0, 440.0), 330.0);
+        assert_eq!(medium.scroll_height(260.0, 140.0, 360.0), 340.0);
+
+        // Large 4K viewport stays cleanly capped at preset maximums.
+        let large_vp = vec2(2560.0, 1440.0);
+        let large_wide = ModalLayout::for_viewport(large_vp, ModalSize::Wide);
+        assert_eq!(large_wide.width, 760.0);
+        assert_eq!(large_wide.scroll_height(270.0, 160.0, 440.0), 440.0);
+
+        // Very tight viewport never overflows width or panics on clamp bounds.
+        let tiny_vp = vec2(420.0, 300.0);
+        let tiny_wide = ModalLayout::for_viewport(tiny_vp, ModalSize::Wide);
+        assert!(tiny_wide.width <= tiny_vp.x - 32.0);
+        let tiny_scroll = tiny_wide.scroll_height(270.0, 160.0, 440.0);
+        assert!(tiny_scroll >= 80.0 && tiny_scroll <= tiny_vp.y - 160.0);
+    }
 }

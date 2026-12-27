@@ -8,6 +8,10 @@ use modelrelay_ops::{
     BatchGuard,
     logs::LogInspectResult,
     plugins::{DiscoveredPlugin, PluginPinStatus},
+    project_settings::{
+        LoadedProjectSettings, ProjectSettings, ProjectSettingsPlan, SettingsDiff, SettingsScope,
+        WorkspaceRule,
+    },
     provider::{IntegrationDelivery, IntegrationPreview, Target as ProviderTarget},
     skills::{
         Action as SkillsAction, ManagedProjectSummary, Options as SkillsOptions, SkillDriftState,
@@ -386,4 +390,142 @@ fn unconfigured_snapshot_auto_opens_setup_wizard_and_allows_direct_config_apply(
     assert!(state.setup.active);
     assert_eq!(state.setup.step, 1);
     assert_eq!(state.config_apply_mode(), ConfigApplyMode::DirectStopped);
+}
+
+#[test]
+fn all_modals_render_cleanly_across_min_large_and_constrained_viewports() {
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(PathBuf::from("."), None, UiPrefs::default(), true);
+    state.snapshot = RelaySnapshot::Running(Box::new(sample_running_status(false)));
+    state.pending = None;
+    state.active_tab = Tab::Projects;
+
+    let project_path = PathBuf::from(r"\\?\C:\Projects\Demo");
+    let mut repo_settings = ProjectSettings::default();
+    repo_settings.scope.protected.push("reference".into());
+    repo_settings.scope.workspaces.push(WorkspaceRule {
+        path: "build".into(),
+        kind: "generated".into(),
+        ops: vec!["create".into(), "modify".into(), "delete".into()],
+        roles: vec!["developer".into()],
+    });
+
+    let loaded = LoadedProjectSettings {
+        project: project_path.clone(),
+        repo_file: project_path.join(".modelrelay/project.json"),
+        repo_present: true,
+        repo_sha256: Some("a".repeat(64)),
+        repo: repo_settings.clone(),
+        local_file: Some(PathBuf::from(r"C:\Install\project-state\demo\local.json")),
+        local_present: false,
+        local_sha256: None,
+        local: ProjectSettings::default(),
+        effective: repo_settings.clone(),
+        detected_ignored_dirs: vec!["target".into(), "dist".into()],
+        batch_guard: BatchGuard::None,
+    };
+
+    let plan = ProjectSettingsPlan {
+        scope: SettingsScope::Repo,
+        target_path: project_path.join(".modelrelay/project.json"),
+        target_display: r"\\?\C:\Projects\Demo\.modelrelay\project.json".into(),
+        current_exists: true,
+        current_sha256: Some("a".repeat(64)),
+        proposed_sha256: "b".repeat(64),
+        proposal_hash: "c".repeat(64),
+        changed: true,
+        diff: SettingsDiff {
+            added_protected: vec!["assets".into()],
+            ..SettingsDiff::default()
+        },
+        proposed: repo_settings.clone(),
+        effective: repo_settings,
+        proposed_json: "{}".into(),
+        batch_guard: BatchGuard::None,
+        warnings: vec!["Sample warning".into()],
+    };
+
+    let run_at_viewport = |state: &mut AppState, width: f32, height: f32| {
+        let dark = theme::apply_theme(&ctx, state.prefs.theme, state.os_dark);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, height),
+            )),
+            ..egui::RawInput::default()
+        };
+        let _ = ctx.run(input, |c| {
+            let _ = render_main_window(c, state, dark, &MockPicker);
+        });
+    };
+
+    let viewports = [(840.0, 600.0), (1440.0, 900.0), (500.0, 400.0)];
+
+    // 1. Project Settings modal — edit mode & review mode.
+    state.apply_worker_event(WorkerEvent::ProjectSettingsLoaded {
+        preferred_scope: Some(SettingsScope::Repo),
+        result: Ok(loaded),
+    });
+    assert!(state.projects.settings_editor.is_some());
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+    if let Some(ref mut ed) = state.projects.settings_editor {
+        ed.reviewing = true;
+        ed.pending_plan = Some(plan);
+    }
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+    state.projects.settings_editor = None;
+
+    // 2. Forget-project modal.
+    state.projects.pending_forget = Some(ManagedProjectSummary {
+        project: project_path.clone(),
+        state_dir: PathBuf::from(r"C:\Install\skill-state\demo"),
+        installed_version: Some("v3.4".into()),
+        binding: Some("host-platform".into()),
+        provider: Some("agent-a".into()),
+        skills_dir: Some(".agent/skills".into()),
+        manifest_sha256: Some("a".repeat(64)),
+        transaction: 1,
+        reversible: true,
+        drift_state: SkillDriftState::UpToDate,
+        batch_guard: BatchGuard::None,
+    });
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+    state.projects.pending_forget = None;
+
+    // 3. Skills Plan Preview & Confirm modal with many rows to exercise scrolling.
+    let targets: Vec<SkillsTargetRow> = (0..12)
+        .map(|i| SkillsTargetRow {
+            role: if i % 2 == 0 { "architect" } else { "developer" },
+            status: "managed",
+            change: "update",
+            current_sha256: Some("a".repeat(64)),
+            recorded_sha256: Some("a".repeat(64)),
+            proposed_sha256: Some("b".repeat(64)),
+        })
+        .collect();
+    state.projects.selected_preview = Some(SkillsPreview {
+        project: project_path,
+        skills_dir_rel: ".agent/skills".into(),
+        skills_dir_path: PathBuf::from(r"C:\Projects\Demo\.agent\skills"),
+        available_version: "v3.4",
+        available_binding: Some("host-platform".into()),
+        available_manifest: Some("b".repeat(64)),
+        installed_version: Some("v3.3".into()),
+        installed_binding: Some("host-platform".into()),
+        installed_manifest: Some("a".repeat(64)),
+        transaction: 1,
+        reversible: true,
+        targets,
+        batch_guard: BatchGuard::None,
+        is_noop: false,
+    });
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
 }
