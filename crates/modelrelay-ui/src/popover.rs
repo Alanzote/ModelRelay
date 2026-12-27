@@ -40,35 +40,51 @@ pub fn render_popover(ctx: &egui::Context, state: &AppState, dark: bool) -> Popo
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 4.0;
 
-                // Header row: Brand + version, status pill, and Refresh — all vertically centered in a uniform 24px row.
+                // Header row: Brand + version, status pill, and Refresh — optically aligned in a uniform 24px row.
                 let header_w = ui.available_width();
                 ui.allocate_ui_with_layout(
                     egui::vec2(header_w, 24.0),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.spacing_mut().interact_size.y = 24.0;
-                        let mut brand_job = egui::text::LayoutJob::default();
-                        brand_job.append(
-                            "ModelRelay",
-                            0.0,
-                            egui::TextFormat {
-                                font_id: egui::FontId::proportional(14.5),
-                                color: pal.text_primary,
-                                valign: Align::Center,
-                                ..Default::default()
-                            },
+                        let brand_font = egui::FontId::proportional(14.5);
+                        let ver_font = egui::FontId::monospace(10.5);
+                        let brand_galley = ui.painter().layout_no_wrap(
+                            "ModelRelay".to_owned(),
+                            brand_font.clone(),
+                            pal.text_primary,
                         );
-                        brand_job.append(
-                            &format!("v{}", modelrelay_core::version::VERSION),
-                            6.0,
-                            egui::TextFormat {
-                                font_id: egui::FontId::monospace(10.5),
-                                color: pal.text_muted,
-                                valign: Align::Center,
-                                ..Default::default()
-                            },
+                        // Measure without descender (`y`) so cap-height center and baseline are exact.
+                        let brand_cap = ui.painter().layout_no_wrap(
+                            "ModelRela".to_owned(),
+                            brand_font,
+                            pal.text_primary,
                         );
-                        ui.label(brand_job);
+                        let ver_galley = ui.painter().layout_no_wrap(
+                            format!("v{}", modelrelay_core::version::VERSION),
+                            ver_font,
+                            pal.text_muted,
+                        );
+                        let gap = 6.0;
+                        let total_w = brand_galley.size().x + gap + ver_galley.size().x;
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(total_w, 24.0), egui::Sense::hover());
+                        if ui.is_rect_visible(rect) {
+                            let brand_y = rect.center().y - brand_cap.mesh_bounds.center().y;
+                            let baseline_y = brand_y + brand_cap.mesh_bounds.bottom();
+                            let ver_y = baseline_y - ver_galley.mesh_bounds.bottom();
+                            let ver_x = rect.left() + brand_galley.size().x + gap;
+                            ui.painter().galley(
+                                egui::pos2(rect.left(), brand_y),
+                                brand_galley,
+                                pal.text_primary,
+                            );
+                            ui.painter().galley(
+                                egui::pos2(ver_x, ver_y),
+                                ver_galley,
+                                pal.text_muted,
+                            );
+                        }
                         ui.add_space(4.0);
                         widgets::status_pill(
                             ui,
