@@ -6,13 +6,18 @@ use modelrelay_core::{
 };
 use modelrelay_ops::{
     BatchGuard,
+    config_mgr::ConfigPlan,
+    fs_safe::Document,
     logs::LogInspectResult,
     plugins::{DiscoveredPlugin, PluginPinStatus},
     project_settings::{
         LoadedProjectSettings, ProjectSettings, ProjectSettingsPlan, SettingsDiff, SettingsScope,
         WorkspaceRule,
     },
-    provider::{IntegrationDelivery, IntegrationPreview, Target as ProviderTarget},
+    provider::{
+        Action as ProviderAction, DuplicateMcpAdvisory, IntegrationDelivery, IntegrationPreview,
+        Options as ProviderOptions, Target as ProviderTarget,
+    },
     skills::{
         Action as SkillsAction, ManagedProjectSummary, Options as SkillsOptions, SkillDriftState,
         SkillsPreview, TargetRow as SkillsTargetRow,
@@ -20,7 +25,7 @@ use modelrelay_ops::{
 };
 use modelrelay_plugin_sdk::{
     backend::{StarterPreset, StarterProfileSpec, StarterRoleSpec, StarterRouteSpec},
-    provider::McpDeliveryMode,
+    provider::{McpDeliveryMode, ProviderRouteSpec},
     settings::{FieldKind, SettingField, SettingValue, SettingsSchemaReply, SettingsSection},
 };
 use modelrelay_tray_platform::FilePicker;
@@ -524,6 +529,141 @@ fn all_modals_render_cleanly_across_min_large_and_constrained_viewports() {
         targets,
         batch_guard: BatchGuard::None,
         is_noop: false,
+    });
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+    state.projects.selected_preview = None;
+
+    // 4. Settings — Config Review & Apply diff modal (relay.json + pins.json diffs).
+    state.active_tab = Tab::Settings;
+    state.settings.section = SettingsSectionTab::RelayProfiles;
+    state.settings.pending_plan = Some(ConfigPlan {
+        previous_relay: Some(Document {
+            text:
+                "{\n  \"schema\": 1,\n  \"routes\": [{\"id\": \"dev\", \"output_cap\": 8192}]\n}\n"
+                    .into(),
+            sha256: "1".repeat(64),
+        }),
+        previous_pins: Some(Document {
+            text: "{\n  \"allow_remote_backend\": false\n}\n".into(),
+            sha256: "2".repeat(64),
+        }),
+        proposed_relay: Document {
+            text:
+                "{\n  \"schema\": 1,\n  \"routes\": [{\"id\": \"dev\", \"output_cap\": 24576}]\n}\n"
+                    .into(),
+            sha256: "3".repeat(64),
+        },
+        proposed_pins: Document {
+            text: "{\n  \"allow_remote_backend\": true\n}\n".into(),
+            sha256: "4".repeat(64),
+        },
+        is_noop: false,
+    });
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+    state.settings.pending_plan = None;
+
+    // 5. Settings — Config Rollback confirmation modal.
+    state.settings.can_rollback = true;
+    state.settings.pending_rollback_confirm = true;
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+    state.settings.pending_rollback_confirm = false;
+
+    // 6. Settings — Integration ManagedFile diff + confirm modal (with duplicate MCP advisory).
+    state.settings.section = SettingsSectionTab::Integrations;
+    state.apply_worker_event(WorkerEvent::IntegrationPrepared {
+        action: ProviderAction::Update,
+        options: ProviderOptions {
+            plugin: "agent-a".into(),
+            target: ProviderTarget::All,
+            config: None,
+            relay_url: "http://127.0.0.1:1236/v1".into(),
+            mcp_role: None,
+            plugins_dir: None,
+            installation_dir: None,
+            modelrelay_exe: None,
+        },
+        for_confirm: true,
+        for_setup: false,
+        result: Ok(IntegrationPreview {
+            plugin: "agent-a".into(),
+            kind: "provider".into(),
+            effective_target: ProviderTarget::All,
+            delivery: IntegrationDelivery::ManagedFile {
+                config_path: PathBuf::from(r"\\?\C:\Users\demo\.agent\config.json"),
+                owned: true,
+                transaction: 3,
+                reversible: true,
+                managed_keys: vec!["provider.modelrelay".into()],
+                routes: vec![ProviderRouteSpec {
+                    id: "developer".into(),
+                    context: 131_072,
+                    input_limit: Some(106_496),
+                    output_cap: 24_576,
+                }],
+                current_sha256: Some("a".repeat(64)),
+                proposed_sha256: Some("b".repeat(64)),
+                current_json: Some("{\n  \"output\": 8192\n}\n".into()),
+                proposed_json: Some("{\n  \"output\": 24576\n}\n".into()),
+                is_noop: false,
+            },
+            duplicate_mcp_advisory: Some(DuplicateMcpAdvisory {
+                platform_plugin: "host-platform".into(),
+                message: "Shared host already exposes MCP.".into(),
+            }),
+        }),
+    });
+    assert!(state.settings.pending_integration_confirm.is_some());
+    assert!(state.settings.integration_preview.is_none());
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+    state.settings.pending_integration_confirm = None;
+
+    // 7. Settings — Plugin Pin Approve & Revoke confirmation modals.
+    state.settings.section = SettingsSectionTab::PluginsPins;
+    state.settings.discovered_plugins = vec![DiscoveredPlugin {
+        id: "mock-backend".into(),
+        kind: Some("backend".into()),
+        executable: Some("mock-backend.exe".into()),
+        capabilities: vec!["inspect".into(), "validate".into()],
+        manifest_sha256: Some("1".repeat(64)),
+        executable_sha256: Some("2".repeat(64)),
+        pinned_kind: None,
+        pinned_manifest_sha256: None,
+        pinned_executable_sha256: None,
+        status: PluginPinStatus::Unpinned,
+        detail: None,
+    }];
+    for is_pin in [true, false] {
+        state.settings.pending_pin_confirm = Some(("mock-backend".into(), is_pin));
+        for (w, h) in viewports {
+            run_at_viewport(&mut state, w, h);
+        }
+    }
+    state.settings.pending_pin_confirm = None;
+
+    // 8. Setup Wizard Step 3 — Guided Manual instructions modal.
+    state.setup.active = true;
+    state.setup.step = 3;
+    state.setup.step3_preview = Some(IntegrationPreview {
+        plugin: "host-platform".into(),
+        kind: "platform".into(),
+        effective_target: ProviderTarget::Mcp,
+        delivery: IntegrationDelivery::GuidedManual(McpDeliveryMode::GuidedManual {
+            title: "Shared Host MCP".into(),
+            steps: vec!["Open settings".into(), "Paste snippet".into()],
+            command_args: vec!["C:\\ModelRelay\\modelrelay.exe".into(), "mcp".into()],
+            snippet_json: Some("{\"command\":\"modelrelay.exe\"}".into()),
+            cli_command: Some("host-cli mcp add modelrelay".into()),
+            verify_hint: Some("Check status".into()),
+        }),
+        duplicate_mcp_advisory: None,
     });
     for (w, h) in viewports {
         run_at_viewport(&mut state, w, h);

@@ -7,7 +7,7 @@ use crate::{
     state::{AppState, HashTarget, McpOwnerChoice, UiAction, WorkerCommand},
     theme::Palette,
     views::settings::render_guided_manual_card,
-    widgets::{self, ButtonTone},
+    widgets::{self, ButtonTone, ModalSize, ModalTone},
 };
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui};
 use modelrelay_ops::{
@@ -647,13 +647,59 @@ fn render_step3(
             ui.add_space(6.0);
             ui.label(RichText::new(msg).color(if ok { pal.running } else { pal.error }));
         }
-        if let Some(ref prev) = state.setup.step3_preview
-            && let IntegrationDelivery::GuidedManual(ref mode) = prev.delivery
-        {
-            ui.add_space(8.0);
-            render_guided_manual_card(ctx, ui, mode, pal);
-        }
     });
+
+    // Show guided manual host instructions in a centered responsive modal instead of expanding inline.
+    if let Some(prev) = state.setup.step3_preview.clone()
+        && let IntegrationDelivery::GuidedManual(mode) = prev.delivery
+    {
+        let should_close = widgets::modal_dialog(
+            ctx,
+            "setup_guided_manual_modal",
+            ModalSize::Medium,
+            ModalTone::Accent,
+            pal,
+            |ui, layout, close| {
+                widgets::modal_header(
+                    ui,
+                    "Guided Integration Setup",
+                    ModalTone::Accent,
+                    pal,
+                    close,
+                    |ui| {
+                        ui.add_space(6.0);
+                        widgets::status_pill(ui, &prev.plugin, pal.accent, false, pal);
+                    },
+                );
+                ui.add_space(6.0);
+                let body_h = layout.scroll_height(240.0, 160.0, 420.0);
+                widgets::modal_scroll_body(ui, "setup_guided_manual_scroll", body_h, |ui| {
+                    render_guided_manual_card(ctx, ui, &mode, pal);
+                });
+                widgets::modal_footer(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        if widgets::action_button(
+                            ui,
+                            Icon::Close,
+                            "Close",
+                            ButtonTone::Default,
+                            true,
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            *close = true;
+                        }
+                    },
+                );
+            },
+        );
+        if should_close {
+            state.setup.step3_preview = None;
+        }
+    }
 
     ui.add_space(12.0);
     ui.horizontal(|ui| {

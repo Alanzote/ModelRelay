@@ -564,6 +564,15 @@ impl SettingsState {
         self.pending_plan = None;
     }
 
+    /// Discard unsaved draft edits and restore fields from the last loaded operator config.
+    pub fn revert_to_loaded(&mut self) {
+        if let Some(loaded) = self.loaded.clone() {
+            let can_rollback = self.can_rollback;
+            self.load_from_operator(loaded, can_rollback);
+            self.config_msg = None;
+        }
+    }
+
     /// Enabling remote backend automatically disables and clears local desktop policy.
     pub fn set_allow_remote_backend(&mut self, allow: bool) {
         self.allow_remote_backend = allow;
@@ -1971,8 +1980,8 @@ impl AppState {
                     match result {
                         Ok(plan) => {
                             self.settings.pending_plan = Some(plan);
-                            self.settings.config_msg =
-                                Some((true, "Validated cleanly. Review diff and confirm.".into()));
+                            self.settings.pending_rollback_confirm = false;
+                            self.settings.config_msg = None;
                         }
                         Err(e) => {
                             self.settings.pending_plan = None;
@@ -2049,14 +2058,18 @@ impl AppState {
                                     Some(PendingIntegrationConfirm {
                                         action,
                                         options,
-                                        preview: preview.clone(),
+                                        preview,
                                     });
+                                self.settings.integration_preview = None;
+                            } else {
+                                self.settings.pending_integration_confirm = None;
+                                self.settings.integration_preview = Some(preview);
                             }
-                            self.settings.integration_preview = Some(preview);
                             self.settings.integration_msg = None;
                         }
                         Err(e) => {
                             self.settings.pending_integration_confirm = None;
+                            self.settings.integration_preview = None;
                             self.settings.integration_msg = Some((false, e));
                         }
                     }
@@ -2064,6 +2077,7 @@ impl AppState {
             }
             WorkerEvent::IntegrationCommitted(res) => {
                 self.settings.pending_integration_confirm = None;
+                self.settings.integration_preview = None;
                 match res {
                     Ok(msg) => {
                         self.settings.integration_msg = Some((true, msg));

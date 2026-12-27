@@ -1013,6 +1013,272 @@ pub fn modal_footer(ui: &mut Ui, left: impl FnOnce(&mut Ui), right_rtl: impl FnO
     });
 }
 
+// ── Reusable Unified Line Diff Viewer ─────────────────────────────────────────
+
+/// Summary line counts for a unified text diff.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiffCounts {
+    pub added: usize,
+    pub removed: usize,
+}
+
+impl DiffCounts {
+    pub fn is_empty(self) -> bool {
+        self.added == 0 && self.removed == 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiffRow<'a> {
+    Context(&'a str),
+    Added(&'a str),
+    Removed(&'a str),
+    Collapsed(usize),
+}
+
+/// Compute a compact unified line diff with `context_radius` lines of surrounding
+/// context around each changed hunk.
+fn compute_line_diff<'a>(
+    old_text: Option<&'a str>,
+    new_text: Option<&'a str>,
+    context_radius: usize,
+) -> (Vec<DiffRow<'a>>, DiffCounts) {
+    let mut raw: Vec<DiffRow<'a>> = Vec::new();
+    let mut counts = DiffCounts::default();
+
+    match (old_text, new_text) {
+        (None, None) => return (raw, counts),
+        (None, Some(new_s)) => {
+            for line in new_s.lines() {
+                raw.push(DiffRow::Added(line));
+                counts.added += 1;
+            }
+            return (raw, counts);
+        }
+        (Some(old_s), None) => {
+            for line in old_s.lines() {
+                raw.push(DiffRow::Removed(line));
+                counts.removed += 1;
+            }
+            return (raw, counts);
+        }
+        (Some(old_s), Some(new_s)) => {
+            if old_s == new_s {
+                return (raw, counts);
+            }
+            let a: Vec<&str> = old_s.lines().collect();
+            let b: Vec<&str> = new_s.lines().collect();
+
+            // Strip common prefix & suffix to keep LCS table minimal.
+            let mut prefix = 0;
+            while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
+                prefix += 1;
+            }
+            let mut suffix = 0;
+            while suffix + prefix < a.len()
+                && suffix + prefix < b.len()
+                && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
+            {
+                suffix += 1;
+            }
+
+            for line in &a[..prefix] {
+                raw.push(DiffRow::Context(line));
+            }
+
+            let mid_a = &a[prefix..a.len() - suffix];
+            let mid_b = &b[prefix..b.len() - suffix];
+            if mid_a.len().saturating_mul(mid_b.len()) <= 250_000 {
+                let m = mid_a.len();
+                let n = mid_b.len();
+                let stride = n + 1;
+                let mut dp = vec![0u32; (m + 1) * stride];
+                for i in (0..m).rev() {
+                    for j in (0..n).rev() {
+                        dp[i * stride + j] = if mid_a[i] == mid_b[j] {
+                            dp[(i + 1) * stride + (j + 1)] + 1
+                        } else {
+                            dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
+                        };
+                    }
+                }
+                let (mut i, mut j) = (0, 0);
+                while i < m && j < n {
+                    if mid_a[i] == mid_b[j] {
+                        raw.push(DiffRow::Context(mid_a[i]));
+                        i += 1;
+                        j += 1;
+                    } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
+                        raw.push(DiffRow::Removed(mid_a[i]));
+                        counts.removed += 1;
+                        i += 1;
+                    } else {
+                        raw.push(DiffRow::Added(mid_b[j]));
+                        counts.added += 1;
+                        j += 1;
+                    }
+                }
+                while i < m {
+                    raw.push(DiffRow::Removed(mid_a[i]));
+                    counts.removed += 1;
+                    i += 1;
+                }
+                while j < n {
+                    raw.push(DiffRow::Added(mid_b[j]));
+                    counts.added += 1;
+                    j += 1;
+                }
+            } else {
+                for line in mid_a {
+                    raw.push(DiffRow::Removed(line));
+                    counts.removed += 1;
+                }
+                for line in mid_b {
+                    raw.push(DiffRow::Added(line));
+                    counts.added += 1;
+                }
+            }
+
+            for line in &a[a.len() - suffix..] {
+                raw.push(DiffRow::Context(line));
+            }
+        }
+    }
+
+    if counts.is_empty() {
+        return (Vec::new(), counts);
+    }
+
+    // Mark lines within `context_radius` of any change.
+    let len = raw.len();
+    let mut keep = vec![false; len];
+    for (idx, row) in raw.iter().enumerate() {
+        if matches!(row, DiffRow::Added(_) | DiffRow::Removed(_)) {
+            let lo = idx.saturating_sub(context_radius);
+            let hi = (idx + context_radius + 1).min(len);
+            for flag in &mut keep[lo..hi] {
+                *flag = true;
+            }
+        }
+    }
+
+    // Collapse consecutive skipped context lines (avoid collapsing a single line).
+    let mut out = Vec::with_capacity(len);
+    let mut idx = 0;
+    while idx < len {
+        if keep[idx] {
+            out.push(raw[idx]);
+            idx += 1;
+        } else {
+            let start = idx;
+            while idx < len && !keep[idx] {
+                idx += 1;
+            }
+            let skipped = idx - start;
+            if skipped == 1 {
+                out.push(raw[start]);
+            } else {
+                out.push(DiffRow::Collapsed(skipped));
+            }
+        }
+    }
+
+    (out, counts)
+}
+
+/// Compute line-level addition/removal counts without rendering.
+pub fn diff_counts(old_text: Option<&str>, new_text: Option<&str>) -> DiffCounts {
+    compute_line_diff(old_text, new_text, 3).1
+}
+
+/// Render a color-coded unified line diff inside a bordered monospace frame.
+/// Returns the computed `(added, removed)` line counts.
+pub fn text_diff_view(
+    ui: &mut Ui,
+    old_text: Option<&str>,
+    new_text: Option<&str>,
+    pal: &Palette,
+) -> DiffCounts {
+    let (rows, counts) = compute_line_diff(old_text, new_text, 3);
+    Frame::new()
+        .fill(pal.bg_inset)
+        .stroke(Stroke::new(1.0, pal.border_soft))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 1.0;
+            if rows.is_empty() {
+                ui.label(
+                    RichText::new("No text differences.")
+                        .color(pal.text_muted)
+                        .size(12.0),
+                );
+                return;
+            }
+            for row in rows {
+                match row {
+                    DiffRow::Added(line) => {
+                        Frame::new()
+                            .fill(pal.tint(pal.running, 22))
+                            .inner_margin(Margin::symmetric(4, 1))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(format!("+ {line}"))
+                                        .monospace()
+                                        .color(pal.running)
+                                        .size(11.5),
+                                );
+                            });
+                    }
+                    DiffRow::Removed(line) => {
+                        Frame::new()
+                            .fill(pal.tint(pal.error, 22))
+                            .inner_margin(Margin::symmetric(4, 1))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(format!("- {line}"))
+                                        .monospace()
+                                        .color(pal.error)
+                                        .size(11.5),
+                                );
+                            });
+                    }
+                    DiffRow::Context(line) => {
+                        Frame::new()
+                            .inner_margin(Margin::symmetric(4, 1))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(format!("  {line}"))
+                                        .monospace()
+                                        .color(pal.text_muted)
+                                        .size(11.5),
+                                );
+                            });
+                    }
+                    DiffRow::Collapsed(skipped) => {
+                        Frame::new()
+                            .fill(pal.bg_chrome)
+                            .inner_margin(Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(format!("··· {skipped} unchanged lines ···"))
+                                        .monospace()
+                                        .color(pal.text_muted)
+                                        .size(10.5),
+                                );
+                            });
+                    }
+                }
+            }
+        });
+    counts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1043,5 +1309,59 @@ mod tests {
         assert!(tiny_wide.width <= tiny_vp.x - 32.0);
         let tiny_scroll = tiny_wide.scroll_height(270.0, 160.0, 440.0);
         assert!(tiny_scroll >= 80.0 && tiny_scroll <= tiny_vp.y - 160.0);
+    }
+
+    #[test]
+    fn line_diff_tracks_changes_and_collapses_unchanged_runs() {
+        // Identical files produce an empty diff.
+        let (rows, counts) = compute_line_diff(Some("a\nb\nc\n"), Some("a\nb\nc\n"), 2);
+        assert!(rows.is_empty());
+        assert!(counts.is_empty());
+
+        // Single changed line in the middle collapses far-away unchanged lines.
+        let old = (1..=15)
+            .map(|i| format!("line-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let new = (1..=15)
+            .map(|i| {
+                if i == 8 {
+                    "line-8-updated".into()
+                } else {
+                    format!("line-{i}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (rows, counts) = compute_line_diff(Some(&old), Some(&new), 2);
+        assert_eq!(
+            counts,
+            DiffCounts {
+                added: 1,
+                removed: 1
+            }
+        );
+        assert!(matches!(rows.first(), Some(DiffRow::Collapsed(5))));
+        assert!(matches!(rows.last(), Some(DiffRow::Collapsed(5))));
+        assert!(rows.contains(&DiffRow::Removed("line-8")));
+        assert!(rows.contains(&DiffRow::Added("line-8-updated")));
+
+        // New file and full deletion report exact counts.
+        let (_, added_only) = compute_line_diff(None, Some("one\ntwo\n"), 2);
+        assert_eq!(
+            added_only,
+            DiffCounts {
+                added: 2,
+                removed: 0
+            }
+        );
+        let (_, removed_only) = compute_line_diff(Some("one\ntwo\nthree\n"), None, 2);
+        assert_eq!(
+            removed_only,
+            DiffCounts {
+                added: 0,
+                removed: 3
+            }
+        );
     }
 }
