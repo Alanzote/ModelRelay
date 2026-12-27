@@ -44,86 +44,138 @@ pub fn render_settings(
         port_changed: None,
     };
 
-    // Header row: fixed-height single-line title + right-aligned actions, full-width subtitle below.
-    widgets::header_row(ui, |ui| {
-        ui.label(
-            RichText::new("Settings")
-                .color(pal.text_primary)
-                .strong()
-                .size(18.0),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_button(ui, Icon::Refresh, "Reload settings", true, 28.0, pal).clicked()
-            {
-                state.settings.dirty = false;
-                actions.push(UiAction::Enqueue(WorkerCommand::LoadSettingsData));
-            }
-            if widgets::action_button(
-                ui,
-                Icon::Wand,
-                "Setup Wizard",
-                ButtonTone::Default,
-                true,
-                pal,
-            )
-            .on_hover_text("Re-run the guided 4-step initial setup wizard")
-            .clicked()
-            {
-                actions.push(UiAction::OpenSetupWizard);
-            }
-        });
-    });
-    ui.label(
-        RichText::new(
-            "Manage appearance, hardware profiles, backend connection, integrations, and approved plugins.",
+    // 1. Static Header: title, subtitle, quick actions, and sub-tab bar (pinned at top).
+    egui::TopBottomPanel::top("mr_settings_header")
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(
+            Frame::new()
+                .fill(pal.bg_canvas)
+                .inner_margin(Margin {
+                    left: 20,
+                    right: 20,
+                    top: 16,
+                    bottom: 0,
+                }),
         )
-        .color(pal.text_muted)
-        .size(12.0),
-    );
+        .show_inside(ui, |ui| {
+            widgets::header_row(ui, |ui| {
+                ui.label(
+                    RichText::new("Settings")
+                        .color(pal.text_primary)
+                        .strong()
+                        .size(18.0),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::icon_button(ui, Icon::Refresh, "Reload settings", true, 28.0, pal)
+                        .clicked()
+                    {
+                        state.settings.dirty = false;
+                        actions.push(UiAction::Enqueue(WorkerCommand::LoadSettingsData));
+                    }
+                    if widgets::action_button(
+                        ui,
+                        Icon::Wand,
+                        "Setup Wizard",
+                        ButtonTone::Default,
+                        true,
+                        pal,
+                    )
+                    .on_hover_text("Re-run the guided 4-step initial setup wizard")
+                    .clicked()
+                    {
+                        actions.push(UiAction::OpenSetupWizard);
+                    }
+                });
+            });
+            ui.label(
+                RichText::new(
+                    "Manage appearance, hardware profiles, backend connection, integrations, and approved plugins.",
+                )
+                .color(pal.text_muted)
+                .size(12.0),
+            );
 
-    ui.add_space(10.0);
+            ui.add_space(10.0);
 
-    // Icon underline sub-tab bar
-    ui.horizontal(|ui| {
-        for (sec, icon) in [
-            (SettingsSectionTab::RelayProfiles, Icon::Sliders),
-            (SettingsSectionTab::BackendDesktop, Icon::Server),
-            (SettingsSectionTab::Integrations, Icon::Plug),
-            (SettingsSectionTab::PluginsPins, Icon::Shield),
-        ] {
-            if widgets::underline_tab(ui, icon, sec.label(), state.settings.section == sec, pal)
-                .clicked()
-            {
-                state.settings.section = sec;
-            }
-        }
-    });
-    ui.separator();
-    ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                for (sec, icon) in [
+                    (SettingsSectionTab::RelayProfiles, Icon::Sliders),
+                    (SettingsSectionTab::BackendDesktop, Icon::Server),
+                    (SettingsSectionTab::Integrations, Icon::Plug),
+                    (SettingsSectionTab::PluginsPins, Icon::Shield),
+                ] {
+                    if widgets::underline_tab(
+                        ui,
+                        icon,
+                        sec.label(),
+                        state.settings.section == sec,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        state.settings.section = sec;
+                    }
+                }
+            });
+            let sep_rect = ui.max_rect();
+            ui.painter().hline(
+                (sep_rect.left() - 20.0)..=(sep_rect.right() + 20.0),
+                ui.cursor().top(),
+                Stroke::new(1.0, pal.border),
+            );
+        });
 
-    match state.settings.section {
-        SettingsSectionTab::RelayProfiles => {
-            render_relay_profiles(ui, state, pal, &mut out);
-        }
-        SettingsSectionTab::BackendDesktop => {
-            render_backend_desktop(ui, state, pal, picker, actions);
-        }
-        SettingsSectionTab::Integrations => {
-            render_integrations(ui, state, pal, picker, actions);
-        }
-        SettingsSectionTab::PluginsPins => {
-            render_plugins_pins(ui, state, pal, actions);
-        }
-    }
+    // 2. Static Footer: Save & Rollback bar (pinned at bottom across all Settings sub-tabs).
+    egui::TopBottomPanel::bottom("mr_settings_footer")
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(
+            Frame::new()
+                .fill(pal.bg_chrome)
+                .inner_margin(Margin::symmetric(20, 10)),
+        )
+        .show_inside(ui, |ui| {
+            let panel_rect = ui.max_rect();
+            ui.painter().hline(
+                (panel_rect.left() - 20.0)..=(panel_rect.right() + 20.0),
+                panel_rect.top() - 10.0,
+                Stroke::new(1.0, pal.border),
+            );
+            render_config_apply_footer(ui, state, pal, actions);
+        });
 
-    // Safe Apply & 1-Step Rollback Footer (for Sections 1 & 2)
-    if matches!(
-        state.settings.section,
-        SettingsSectionTab::RelayProfiles | SettingsSectionTab::BackendDesktop
-    ) {
-        ui.add_space(12.0);
-        render_config_apply_footer(ui, state, pal, actions);
-    }
+    // 3. Scrollable Middle: active sub-tab options only.
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(pal.bg_canvas))
+        .show_inside(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("mr_settings_options_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::new()
+                        .inner_margin(Margin {
+                            left: 20,
+                            right: 20,
+                            top: 14,
+                            bottom: 16,
+                        })
+                        .show(ui, |ui| match state.settings.section {
+                            SettingsSectionTab::RelayProfiles => {
+                                render_relay_profiles(ui, state, pal, &mut out);
+                            }
+                            SettingsSectionTab::BackendDesktop => {
+                                render_backend_desktop(ui, state, pal, picker, actions);
+                            }
+                            SettingsSectionTab::Integrations => {
+                                render_integrations(ui, state, pal, picker, actions);
+                            }
+                            SettingsSectionTab::PluginsPins => {
+                                render_plugins_pins(ui, state, pal, actions);
+                            }
+                        });
+                });
+        });
 
     // Centered viewport-responsive modals (same pattern as Projects tab).
     render_config_plan_modal(ctx, state, pal, actions);
@@ -1816,92 +1868,93 @@ fn render_config_apply_footer(
     pal: &Palette,
     actions: &mut Vec<UiAction>,
 ) {
-    widgets::card(ui, pal, |ui| {
-        widgets::header_row(ui, |ui| {
-            ui.label(
-                RichText::new("Save & Rollback")
-                    .color(pal.text_primary)
-                    .strong()
-                    .size(14.0),
-            );
-            if state.settings.dirty {
-                widgets::status_pill(ui, "Unsaved changes", pal.pending, false, pal);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::action_button(
-                    ui,
-                    Icon::Eye,
-                    "Validate & Review…",
-                    if state.settings.dirty {
-                        ButtonTone::Primary
-                    } else {
-                        ButtonTone::Default
-                    },
-                    true,
-                    pal,
-                )
-                .clicked()
-                {
-                    match state.settings.build_draft() {
-                        Ok((relay, desktop)) => {
-                            actions.push(UiAction::Enqueue(WorkerCommand::PlanConfig {
-                                relay,
-                                allow_remote_backend: state.settings.allow_remote_backend,
-                                desktop,
-                                for_setup: false,
-                            }));
-                        }
-                        Err(e) => {
-                            state.settings.config_msg = Some((false, e));
-                        }
+    widgets::header_row(ui, |ui| {
+        ui.label(
+            RichText::new("Save & Rollback")
+                .color(pal.text_primary)
+                .strong()
+                .size(13.5),
+        );
+        if state.settings.dirty {
+            widgets::status_pill(ui, "Unsaved changes", pal.pending, false, pal);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::action_button(
+                ui,
+                Icon::Eye,
+                "Validate & Review…",
+                if state.settings.dirty {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Default
+                },
+                true,
+                pal,
+            )
+            .clicked()
+            {
+                match state.settings.build_draft() {
+                    Ok((relay, desktop)) => {
+                        actions.push(UiAction::Enqueue(WorkerCommand::PlanConfig {
+                            relay,
+                            allow_remote_backend: state.settings.allow_remote_backend,
+                            desktop,
+                            for_setup: false,
+                        }));
+                    }
+                    Err(e) => {
+                        state.settings.config_msg = Some((false, e));
                     }
                 }
-                if widgets::action_button(
-                    ui,
-                    Icon::Rollback,
-                    "Revert",
-                    ButtonTone::Default,
-                    state.settings.dirty && state.settings.loaded.is_some(),
-                    pal,
-                )
-                .on_hover_text("Discard unsaved edits and restore the last saved configuration")
-                .clicked()
-                {
-                    state.settings.revert_to_loaded();
-                }
-                if widgets::action_button(
-                    ui,
-                    Icon::Rollback,
-                    "Rollback…",
-                    ButtonTone::Default,
-                    state.can_rollback_config(),
-                    pal,
-                )
-                .on_hover_text("Restore the previous backed-up configuration")
-                .clicked()
-                {
-                    state.settings.pending_rollback_confirm = true;
-                }
-            });
+            }
+            if widgets::action_button(
+                ui,
+                Icon::Rollback,
+                "Revert",
+                ButtonTone::Default,
+                state.settings.dirty && state.settings.loaded.is_some(),
+                pal,
+            )
+            .on_hover_text("Discard unsaved edits and restore the last saved configuration")
+            .clicked()
+            {
+                state.settings.revert_to_loaded();
+            }
+            if widgets::action_button(
+                ui,
+                Icon::Rollback,
+                "Rollback…",
+                ButtonTone::Default,
+                state.can_rollback_config(),
+                pal,
+            )
+            .on_hover_text("Restore the previous backed-up configuration")
+            .clicked()
+            {
+                state.settings.pending_rollback_confirm = true;
+            }
         });
+    });
+
+    if let Some((ok, ref msg)) = state.settings.config_msg {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(msg)
+                .color(if ok { pal.running } else { pal.error })
+                .size(12.0),
+        );
+    } else if let ConfigApplyMode::Disabled(reason) = state.config_apply_mode() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(reason).color(pal.pending).size(12.0));
+    } else {
         ui.label(
             RichText::new(
                 "Changes are validated, diffed, and backed up automatically before being applied.",
             )
             .color(pal.text_muted)
-            .size(12.0),
+            .size(11.5),
         );
-
-        if let Some((ok, ref msg)) = state.settings.config_msg {
-            ui.add_space(6.0);
-            ui.label(RichText::new(msg).color(if ok { pal.running } else { pal.error }));
-        }
-
-        if let ConfigApplyMode::Disabled(reason) = state.config_apply_mode() {
-            ui.add_space(4.0);
-            ui.label(RichText::new(reason).color(pal.pending).size(12.0));
-        }
-    });
+    }
 }
 
 // ── Viewport-Responsive Settings Modals ───────────────────────────────────────

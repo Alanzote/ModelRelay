@@ -285,13 +285,27 @@ pub fn render_main_window(
             });
     }
 
+    let is_settings_tab = !state.setup.active && state.active_tab == Tab::Settings;
+    let central_margin = if is_settings_tab {
+        Margin::ZERO
+    } else {
+        Margin::symmetric(20, 16)
+    };
+
     egui::CentralPanel::default()
         .frame(
             Frame::new()
                 .fill(pal.bg_canvas)
-                .inner_margin(Margin::symmetric(20, 16)),
+                .inner_margin(central_margin),
         )
         .show(ctx, |ui| {
+            if is_settings_tab {
+                let s_out =
+                    settings::render_settings(ctx, ui, state, &pal, picker, &mut out.actions);
+                out.theme_changed = s_out.theme_changed;
+                out.port_changed = s_out.port_changed;
+                return;
+            }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if state.setup.active {
                     setup::render_setup_wizard(ctx, ui, state, &pal, picker, &mut out.actions);
@@ -304,18 +318,7 @@ pub fn render_main_window(
                     Tab::Projects => {
                         projects::render_projects(ui, state, &pal, picker, &mut out.actions);
                     }
-                    Tab::Settings => {
-                        let s_out = settings::render_settings(
-                            ctx,
-                            ui,
-                            state,
-                            &pal,
-                            picker,
-                            &mut out.actions,
-                        );
-                        out.theme_changed = s_out.theme_changed;
-                        out.port_changed = s_out.port_changed;
-                    }
+                    Tab::Settings => unreachable!(),
                     Tab::Diagnostics => {
                         diagnostics::render_diagnostics(ui, state, &pal, picker, &mut out.actions);
                     }
