@@ -40,15 +40,29 @@ pub fn render_popover(ctx: &egui::Context, state: &AppState, dark: bool) -> Popo
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 4.0;
 
-                // Header row: Brand, status pill, and Refresh.
+                // Header row: Brand, version, status pill, and Refresh.
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("ModelRelay")
                             .color(pal.text_primary)
                             .strong()
                             .size(14.5),
-                    );
-                    ui.add_space(4.0);
+                    )
+                    .on_hover_text(format!(
+                        "ModelRelay {}",
+                        modelrelay_core::version::BUILD_VERSION
+                    ));
+                    ui.label(
+                        RichText::new(format!("v{}", modelrelay_core::version::VERSION))
+                            .monospace()
+                            .color(pal.text_muted)
+                            .size(10.5),
+                    )
+                    .on_hover_text(format!(
+                        "ModelRelay {}",
+                        modelrelay_core::version::BUILD_VERSION
+                    ));
+                    ui.add_space(2.0);
                     widgets::status_pill(
                         ui,
                         short_pill_label(&summary.label),

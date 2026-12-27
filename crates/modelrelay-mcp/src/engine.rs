@@ -167,7 +167,7 @@ pub type AgentResult<T> = std::result::Result<T, AgentError>;
 #[derive(Serialize)]
 pub struct ErrorPayload<'a> {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     pub code: &'static str,
     pub next: &'static str,
     pub unevaluated: [&'static str; 1],
@@ -299,7 +299,7 @@ pub struct AppliedProjectSettingsSummary {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectSettingsProposeResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     pub action: &'static str,
     pub next: &'static str,
     pub next_hint: &'static str,
@@ -311,7 +311,7 @@ pub struct ProjectSettingsProposeResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectSettingsApplyResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     pub action: &'static str,
     pub next: &'static str,
     pub next_hint: &'static str,
@@ -366,7 +366,7 @@ pub struct WorkflowPlan {
 #[serde(rename_all = "camelCase")]
 pub struct EmptyStatusResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     pub state: &'static str,
     pub active_batch: Option<String>,
     pub store_clear: bool,
@@ -385,7 +385,7 @@ pub struct EmptyStatusResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ActiveStatusResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     #[serde(flatten)]
     pub summary: BatchSummary,
     pub capacity: CapacitySnapshot,
@@ -407,7 +407,7 @@ pub enum StatusResponse {
 #[serde(rename_all = "camelCase")]
 pub struct PlanValidationResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     pub validated: bool,
     pub batch: String,
     pub binding: String,
@@ -425,7 +425,7 @@ pub struct PlanValidationResponse {
 #[serde(rename_all = "camelCase")]
 pub struct PlanFrozenResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     #[serde(flatten)]
     pub summary: BatchSummary,
     pub workflow: WorkflowPlan,
@@ -478,7 +478,7 @@ pub struct ActivatedAssignment {
 #[serde(rename_all = "camelCase")]
 pub struct WaveActivationResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     #[serde(flatten)]
     pub summary: BatchSummary,
     pub wave_size: usize,
@@ -494,7 +494,7 @@ pub struct WaveActivationResponse {
 #[serde(rename_all = "camelCase")]
 pub struct TaskInfoResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     pub assignment: String,
     pub state: &'static str,
     pub activated: u64,
@@ -512,7 +512,7 @@ pub struct TaskInfoResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ProgressResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     #[serde(flatten)]
     pub summary: BatchSummary,
     pub findings: Vec<Finding>,
@@ -522,7 +522,7 @@ pub struct ProgressResponse {
 #[serde(rename_all = "camelCase")]
 pub struct SubmitAcceptedResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     pub assignment: String,
     pub state: &'static str,
     pub next: &'static str,
@@ -533,7 +533,7 @@ pub struct SubmitAcceptedResponse {
 #[serde(rename_all = "camelCase")]
 pub struct SubmitRejectedResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     #[serde(flatten)]
     pub summary: BatchSummary,
     pub findings: Vec<Finding>,
@@ -552,7 +552,7 @@ pub enum SubmitResponse {
 #[serde(rename_all = "camelCase")]
 pub struct SyncWorktreeResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     pub assignment: String,
     pub worktree: String,
     pub synced_paths: Vec<String>,
@@ -563,7 +563,7 @@ pub struct SyncWorktreeResponse {
 #[serde(rename_all = "camelCase")]
 pub struct SettleResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     #[serde(flatten)]
     pub summary: BatchSummary,
     pub findings: Vec<Finding>,
@@ -711,7 +711,7 @@ pub struct DiffResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ReviewResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     #[serde(flatten)]
     pub summary: BatchSummary,
     pub acceptance: Option<Approval>,
@@ -730,7 +730,7 @@ pub struct ReviewResponse {
 #[serde(rename_all = "camelCase")]
 pub struct CloseResponse {
     pub ok: bool,
-    pub schema: &'static str,
+    pub schema: u32,
     #[serde(flatten)]
     pub summary: BatchSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1429,7 +1429,8 @@ fn inline_brief(s: &State, i: usize, main_repo: &Path) -> String {
     };
     let mut lines = vec![
         format!(
-            "1) Load modelrelay-developer skill and verify full SHA256 {hash}. 2) Emit exact standalone READY line: READY v3.4 {reference} developer {route} {}. 3) Start work immediately using the frozen task below (use mr_submit action \"resume\" only after context loss). On success call mr_submit (action \"submit\") once and stop; on blocker stop immediately and return FAILED {reference} without writing or submitting. Never settle.",
+            "1) Load modelrelay-developer skill and verify full SHA256 {hash}. 2) Emit exact standalone READY line: READY {} {reference} developer {route} {}. 3) Start work immediately using the frozen task below (use mr_submit action \"resume\" only after context loss). On success call mr_submit (action \"submit\") once and stop; on blocker stop immediately and return FAILED {reference} without writing or submitting. Never settle.",
+            modelrelay_skills::VERSION,
             &hash[..8]
         ),
         format!("Objective: {}", t.objective),
@@ -1493,7 +1494,8 @@ fn build_research_routing(
     if tasks == 1 {
         let arch_hash = skills.as_ref().map(|s| s.architect.clone());
         let short = arch_hash.as_deref().map(|h| &h[..8]).unwrap_or("<HASH8>");
-        let ready_line = Some(format!("READY v3.4 R/1 architect {leaf_route} {short}"));
+        let ver = modelrelay_skills::VERSION;
+        let ready_line = Some(format!("READY {ver} R/1 architect {leaf_route} {short}"));
         ResearchRouting {
             mode: "direct",
             role: "architect",
@@ -1513,7 +1515,8 @@ fn build_research_routing(
         let arch_hash = skills.as_ref().map(|s| s.architect.clone());
         let coord_short = coord_hash.as_deref().map(|h| &h[..8]).unwrap_or("<HASH8>");
         let coord_route = role_routes.research.coordinator.clone();
-        let ready = format!("READY v3.4 R/C/1 coordinator {coord_route} {coord_short}");
+        let ver = modelrelay_skills::VERSION;
+        let ready = format!("READY {ver} R/C/1 coordinator {coord_route} {coord_short}");
         let brief = format!(
             "1) Load modelrelay-coordinator skill and verify full SHA256 {}. 2) Emit exact standalone READY line: {ready}. 3) Serialize {tasks} read-only research leaves sequentially using modelrelay-architect (SHA256 {}) on route {leaf_route}; require external scratch for large outputs and return concise findings to root.",
             coord_hash.as_deref().unwrap_or("<COORDINATOR_SHA256>"),
@@ -1561,13 +1564,14 @@ fn build_workflow_plan(ctx: &Context, plan: &Plan, prefer_direct: bool) -> Workf
         let coord_hash = skills.map(|s| s.coordinator);
         let short = coord_hash.as_deref().map(|h| &h[..8]).unwrap_or("<HASH8>");
         let coord_route = role_routes.coordinator;
+        let ver = modelrelay_skills::VERSION;
         let ready = format!(
-            "READY v3.4 {}/C/1 coordinator {coord_route} {short}",
+            "READY {ver} {}/C/1 coordinator {coord_route} {short}",
             plan.batch
         );
         let project_display = ctx.project.to_string_lossy();
         let brief = format!(
-            "Authorized ModelRelay v3.4 Implementation Coordinator assignment for repository {project_display}, batch {} ({} tasks). ModelRelay MCP tools (mr_status, mr_activate_wave, mr_settle, mr_close) are provided by the local `modelrelay` MCP server (via Code Mode `tools.modelrelay.*` / `search` or direct MCP calls). Steps: 1) Load modelrelay-coordinator skill in this repository and verify full SHA256 {}. 2) Emit exact standalone READY line: {ready}. 3) Call mr_activate_wave({{ project: \"{project_display}\", batch: \"{}\", coordinator: true, permit_dir: \"<private-dir-outside-repo>\", brief_file: true }}) alongside platform capability discovery, then dispatch each assignment verbatim and settle via mr_settle. Keep permits strictly private via permit_dir/permit_file. Return DONE {} when verified or escalate on blocker.",
+            "Authorized ModelRelay {ver} Implementation Coordinator assignment for repository {project_display}, batch {} ({} tasks). ModelRelay MCP tools (mr_status, mr_activate_wave, mr_settle, mr_close) are provided by the local `modelrelay` MCP server (via Code Mode `tools.modelrelay.*` / `search` or direct MCP calls). Steps: 1) Load modelrelay-coordinator skill in this repository and verify full SHA256 {}. 2) Emit exact standalone READY line: {ready}. 3) Call mr_activate_wave({{ project: \"{project_display}\", batch: \"{}\", coordinator: true, permit_dir: \"<private-dir-outside-repo>\", brief_file: true }}) alongside platform capability discovery, then dispatch each assignment verbatim and settle via mr_settle. Keep permits strictly private via permit_dir/permit_file. Return DONE {} when verified or escalate on blocker.",
             plan.batch,
             plan.tasks.len(),
             coord_hash.as_deref().unwrap_or("<COORDINATOR_SHA256>"),
@@ -1913,7 +1917,7 @@ pub fn plan(
         issues.push(
             ValidationIssue::error(
                 "schema",
-                "plan requires schema == \"v3-alpha\", valid batch identifier, and non-empty tasks",
+                "plan requires schema == 1, valid batch identifier, and non-empty tasks",
             )
             .with_hint("provide a valid typed plan object to mr_plan"),
         );
@@ -2312,7 +2316,6 @@ fn reserve_one(
     let permit = issue_permit()?;
     let assign_worktree = use_worktree && !t.read_only;
     s.records.push(Record {
-        v31: false,
         skill_hash: skill_hash.to_owned(),
         allow_pair: slots == 2 || t.route_override.is_some(),
         reader_seal: t
@@ -4717,7 +4720,7 @@ mod tests {
             route_override: None,
         };
         let p = Plan {
-            schema: SCHEMA.into(),
+            schema: SCHEMA,
             batch: "W1".into(),
             baseline: head.clone(),
             protected: vec!["base.txt".into()],
@@ -4998,7 +5001,7 @@ mod tests {
 
         // 1. T2 declaring `create` on a file already created by T1 (even with `needs: []`) is rejected with actionable detail.
         let bad_plan = Plan {
-            schema: SCHEMA.into(),
+            schema: SCHEMA,
             batch: "C1".into(),
             baseline: head.clone(),
             protected: vec![],
@@ -5022,7 +5025,7 @@ mod tests {
         // 2. T1 creates new.txt (needs: []) + modifies base.txt; T2 depends on T1 & modifies new.txt;
         //    T3 depends ONLY on T2 (transitively on T1!) & modifies base.txt + new.txt.
         let good_plan = Plan {
-            schema: SCHEMA.into(),
+            schema: SCHEMA,
             batch: "C1".into(),
             baseline: head,
             protected: vec![],
@@ -5301,7 +5304,7 @@ mod tests {
             route_override: None,
         };
         let p = Plan {
-            schema: SCHEMA.into(),
+            schema: SCHEMA,
             batch: "PS1".into(),
             baseline: head.clone(),
             protected: vec![], // intentionally empty — inherited from .modelrelay/project.json!

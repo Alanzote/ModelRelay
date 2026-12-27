@@ -280,7 +280,7 @@ impl Session {
             .saturating_sub(self.start.elapsed().as_micros());
         let header = SessionHeader {
             schema: 1,
-            relay: env!("CARGO_PKG_VERSION"),
+            relay: crate::version::BUILD_VERSION,
             start_unix_us: epoch,
             detailed: self.detailed,
             logical_cpus: thread::available_parallelism().ok(),

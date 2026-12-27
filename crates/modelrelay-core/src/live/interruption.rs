@@ -73,7 +73,21 @@ fn validate(input: impl Read, header: &str) -> Result<()> {
 
 pub(super) fn init(base: &Path) -> Result<()> {
     logging::init(base)?;
-    event("startup");
+    let mut fields = std::collections::BTreeMap::new();
+    fields.insert(
+        "version".to_owned(),
+        logging::LogValue::Str(crate::version::BUILD_VERSION.to_owned()),
+    );
+    logging::emit_full(
+        LogLevel::Info,
+        "operator",
+        "startup",
+        None,
+        None,
+        None,
+        None,
+        fields,
+    );
     Ok(())
 }
 

@@ -111,7 +111,7 @@ pub struct FailedAttempt {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
-    pub schema: String,
+    pub schema: u32,
     pub batch: String,
     pub baseline: String,
     pub protected: Vec<String>,
@@ -330,8 +330,6 @@ impl Finding {
 
 #[derive(Serialize, Deserialize)]
 pub struct Record {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub v31: bool,
     pub skill_hash: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_pair: bool,
@@ -733,7 +731,7 @@ mod tests {
         };
         let mut s = State {
             plan: Plan {
-                schema: SCHEMA.into(),
+                schema: SCHEMA,
                 batch: "B".into(),
                 tasks: vec![t],
                 baseline: String::new(),
@@ -754,7 +752,6 @@ mod tests {
             prefer_direct: false,
         };
         s.records.push(Record {
-            v31: false,
             skill_hash: hash.clone(),
             allow_pair: false,
             reader_seal: None,
@@ -804,14 +801,13 @@ mod tests {
     }
 
     #[test]
-    fn v32_finding_and_record_roundtrip_preserves_checksum_bytes() {
+    fn finding_and_record_roundtrip_preserves_checksum_bytes() {
         let raw_finding = r#"{"code":"estimate_exceeded","seconds":1799,"severity":"info"}"#;
         let parsed: Finding = serde_json::from_str(raw_finding).unwrap();
         assert_eq!(serde_json::to_string(&parsed).unwrap(), raw_finding);
 
-        let raw_record = r#"{"v31":true,"skill_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","activated":1,"permit_digest":"d","submitted_at":null,"settled_at":null,"progress":[],"submitted":null,"seal":null,"before":{},"after":{},"receipt":null,"changes":[],"findings":[{"code":"estimate_exceeded","seconds":1799,"severity":"info"}],"approved":{},"scratch":""}"#;
+        let raw_record = r#"{"skill_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","activated":1,"permit_digest":"d","submitted_at":null,"settled_at":null,"progress":[],"submitted":null,"seal":null,"before":{},"after":{},"receipt":null,"changes":[],"findings":[{"code":"estimate_exceeded","seconds":1799,"severity":"info"}],"approved":{},"scratch":""}"#;
         let rec: Record = serde_json::from_str(raw_record).unwrap();
-        assert!(rec.v31);
         assert_eq!(serde_json::to_string(&rec).unwrap(), raw_record);
     }
 }

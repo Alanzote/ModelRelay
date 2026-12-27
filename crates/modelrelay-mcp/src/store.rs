@@ -7,9 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const SCHEMA: &str = "v3-alpha";
+pub const SCHEMA: u32 = 1;
 
-/// Read-only inspection result for a project's external `agent-v3` batch store.
+/// Read-only inspection result for a project's external batch store.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum BatchGuard {
@@ -111,7 +111,7 @@ fn resolve_main_repo(project: &Path) -> Result<PathBuf> {
 fn store_dir_for_root(root: &Path) -> Result<PathBuf> {
     let home = env::var_os("MODELRELAY_AGENT_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| env::temp_dir().join("ModelRelay").join("agent-v3"));
+        .unwrap_or_else(|| env::temp_dir().join("ModelRelay").join("batches"));
     require(
         home.is_absolute()
             && !home
@@ -134,7 +134,7 @@ fn store_dir_in(project: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((main_repo, dir))
 }
 
-/// Inspect the target project's external `agent-v3` store without mutating it.
+/// Inspect the target project's external batch store without mutating it.
 /// Resolves linked Git worktrees to the common main repository root, returns `BatchGuard::None`
 /// for non-Git directories, and fails closed (`CorruptOrUnverified`) on interrupted `pending.json`
 /// or corrupted/unverified `current.json`.
@@ -161,7 +161,7 @@ pub fn inspect_active_batch(project: &Path) -> BatchGuard {
         Ok(dir) => dir,
         Err(code) => {
             return BatchGuard::CorruptOrUnverified {
-                reason: format!("unable to resolve agent-v3 store ({code})"),
+                reason: format!("unable to resolve batch store ({code})"),
             };
         }
     };
@@ -169,7 +169,7 @@ pub fn inspect_active_batch(project: &Path) -> BatchGuard {
         Ok(false) => return BatchGuard::None,
         Err(_) => {
             return BatchGuard::CorruptOrUnverified {
-                reason: "unable to inspect agent-v3 store directory".into(),
+                reason: "unable to inspect batch store directory".into(),
             };
         }
         Ok(true) => (),
@@ -177,12 +177,12 @@ pub fn inspect_active_batch(project: &Path) -> BatchGuard {
     match dir.join("pending.json").try_exists() {
         Ok(true) => {
             return BatchGuard::CorruptOrUnverified {
-                reason: "interrupted pending.json in agent-v3 store".into(),
+                reason: "interrupted pending.json in batch store".into(),
             };
         }
         Err(_) => {
             return BatchGuard::CorruptOrUnverified {
-                reason: "unable to inspect pending.json in agent-v3 store".into(),
+                reason: "unable to inspect pending.json in batch store".into(),
             };
         }
         Ok(false) => (),
@@ -205,7 +205,7 @@ pub fn inspect_active_batch(project: &Path) -> BatchGuard {
             }
         }
         Err(code) => BatchGuard::CorruptOrUnverified {
-            reason: format!("agent-v3 store verification failed ({code})"),
+            reason: format!("batch store verification failed ({code})"),
         },
     }
 }
@@ -362,7 +362,7 @@ mod tests {
 
     fn sample_state(repo: &Path, head: &str, closed: bool) -> State {
         let plan = Plan {
-            schema: SCHEMA.into(),
+            schema: SCHEMA,
             batch: "B1".into(),
             baseline: head.into(),
             protected: vec![],

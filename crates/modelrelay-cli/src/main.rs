@@ -485,6 +485,7 @@ mod tests {
 
     fn sample_status(blocked: bool) -> control::Status {
         control::Status {
+            version: modelrelay_core::version::BUILD_VERSION.into(),
             diagnostics: "off".into(),
             run_id: "28532-01dd92430a46816b".into(),
             pid: 28532,

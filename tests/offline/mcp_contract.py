@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 import simulation
-from v33_acceptance import CLI, McpClient, init_repo, make_plan, reader_task, start_capacity_server, writer_task
+from provider_and_mcp_acceptance import CLI, McpClient, init_repo, make_plan, reader_task, start_capacity_server, writer_task
 
 TEST_SKILL_HASH = "a" * 64
 

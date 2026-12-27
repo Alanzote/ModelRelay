@@ -142,6 +142,7 @@ pub struct CapacityReport<'a> {
 
 #[derive(Serialize)]
 pub struct HttpStatusPayload<'a> {
+    pub version: &'static str,
     #[serde(flatten)]
     pub metrics: &'a Metrics,
     pub phase_elapsed_ms: u64,
@@ -750,6 +751,7 @@ impl Scheduler {
 
     pub fn status_payload<'a>(&'a self, m: &'a Metrics) -> HttpStatusPayload<'a> {
         HttpStatusPayload {
+            version: crate::version::BUILD_VERSION,
             metrics: m,
             phase_elapsed_ms: m.phase_elapsed_ms(),
             capacity: self.capacity_report(m),

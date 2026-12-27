@@ -10,6 +10,7 @@ pub mod plugin_host;
 pub mod proxy;
 mod recovery;
 mod scheduler;
+pub mod version;
 use config::{Config, Plugin, registry_all, registry_from_dir};
 pub use config::{Role, Route, executable_hash, sha256};
 use ipc::Session;

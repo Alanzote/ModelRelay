@@ -1,4 +1,4 @@
-"""Independent offline acceptance tests for ModelRelay v3.3 across all 4 pillars:
+"""Independent offline acceptance tests for ModelRelay MCP, backend packaging, provider, and skill plugins:
 1. Unified modelrelay.exe: typed `modelrelay mcp` stdio JSON-RPC 2.0 server (completely replacing legacy `modelrelay-agent` CLI).
 2. LM Studio backend plugin reorganization (`lmstudio-backend`, `lmstudio-observer`, `lmstudio-fixture`, capability `lifecycle`).
 3. Dedicated OpenCode `provider` plugin (provider fragment + MCP server registration + `.opencode/skills`, transactional safety).
@@ -43,7 +43,7 @@ def init_repo(path: Path) -> str:
 
 def make_plan(batch: str, head: str, tasks: list) -> dict:
     return {
-        "schema": "v3-alpha",
+        "schema": 1,
         "batch": batch,
         "baseline": head,
         "protected": ["protected.txt"],
@@ -233,6 +233,10 @@ class Pillar1McpAndAgentFallback(unittest.TestCase):
                 try:
                     init = mcp.request("initialize", {"roots": [{"uri": repo.as_uri()}]})
                     self.assertEqual(init["result"]["serverInfo"]["name"], "modelrelay")
+                    self.assertTrue(
+                        init["result"]["serverInfo"]["version"].startswith("0.1.0"),
+                        init["result"]["serverInfo"]["version"],
+                    )
                     mcp.notify("notifications/initialized")
                     self.assertEqual(mcp.request("ping")["result"], {})
 
@@ -1053,7 +1057,7 @@ fn main() {
         p_manifest = p_dir / "plugin.json"
         p_manifest.write_text(
             json.dumps({
-                "schema": 1, "host": 1, "kind": "provider", "id": "custom-agent",
+                "schema": 1, "host": 1, "kind": "provider", "id": "custom-agent", "version": "0.1.0",
                 "executable": "custom-provider.exe", "min": 1, "max": 1,
                 "capabilities": ["skills_layout"],
             }),
@@ -1062,7 +1066,7 @@ fn main() {
         b_manifest = b_dir / "plugin.json"
         b_manifest.write_text(
             json.dumps({
-                "schema": 1, "host": 1, "kind": "skill_binding", "id": "custom-binding",
+                "schema": 1, "host": 1, "kind": "skill_binding", "id": "custom-binding", "version": "0.1.0",
                 "executable": "custom-binding.exe", "min": 1, "max": 1,
                 "capabilities": ["skill_binding"],
             }),
@@ -1230,7 +1234,8 @@ fn main() {
         self.assertFalse((portable / "live").exists())
         doc = subprocess.run([cli, "doctor", "--port", "0"], capture_output=True, text=True)
         self.assertEqual(doc.returncode, 0, doc.stdout + doc.stderr)
-        self.assertIn("Plugin lmstudio SHA-256", doc.stdout)
+        self.assertIn("ModelRelay 0.1.0", doc.stdout)
+        self.assertIn("Plugin lmstudio v0.1.0 SHA-256", doc.stdout)
         self.assertIn(pins["plugins"]["lmstudio"]["manifest_sha256"], doc.stdout)
 
         # 3. Tampering with plugins/pins.json or removing lmstudio fails closed.

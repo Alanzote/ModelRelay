@@ -73,6 +73,7 @@ pub(crate) fn pin_image(path: &Path, expected: &str) -> Result<File> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Manifest {
     pub id: String,
+    pub version: String,
     schema: u32,
     kind: String,
     executable: String,
@@ -149,7 +150,14 @@ pub(crate) fn registry_from_dir(plugins: &Path, backend_only: bool) -> Result<Re
                     .iter()
                     .all(|s| valid(s) && seen.insert(s.as_str()))
         };
-        if !valid(&m.id) || m.schema != 1 || m.host != 1 || m.min != 1 || m.max < 1 || !valid_caps {
+        if !valid(&m.id)
+            || !modelrelay_plugin_sdk::manifest::is_valid_semver(&m.version)
+            || m.schema != 1
+            || m.host != 1
+            || m.min != 1
+            || m.max < 1
+            || !valid_caps
+        {
             return Err(Error::Manifest);
         }
         if !m.executable.strip_suffix(".exe").is_some_and(valid) {

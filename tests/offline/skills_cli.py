@@ -1,4 +1,4 @@
-"""Black-box v3.4 pluggable skill & integration management checks, isolated from installed applications."""
+"""Black-box pluggable skill & integration management checks, isolated from installed applications."""
 import concurrent.futures
 import hashlib
 import json
@@ -120,9 +120,10 @@ class Skills(unittest.TestCase):
         for text in (architect, coordinator, developer):
             self.assertIn(".opencode/skills/modelrelay-ROLE/SKILL.md", text)
             self.assertNotIn("{{skills_dir}}", text)
+            self.assertNotIn("{{version}}", text)
         for clause in (
-            "ModelRelay v3.4 | Active role: Architect | Binding: t3-code",
-            "READY Architect v3.4",
+            "ModelRelay 0.1.0 | Active role: Architect | Binding: t3-code",
+            "READY Architect 0.1.0",
             "ZERO tool calls after `delegate_task`",
             "orchestrator_capabilities",
             "mr_status",
@@ -144,7 +145,7 @@ class Skills(unittest.TestCase):
         ):
             self.assertIn(clause, architect)
         for clause in (
-            "ModelRelay v3.4 | Active role: Coordinator | Binding: t3-code",
+            "ModelRelay 0.1.0 | Active role: Coordinator | Binding: t3-code",
             "never run `skill` and hash in parallel",
             "ZERO tool calls after `delegate_task`",
             "mr_status",
@@ -159,7 +160,7 @@ class Skills(unittest.TestCase):
         ):
             self.assertIn(clause, coordinator)
         for clause in (
-            "ModelRelay v3.4 | Active role: Developer | Binding: t3-code",
+            "ModelRelay 0.1.0 | Active role: Developer | Binding: t3-code",
             "never run `skill` and hash in parallel",
             "mr_status",
             "mr_submit",
@@ -179,7 +180,7 @@ class Skills(unittest.TestCase):
         preview = self.cmd("plan", implicit=True)
         for role in ROLES:
             self.assertIn("modelrelay-" + role, preview)
-        self.assertIn("Available release v3.4 (t3-code)", preview)
+        self.assertIn("Available release 0.1.0 (t3-code)", preview)
         for answer in ("", "yes\n", "APPLY extra\n"):
             self.cmd("install", answer, ok=False)
         self.assertEqual(snapshot(self.root), before)
@@ -187,7 +188,7 @@ class Skills(unittest.TestCase):
         self.check_installed()
         # status works even when --binding is omitted (reads binding from receipt).
         status = self.cmd("status", binding=None)
-        self.assertIn("Installed v3.4 (t3-code)", status)
+        self.assertIn("Installed 0.1.0 (t3-code)", status)
         before = snapshot(self.root)
         for action in ("install", "update", "plan", "status"):
             self.cmd(action)
@@ -272,7 +273,7 @@ class Skills(unittest.TestCase):
 
         self.cmd("update", "APPLY\n")
         self.check_installed()
-        self.assertIn("Installed v3.4 (t3-code)", self.cmd("status"))
+        self.assertIn("Installed 0.1.0 (t3-code)", self.cmd("status"))
 
         # Corrupt backup hash must block rollback.
         saved = path.read_bytes()
@@ -383,7 +384,7 @@ class Skills(unittest.TestCase):
         self.assertIn("stale", self.cmd("plan", binding="t3-code"))
         self.cmd("update", "APPLY\n", binding="t3-code")
         self.check_installed()
-        self.assertIn("Installed v3.4 (t3-code)", self.cmd("status"))
+        self.assertIn("Installed 0.1.0 (t3-code)", self.cmd("status"))
 
         rb = self.cmd("rollback", "APPLY\n", binding=None)
         self.assertIn(f"Installed v3.3 (t3-opencode)  {prior_manifest}", rb)
@@ -406,7 +407,7 @@ class Skills(unittest.TestCase):
 
         # Start an active (unclosed) batch via `modelrelay mcp` mr_plan.
         plan = {
-            "schema": "v3-alpha",
+            "schema": 1,
             "batch": "BG1",
             "baseline": head,
             "protected": [],
@@ -480,12 +481,12 @@ class Skills(unittest.TestCase):
         command(self.cli, "install", repo, "APPLY\n", env=env)
         self.assertTrue((repo / ".opencode/skills/modelrelay-architect/SKILL.md").is_file())
 
-        # Corrupt current.json in agent-v3 store -> blocks uninstall fail-closed!
+        # Corrupt current.json in batch store -> blocks uninstall fail-closed!
         current_path, = agent_home.glob("*/current.json")
         current_path.write_text("corrupt-json", encoding="utf-8")
         before_corrupt = snapshot(repo)
         corrupt_out = command(self.cli, "uninstall", repo, "APPLY\n", ok=False, env=env)
-        self.assertIn("unverified or corrupt agent-v3 store", corrupt_out)
+        self.assertIn("unverified or corrupt batch store", corrupt_out)
         self.assertEqual(snapshot(repo), before_corrupt)
 
     def test_integration_alias_guided_manual_and_duplicate_mcp_advisory(self):

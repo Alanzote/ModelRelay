@@ -671,7 +671,7 @@ mod tests {
         fs::write(be.join("fake-be.exe"), b"fake-backend-exe").unwrap();
         fs::write(
             be.join("plugin.json"),
-            r#"{"schema":1,"host":1,"kind":"backend","id":"fake-be","executable":"fake-be.exe","min":1,"max":1,"capabilities":["inspect","validate","lifecycle"]}"#,
+            r#"{"schema":1,"host":1,"kind":"backend","id":"fake-be","version":"0.1.0","executable":"fake-be.exe","min":1,"max":1,"capabilities":["inspect","validate","lifecycle"]}"#,
         )
         .unwrap();
         let pin = pin_plugin(&plugins, "fake-be").unwrap();

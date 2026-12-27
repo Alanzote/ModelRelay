@@ -19,7 +19,7 @@ modelrelay provider plan opencode
 modelrelay provider install opencode
 modelrelay integration plan t3-code
 
-# Install or update project-local v3.4 role skills via pinned provider & platform plugins
+# Install or update project-local role skills via pinned provider & platform plugins
 modelrelay skills plan C:\Path\To\Project --binding t3-code
 modelrelay skills install C:\Path\To\Project --binding t3-code
 
@@ -41,11 +41,11 @@ modelrelay diagnostics report path\to\session-0.export.jsonl
 | Topic | Guide |
 | --- | --- |
 | Architecture, workspace layout & plugin contracts | [Architecture](docs/architecture.md) |
-| Unified v3.4 implementation plan (worktrees, dispatch, cloud-assist, logging & UI) | [v3.4 Plan](docs/v34-plan.md) |
+| Versioning policy, build metadata & release workflow | [Versioning](docs/versioning.md), [Changelog](CHANGELOG.md) |
 | Cross-platform `egui` tray & desktop UI specification | [Tray & UI Plan](docs/ui-tray-plan.md) |
 | Running the Windows CLI, tray & desktop lifecycle | [Operator CLI & Tray](docs/operator-cli.md) |
-| Pluggable v3.4 skills & `modelrelay mcp` workflow | [Skills & MCP](docs/skills-and-agent.md) |
-| Same-profile concurrency & switch grace (`v3.1+`) | [Concurrency](docs/concurrency.md) |
+| Pluggable role skills & `modelrelay mcp` workflow | [Skills & MCP](docs/skills-and-agent.md) |
+| Same-profile concurrency & switch grace | [Concurrency](docs/concurrency.md) |
 | Local performance diagnostics & offline reports | [Diagnostics](docs/diagnostics.md) |
 | LM Studio backend plugin & hardware profiles | [LM Studio Backend](docs/lmstudio-backend.md) |
 | OpenCode & T3 Code platform integration | [Platforms](docs/platforms.md) |
@@ -58,7 +58,7 @@ modelrelay diagnostics report path\to\session-0.export.jsonl
 
 | Component | Path | Responsibility |
 | --- | --- | --- |
-| Workspace crates | [`crates/`](crates/) | Pure virtual Cargo workspace with centralized `[workspace.dependencies]` and target-gated OS deps: `modelrelay-core` (proxy, scheduler, supervisor, IPC, plugin host, JSONL logger), `modelrelay-ops` (shared transactional engine + active-batch guard + log reader), `modelrelay-cli` (lean headless `modelrelay.exe`, zero GUI deps), `modelrelay-tray` (standalone `winit` + `egui_glow` `modelrelay-tray.exe`), `modelrelay-tray-platform` + `modelrelay-tray-windows` (OS tray/instance/theme/picker traits & Win32 impl), `modelrelay-ui` (pure cross-platform `egui` views & headless-testable state machine), `modelrelay-mcp` (stdio JSON-RPC 2.0 MCP server with worktree parallel writers), `modelrelay-skills` (platform-agnostic `v3.4` role renderer + `templates/`), `modelrelay-plugin-sdk` (shared typed plugin contracts & stdio trait runners), `modelrelay-monitor`, `modelrelay-monitor-windows` |
+| Workspace crates | [`crates/`](crates/) | Pure virtual Cargo workspace with centralized `[workspace.dependencies]` and target-gated OS deps: `modelrelay-core` (proxy, scheduler, supervisor, IPC, plugin host, JSONL logger), `modelrelay-ops` (shared transactional engine + active-batch guard + log reader), `modelrelay-cli` (lean headless `modelrelay.exe`, zero GUI deps), `modelrelay-tray` (standalone `winit` + `egui_glow` `modelrelay-tray.exe`), `modelrelay-tray-platform` + `modelrelay-tray-windows` (OS tray/instance/theme/picker traits & Win32 impl), `modelrelay-ui` (pure cross-platform `egui` views & headless-testable state machine), `modelrelay-mcp` (stdio JSON-RPC 2.0 MCP server with worktree parallel writers), `modelrelay-skills` (platform-agnostic role renderer + `templates/`), `modelrelay-plugin-sdk` (shared typed plugin contracts & stdio trait runners), `modelrelay-monitor`, `modelrelay-monitor-windows` |
 | First-party plugins | [`plugins/`](plugins/) | Independently compiled out-of-process plugins (`lmstudio-backend`, `opencode-provider`, `t3-code`) |
 | Verification & benchmarks | [`tests/`](tests/), [`benchmarks/`](benchmarks/), [`tools/test.ps1`](tools/test.ps1) | Offline, isolated-desktop, OpenCode, consolidated `tests/fixtures/` (including `mock-backend`), and standalone `llama-server` suites |
 

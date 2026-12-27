@@ -1,4 +1,4 @@
-# Project Skills & MCP Workflow (`v3.4`)
+# Project Skills & MCP Workflow
 
 ModelRelay separates platform-agnostic role contracts ([`crates/modelrelay-skills/templates/`](../crates/modelrelay-skills/templates/) compiled into [`crates/modelrelay-skills`](../crates/modelrelay-skills/src/lib.rs)) from platform bindings (`skill_binding`/`platform` plugins such as `t3-code`) and skill directory layouts (`provider` plugins such as `opencode`), and exposes all batch workflow operations through a strict stdio MCP server (`modelrelay mcp`, implemented in [`crates/modelrelay-mcp`](../crates/modelrelay-mcp/)).
 
@@ -18,8 +18,8 @@ modelrelay skills uninstall C:\Path\To\Project
 
 Safety guarantees:
 - **Explicit plugin pinning:** Both the `provider` plugin (`skills_layout`) and `skill_binding`/`platform` plugin (`binding`) must be explicitly enabled and SHA-256 pinned in `plugins/pins.json`. Pass `--provider <ID>` if multiple layout plugins are enabled, and `--plugins-dir <DIR>` to override the default `<modelrelay-dir>/plugins`.
-- **Fail-closed active-batch guard (`modelrelay-ops`):** `plan` and `status` inspect the project's external `agent-v3` store (resolving linked worktrees to the common main repo) and surface active or unreadable batches; all write transactions (`install`, `update`, `uninstall`, `rollback`) fail closed whenever an unclosed or corrupt/unverified batch exists.
-- **Ownership external to the project:** receipts (`receipt.json`, recording `binding`, `provider`, `skills_dir`, and SHA-256 hashes) and in-flight journals (`pending.json`) live under `<modelrelay-dir>/skill-state/<project-hash>/`, never inside the target Git repository. Existing `v3.2` and `v3.3 (t3-opencode)` receipts upgrade cleanly to `v3.4 (t3-code)` and roll back byte-identically.
+- **Fail-closed active-batch guard (`modelrelay-ops`):** `plan` and `status` inspect the project's external batch store (resolving linked worktrees to the common main repo) and surface active or unreadable batches; all write transactions (`install`, `update`, `uninstall`, `rollback`) fail closed whenever an unclosed or corrupt/unverified batch exists.
+- **Ownership external to the project:** receipts (`receipt.json`, recording `binding`, `provider`, `skills_dir`, and SHA-256 hashes) and in-flight journals (`pending.json`) live under `<modelrelay-dir>/skill-state/<project-hash>/`, never inside the target Git repository. Existing valid receipts upgrade cleanly via `modelrelay skills update` and roll back byte-identically.
 - **No adoption & drift protection:** `install` refuses pre-existing files; `update`, `uninstall`, and `rollback` compare every managed `SKILL.md` against the recorded receipt hash and refuse if modified. Unrelated skills are untouched.
 - **Link & crash safety:** symlinks, junctions, and hardlinks are rejected; interrupted transactions leave `pending.json` and block further writes until resolved.
 
@@ -27,7 +27,7 @@ Safety guarantees:
 
 `modelrelay mcp [--role architect|coordinator|developer] [--relay-url http://127.0.0.1:1236]` exposes a strict JSON-RPC 2.0 stdio server (zero non-JSON stdout; diagnostics to stderr only). It runs as an isolated child process independent of the background hardware operator daemon, synchronizes via the OS-locked external store (`current.json`, resolved to the common main repository across linked Git worktrees), and queries relay capacity strictly over loopback `GET /status` (failing closed to `1`).
 
-### Static 7-tool surface (`v3.4`)
+### Static 7-tool surface
 
 | Tool | Purpose |
 | --- | --- |
@@ -43,4 +43,4 @@ Safety guarantees:
 - **Role scoping (`--role`):** `architect` exposes all 7 tools; `coordinator` exposes `mr_status`, `mr_activate_wave` (including `replace_pre_ready`), `mr_settle`, and `mr_close` (`action: "block"` only); `developer` exposes `mr_status` and `mr_submit` (including `sync_worktree`). Unauthorized calls fail closed with `code: "role_denied"`.
 - **Multi-project & worktree roots:** Pass explicit `project` (or `worktree` on `mr_submit`) whenever multiple MCP workspace roots or linked Git worktrees are active. Main checkout `P` and linked worktrees `W1`/`W2` share one common external store keyed by canonical `P`.
 - **Verified 3-role skill receipt lookup:** `detect_installed_skills` verifies `architect`, `coordinator`, and `developer` `SKILL.md` files on disk against `<exe_dir>/skill-state/<hash(P)>/receipt.json`. `mr_activate_wave` auto-pins the verified Developer hash and rejects wrong-role hashes (e.g., Coordinator's hash) before reserving work.
-- **State location:** External store lives under `MODELRELAY_AGENT_HOME` (or `%TEMP%\ModelRelay\agent-v3`), keyed by canonical common Git repo root, protected by `owner.lock`, atomic write-and-rename, and binding checksum (preserving exact `v3.2`/`v3.3` checksum compatibility).
+- **State location:** External store lives under `MODELRELAY_AGENT_HOME` (or `%TEMP%\ModelRelay\batches`), keyed by canonical common Git repo root, protected by `owner.lock`, atomic write-and-rename, and binding checksum (`schema: 1`). Legacy `agent-v3` stores can be migrated non-destructively via `tools/migrate_agent_v3_store.py`.

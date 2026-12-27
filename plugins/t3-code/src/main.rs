@@ -9,7 +9,7 @@ const WORKER_MD: &str = r#"## Native tools
 
 First tool is `skill` with name `modelrelay-ROLE`. Wait for its result. Second tool (BEFORE emitting `READY`) must hash ONLY `{{skills_dir}}/modelrelay-ROLE/SKILL.md` once using PowerShell `(Get-FileHash {{skills_dir}}/modelrelay-ROLE/SKILL.md -Algorithm SHA256).Hash.ToLowerInvariant()` or the supplied hash fixture. In a linked worktree, ALWAYS hash that same relative path in the main-repo checkout (from `Main repo:` in your dispatch) instead, because linked worktrees may omit gitignored skills or check out CRLF line endings. Never hash binaries or other files and never run `skill` and hash in parallel.
 
-Check the `ModelRelay v3.4` header, mapped route and full SHA-256 against the dispatch. On any mismatch, stop with `FAILED`, reference and blocker. ONLY AFTER the hash matches and all checks pass, emit the exact `READY` line from the dispatch as standalone commentary without labels or markup, then immediately continue. Finish with `DONE` followed by the exact reference and short result, or `FAILED` followed by the reference and blocker.
+Check the `ModelRelay {{version}}` header, mapped route and full SHA-256 against the dispatch. On any mismatch, stop with `FAILED`, reference and blocker. ONLY AFTER the hash matches and all checks pass, emit the exact `READY` line from the dispatch as standalone commentary without labels or markup, then immediately continue. Finish with `DONE` followed by the exact reference and short result, or `FAILED` followed by the reference and blocker.
 "#;
 
 const DISPATCHER_MD: &str = r#"# Native T3 dispatch
@@ -148,7 +148,7 @@ mod tests {
             assert!(payload.worker_md.contains(&format!("(Get-FileHash {path}/modelrelay-ROLE/SKILL.md -Algorithm SHA256).Hash.ToLowerInvariant()")));
             assert_eq!(payload.worker_md.contains("{{skills_dir}}"), dir.is_none());
             for phrase in [
-                "ModelRelay v3.4",
+                "ModelRelay {{version}}",
                 "never run `skill` and hash in parallel",
                 "ONLY AFTER",
                 "main-repo checkout",

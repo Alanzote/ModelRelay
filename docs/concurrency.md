@@ -1,6 +1,6 @@
-# ModelRelay v3.1 — Full Concurrency Update
+# Same-Profile Concurrency & Switch Grace
 
-> **Note (`v3.3` layout):** The concurrency design below remains active in `v3.3`. Source paths have since moved into the virtual Cargo workspace under `crates/modelrelay-core/` and `crates/modelrelay-mcp/` (where `modelrelay mcp` replaced the legacy `modelrelay-agent` CLI, and `tests/fixtures/mock-backend/` replaced `fixtures/mock-backend/`). See [`docs/architecture.md`](architecture.md) and [`docs/history/v33-plan.md`](history/v33-plan.md) for current paths and contracts.
+> **Note:** The scheduler concurrency design and RTX 4090 evidence below originate from the pre-reset `v3.1` milestone (2026-12-21) and remain active in `0.1.0+`. Source paths now live in the virtual Cargo workspace under `crates/modelrelay-core/` and `crates/modelrelay-mcp/` (with `modelrelay mcp` and worktree-isolated parallel writers under `isolation: "worktree"`). See [`docs/architecture.md`](architecture.md) and [`docs/skills-and-agent.md`](skills-and-agent.md) for current paths and contracts.
 
 Approved 2026-12-21 for offline implementation and independent acceptance. Live qualification, VRAM headroom verification (`17` vs. `19` CPU expert layers), installed operator updates, OpenCode provider updates, and pilot project rollouts remain held behind separate explicit approval. Earlier immutable role packages (`v1`–`v2.7`, `v3-alpha`–`v3-alpha6`) and historical hardware presets (`qwen4-q6-64k.load.json`, `qwen4-q6-512k.load.json`) remain untouched for verification and exact rollback.
 

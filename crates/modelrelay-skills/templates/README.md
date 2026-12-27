@@ -1,4 +1,4 @@
-# Embedded Role Skill Templates (`v3.4`)
+# Embedded Role Skill Templates
 
 These files are compiled directly into the `modelrelay-skills` crate ([`../src/lib.rs`](../src/lib.rs)) and combined at install time with a pinned `skill_binding`-capable plugin (such as `t3-code`) via `modelrelay skills install PROJECT --binding <NAME>`.
 

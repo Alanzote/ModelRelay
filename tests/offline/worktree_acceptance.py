@@ -1,4 +1,4 @@
-"""Independent offline acceptance tests for ModelRelay v3.4 Phase 3a:
+"""Independent offline acceptance tests for ModelRelay MCP workflow, recovery, and worktree parallel writers:
 1. Architect-authorized scope amendments (mr_close action='amend_scope') + all negative gates.
 2. Coordinator-owned pre-execution dispatch recovery (S34 Coordinator-hash mix-up pre-reservation
    refusal + mr_activate_wave action='replace_pre_ready') + all negative gates.
@@ -17,7 +17,7 @@ import tempfile
 import unittest
 
 import skills_cli
-from v33_acceptance import (
+from provider_and_mcp_acceptance import (
     CLI,
     McpClient,
     TEST_SKILL_HASH,
@@ -47,7 +47,7 @@ class V34Phase3aAcceptance(unittest.TestCase):
         skills_cli.command(self.cli, "install", repo, "APPLY\n", binding="t3-code", env=self.env)
         subprocess.run(["git", "-c", "core.autocrlf=false", "add", ".opencode"], cwd=repo, check=True)
         subprocess.run(
-            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "install v3.4 skills"],
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "install skills"],
             cwd=repo,
             check=True,
         )
@@ -552,7 +552,7 @@ class V34Phase3aAcceptance(unittest.TestCase):
         self.assertEqual(dry_coord["workflow"]["skill"], "modelrelay-coordinator")
         self.assertEqual(dry_coord["workflow"]["skillHash"], hashes["coordinator"])
         self.assertEqual(dry_coord["workflow"]["route"], "modelrelay/developer")
-        self.assertIn("READY v3.4 CL1/C/1", dry_coord["workflow"]["readyLine"])
+        self.assertIn("READY 0.1.0 CL1/C/1", dry_coord["workflow"]["readyLine"])
 
         frozen, is_err = arch.call_tool("mr_plan", {"plan": plan, "prefer_direct": True})
         self.assertFalse(is_err, frozen)
@@ -570,7 +570,7 @@ class V34Phase3aAcceptance(unittest.TestCase):
         w1, w2 = wave["assignments"]
         self.assertEqual(w1["dispatch"]["route"], "openai/gpt-5.4")
         self.assertEqual(w1["dispatch"]["override"]["provider"], "openai")
-        self.assertIn("READY v3.4 CL1.T1 developer openai/gpt-5.4", w1["dispatch"]["brief"])
+        self.assertIn("READY 0.1.0 CL1.T1 developer openai/gpt-5.4", w1["dispatch"]["brief"])
         self.assertEqual(w2["dispatch"]["route"], "modelrelay/developer")
 
         # Settle reader T2 first.
@@ -640,7 +640,7 @@ class V34Phase3aAcceptance(unittest.TestCase):
         bad_ro["operations"] = [{"path": "src.txt", "op": "modify"}]
         bad_w = writer_task("T2", "src.txt", "create")
         bad_plan = {
-            "schema": "v3-alpha",
+            "schema": 1,
             "batch": "VA1",
             "baseline": "0" * 40,
             "protected": ["does-not-exist.txt"],

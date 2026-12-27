@@ -186,7 +186,10 @@ fn list_managed_projects_enumerates_receipts_and_detects_drift() {
         installation_dir: Some(install.clone()),
     };
     let prepared = skills::prepare(Action::Install, &opts).unwrap();
-    assert_eq!(prepared.preview.available_version, "v3.4");
+    assert_eq!(
+        prepared.preview.available_version,
+        modelrelay_skills::VERSION
+    );
     assert_eq!(
         prepared.preview.available_binding.as_deref(),
         Some("t3-code")
@@ -195,7 +198,10 @@ fn list_managed_projects_enumerates_receipts_and_detects_drift() {
 
     let projects = list_managed_projects(&install).unwrap();
     assert_eq!(projects.len(), 1);
-    assert_eq!(projects[0].installed_version.as_deref(), Some("v3.4"));
+    assert_eq!(
+        projects[0].installed_version.as_deref(),
+        Some(modelrelay_skills::VERSION)
+    );
     assert_eq!(projects[0].binding.as_deref(), Some("t3-code"));
     assert_eq!(projects[0].provider.as_deref(), Some("opencode"));
     assert_eq!(projects[0].skills_dir.as_deref(), Some(".opencode/skills"));

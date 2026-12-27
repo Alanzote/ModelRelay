@@ -49,7 +49,7 @@ If status is unknown, run `modelrelay status` from the original executable. Mult
 
 ## Find a command
 
-Use [skills and MCP workflow](skills-and-agent.md) to install or inspect the pluggable v3.4 roles with `modelrelay skills --help`, configure providers/integrations with `modelrelay provider --help` (alias `modelrelay integration`), inspect structured operator logs with `modelrelay logs --help`, and run the MCP server with `modelrelay mcp --help`. Use [local performance diagnostics](diagnostics.md) for `modelrelay diagnostics --help` (including offline `diagnostics report`). Skill and provider management work with the relay stopped.
+Use [skills and MCP workflow](skills-and-agent.md) to install or inspect the pluggable roles with `modelrelay skills --help`, configure providers/integrations with `modelrelay provider --help` (alias `modelrelay integration`), inspect structured operator logs with `modelrelay logs --help`, and run the MCP server with `modelrelay mcp --help`. Use [local performance diagnostics](diagnostics.md) for `modelrelay diagnostics --help` (including offline `diagnostics report`). Skill and provider management work with the relay stopped.
 
 Run `modelrelay.exe` without arguments for the command list. Use `-h` for a summary, `--help` for full help and `-V` or `--version` for the package version. In PowerShell, prefix the executable with `.\` when running it from its own directory.
 

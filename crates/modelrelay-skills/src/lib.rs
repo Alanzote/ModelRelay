@@ -1,4 +1,4 @@
-//! Platform-agnostic embedded role skill renderer and SHA-256 digests (`v3.4`).
+//! Platform-agnostic embedded role skill renderer and SHA-256 digests.
 //! Generic role definitions live in `templates/`; platform bindings are supplied at runtime by
 //! `skill_binding` / `platform` plugins so zero agentic/skill platform schemas are hardcoded in core.
 use serde::{Deserialize, Serialize};
@@ -23,15 +23,13 @@ pub struct RoleRoutes {
 #[derive(Serialize)]
 struct SkillManifest<'a> {
     binding: &'a str,
-    channel: &'static str,
-    generation: u32,
     outputs: BTreeMap<String, String>,
     routes: &'a RoleRoutes,
-    schema: &'static str,
+    schema: u32,
     version: &'static str,
 }
 
-pub const VERSION: &str = "v3.4";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ROLES: [&str; 3] = [
     "modelrelay-architect",
     "modelrelay-coordinator",
@@ -201,14 +199,14 @@ fn render_inner(
     assert_eq!(routes.research.architect, routes.architect);
     assert_eq!(routes.research.coordinator, routes.architect);
 
-    let shared = lf(SHARED_MD);
-    let mut worker_binding = lf(&binding.worker_md);
-    let mut dispatcher_binding = lf(&binding.dispatcher_md);
+    let shared = lf(SHARED_MD).replace("{{version}}", VERSION);
+    let mut worker_binding = lf(&binding.worker_md).replace("{{version}}", VERSION);
+    let mut dispatcher_binding = lf(&binding.dispatcher_md).replace("{{version}}", VERSION);
     if let Some(dir) = skills_dir {
         worker_binding = worker_binding.replace("{{skills_dir}}", dir);
         dispatcher_binding = dispatcher_binding.replace("{{skills_dir}}", dir);
     }
-    let dispatch_md = lf(DISPATCH_MD);
+    let dispatch_md = lf(DISPATCH_MD).replace("{{version}}", VERSION);
     let route_table = format!(
         "## Route table\n\nImplementation\n\n\
          - Architect: {}\n\
@@ -230,21 +228,21 @@ fn render_inner(
             "Developer",
             "modelrelay-developer",
             "Implement one assigned task and report changes and check results.",
-            lf(DEVELOPER_MD),
+            lf(DEVELOPER_MD).replace("{{version}}", VERSION),
         ),
         (
             "coordinator",
             "Coordinator",
             "modelrelay-coordinator",
             "Dispatch ready tasks and verify all worker results before completion.",
-            lf(COORDINATOR_MD),
+            lf(COORDINATOR_MD).replace("{{version}}", VERSION),
         ),
         (
             "architect",
             "Architect",
             "modelrelay-architect",
             "Plan and verify batches or perform delegated read-only research.",
-            lf(ARCHITECT_MD),
+            lf(ARCHITECT_MD).replace("{{version}}", VERSION),
         ),
     ];
 
@@ -288,11 +286,9 @@ fn render_inner(
     }
     let manifest = SkillManifest {
         binding: &binding.id,
-        channel: "preview",
-        generation: 3,
         outputs,
         routes: &routes,
-        schema: "v3-alpha",
+        schema: 1,
         version: VERSION,
     };
     let manifest_json = format!(
@@ -384,25 +380,33 @@ mod tests {
     fn render_with_synthetic_binding_is_deterministic_and_embeds_child_hashes() {
         let binding = SkillBinding {
             id: "synthetic-platform".into(),
-            worker_md: "## Synthetic worker binding\nHash {{skills_dir}}/modelrelay-ROLE/SKILL.md and echo READY.\n".into(),
+            worker_md: "## Synthetic worker binding\nVerify `ModelRelay {{version}}` and hash {{skills_dir}}/modelrelay-ROLE/SKILL.md.\n".into(),
             dispatcher_md: "## Synthetic dispatch\nInvoke synthetic_spawn.\n".into(),
         };
         let bundle = render_with_binding_in(&binding, ".custom/skills").unwrap();
-        assert_eq!(bundle.version, "v3.4");
+        assert_eq!(bundle.version, VERSION);
         assert_eq!(bundle.binding, "synthetic-platform");
         assert_eq!(
             render_with_binding_in(&binding, ".custom/skills").unwrap(),
             bundle
         );
-        assert_eq!(parse_version(&bundle.files[0].text), Some("v3.4"));
+        assert_eq!(parse_version(&bundle.files[0].text), Some(VERSION));
         assert_eq!(
             parse_binding(&bundle.files[0].text),
             Some("synthetic-platform")
         );
+        let manifest_val: serde_json::Value = serde_json::from_str(&bundle.manifest_json).unwrap();
+        assert_eq!(manifest_val["schema"], 1);
+        assert_eq!(manifest_val["version"], VERSION);
+        assert!(manifest_val.get("channel").is_none());
+        assert!(manifest_val.get("generation").is_none());
 
         let architect = &bundle.files[0].text;
         let coordinator = &bundle.files[1].text;
         let developer = &bundle.files[2].text;
+        assert!(architect.contains(&format!("READY Architect {VERSION}")));
+        assert!(developer.contains(&format!("ModelRelay {VERSION}")));
+        assert!(!developer.contains("{{version}}"));
         assert!(architect.contains(&bundle.files[1].sha256));
         assert!(architect.contains(&bundle.files[2].sha256));
         assert!(developer.contains(".custom/skills/modelrelay-ROLE/SKILL.md"));

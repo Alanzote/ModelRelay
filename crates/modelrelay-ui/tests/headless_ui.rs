@@ -50,6 +50,7 @@ impl FilePicker for MockPicker {
 
 fn sample_running_status(blocked: bool) -> Status {
     Status {
+        version: modelrelay_core::version::BUILD_VERSION.into(),
         run_id: "run-99".into(),
         diagnostics: "off".into(),
         pid: 1234,
@@ -111,7 +112,7 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
         ManagedProjectSummary {
             project: PathBuf::from("C:\\Projects\\Alpha"),
             state_dir: PathBuf::from("C:\\Install\\skill-state\\alpha"),
-            installed_version: Some("v3.3".into()),
+            installed_version: Some("0.0.9".into()),
             binding: Some("host-a".into()),
             provider: Some("agent-a".into()),
             skills_dir: Some(".agent/skills".into()),
@@ -127,7 +128,7 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
         ManagedProjectSummary {
             project: PathBuf::from("C:\\Projects\\Beta"),
             state_dir: PathBuf::from("C:\\Install\\skill-state\\beta"),
-            installed_version: Some("v3.3".into()),
+            installed_version: Some("0.0.9".into()),
             binding: Some("host-a".into()),
             provider: Some("agent-a".into()),
             skills_dir: Some(".agent/skills".into()),
@@ -140,7 +141,7 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
         ManagedProjectSummary {
             project: PathBuf::from("C:\\Projects\\Gone"),
             state_dir: PathBuf::from("C:\\Install\\skill-state\\gone"),
-            installed_version: Some("v3.4".into()),
+            installed_version: Some("0.1.0".into()),
             binding: Some("host-platform".into()),
             provider: Some("agent-a".into()),
             skills_dir: Some(".agent/skills".into()),
@@ -165,10 +166,10 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
         project: PathBuf::from("C:\\Projects\\Beta"),
         skills_dir_rel: ".agent/skills".into(),
         skills_dir_path: PathBuf::from("C:\\Projects\\Beta\\.agent\\skills"),
-        available_version: "v3.4",
+        available_version: "0.1.0",
         available_binding: Some("host-platform".into()),
         available_manifest: Some("c".repeat(64)),
-        installed_version: Some("v3.3".into()),
+        installed_version: Some("0.0.9".into()),
         installed_binding: Some("host-a".into()),
         installed_manifest: Some("b".repeat(64)),
         transaction: 1,
@@ -269,6 +270,7 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
     state.settings.discovered_plugins = vec![
         DiscoveredPlugin {
             id: "mock-backend".into(),
+            version: Some("0.1.0".into()),
             kind: Some("backend".into()),
             executable: Some("mock-backend.exe".into()),
             capabilities: vec!["inspect".into(), "validate".into(), "lifecycle".into()],
@@ -282,6 +284,7 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
         },
         DiscoveredPlugin {
             id: "host-platform".into(),
+            version: Some("0.1.0".into()),
             kind: Some("platform".into()),
             executable: Some("host-platform.exe".into()),
             capabilities: vec!["skill_binding".into(), "mcp_config".into()],
@@ -488,7 +491,7 @@ fn all_modals_render_cleanly_across_min_large_and_constrained_viewports() {
     state.projects.pending_forget = Some(ManagedProjectSummary {
         project: project_path.clone(),
         state_dir: PathBuf::from(r"C:\Install\skill-state\demo"),
-        installed_version: Some("v3.4".into()),
+        installed_version: Some("0.1.0".into()),
         binding: Some("host-platform".into()),
         provider: Some("agent-a".into()),
         skills_dir: Some(".agent/skills".into()),
@@ -518,10 +521,10 @@ fn all_modals_render_cleanly_across_min_large_and_constrained_viewports() {
         project: project_path,
         skills_dir_rel: ".agent/skills".into(),
         skills_dir_path: PathBuf::from(r"C:\Projects\Demo\.agent\skills"),
-        available_version: "v3.4",
+        available_version: "0.1.0",
         available_binding: Some("host-platform".into()),
         available_manifest: Some("b".repeat(64)),
-        installed_version: Some("v3.3".into()),
+        installed_version: Some("0.0.9".into()),
         installed_binding: Some("host-platform".into()),
         installed_manifest: Some("a".repeat(64)),
         transaction: 1,
@@ -629,6 +632,7 @@ fn all_modals_render_cleanly_across_min_large_and_constrained_viewports() {
     state.settings.section = SettingsSectionTab::PluginsPins;
     state.settings.discovered_plugins = vec![DiscoveredPlugin {
         id: "mock-backend".into(),
+        version: Some("0.1.0".into()),
         kind: Some("backend".into()),
         executable: Some("mock-backend.exe".into()),
         capabilities: vec!["inspect".into(), "validate".into()],

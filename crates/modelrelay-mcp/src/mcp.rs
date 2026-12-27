@@ -326,7 +326,7 @@ impl Server {
                         },
                         server_info: ServerInfo {
                             name: "modelrelay",
-                            version: env!("CARGO_PKG_VERSION"),
+                            version: env!("MODELRELAY_BUILD_VERSION"),
                         },
                     },
                 )
@@ -1394,10 +1394,7 @@ fn plan_schema() -> PropertySchema {
     PropertySchema::strict_object(
         &["schema", "batch", "baseline", "protected", "tasks"],
         BTreeMap::from([
-            (
-                "schema",
-                PropertySchema::of("string").str_enum(&["v3-alpha"]),
-            ),
+            ("schema", PropertySchema::of("integer").int_enum(&[1])),
             ("batch", PropertySchema::of("string")),
             (
                 "baseline",

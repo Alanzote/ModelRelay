@@ -89,6 +89,9 @@ try {
         }
     }
 
+    Write-Output "=== tools/version.ps1 -Check ==="
+    & ./tools/version.ps1 -Check
+
     Write-Output "=== tests/offline/windows_resources.ps1 ==="
     & ./tests/offline/windows_resources.ps1
 
@@ -101,8 +104,9 @@ try {
         'tests/offline/diagnostics.py',
         'tests/offline/skills_cli.py',
         'tests/offline/mcp_contract.py',
-        'tests/offline/v33_acceptance.py',
-        'tests/offline/v34_acceptance.py'
+        'tests/offline/provider_and_mcp_acceptance.py',
+        'tests/offline/worktree_acceptance.py',
+        'tests/offline/migrate_agent_v3_store_test.py'
     )
     foreach ($suite in $offlineSuites) {
         Invoke-PythonSuite $suite
@@ -124,7 +128,7 @@ try {
         if ($Tray) { $isoArgs += '--tray' }
         Invoke-PythonSuite 'tests/desktop/isolated_controls.py' $isoArgs
         Invoke-PythonSuite 'tests/desktop/operator_deadlines.py'
-        Invoke-PythonSuite 'tests/desktop/concurrency31.py'
+        Invoke-PythonSuite 'tests/desktop/concurrency.py'
     }
 } finally {
     Pop-Location

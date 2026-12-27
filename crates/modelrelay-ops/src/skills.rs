@@ -1,4 +1,4 @@
-//! Capability-routed project-local skill manager (`v3.4`) with fail-closed `agent-v3`
+//! Capability-routed project-local skill manager with fail-closed batch-store
 //! active-batch guard and zero-DB managed-project enumeration from `skill-state/` receipts.
 use crate::{
     OpsResult,
@@ -432,7 +432,7 @@ fn check_batch_guard_for_write(guard: &BatchGuard) -> OpsResult<()> {
             "active batch '{batch}' ({state}) blocks skill writes; close the batch with mr_close before modifying project skills"
         )),
         BatchGuard::CorruptOrUnverified { reason } => Err(format!(
-            "unverified or corrupt agent-v3 store ({reason}) blocks skill writes; resolve or close the batch before modifying project skills"
+            "unverified or corrupt batch store ({reason}) blocks skill writes; resolve or close the batch before modifying project skills"
         )),
     }
 }
@@ -539,7 +539,7 @@ fn apply(paths: &Paths, old: &Receipt, new: &Receipt, source: Option<&Bundle>) -
 
 /// Prepare a read-only preview or transactional skills change.
 /// Always succeeds read-only for `Plan`/`Status` (reporting `batch_guard`), and fails closed
-/// before confirmation on write actions whenever an active or corrupt `agent-v3` batch exists.
+/// before confirmation on write actions whenever an active or corrupt batch exists.
 pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedSkills> {
     let (project, project_id, handle, state) = Paths::open_project(opts)?;
     if check_directory_chain(&state)?

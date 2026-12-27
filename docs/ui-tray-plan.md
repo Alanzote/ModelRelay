@@ -2,7 +2,7 @@
 
 This document is the locked architectural and UX specification for overhauling ModelRelay's Windows tray and desktop companion onto a cross-platform `egui` architecture, alongside the shared transactional operations layer (`modelrelay-ops`, including the skill active-batch guard) and declarative plugin settings contracts.
 
-This plan is decoupled from `v3.4` worktree-isolated parallel writers (`maxConcurrentWriters: 2`) and preserves all core invariants in [AGENTS.md](../AGENTS.md): single-supervisor authority, actual-state-only reporting, loopback-by-default security, zero vendor hardcoding in core/UI, zero private app databases, and fail-closed transactional safety.
+This plan is decoupled from worktree-isolated parallel writers (`maxConcurrentWriters: 2`) and preserves all core invariants in [AGENTS.md](../AGENTS.md): single-supervisor authority, actual-state-only reporting, loopback-by-default security, zero vendor hardcoding in core/UI, zero private app databases, and fail-closed transactional safety.
 
 ---
 
@@ -34,7 +34,7 @@ This plan is decoupled from `v3.4` worktree-isolated parallel writers (`maxConcu
 | Crate | Platform | Responsibility |
 | --- | --- | --- |
 | `modelrelay-core` | Cross-platform (target-gated OS) | Proxy, scheduler, supervisor, IPC, diagnostics, recovery, plugin host, `config/relay.json` + `config/pins.json` verification (`allow_remote_backend`). Zero UI dependencies. |
-| `modelrelay-ops` *(new)* | Cross-platform (target-gated OS) | Shared transactional engine used identically by `modelrelay-cli` and `modelrelay-ui`: capability-routed integration transactions (`provider` / `mcp_config`, supporting both `ManagedFile` and `GuidedManual` delivery + duplicate-MCP advisories), `skills` transactions + receipt scanning + strict fail-closed `agent-v3` active-batch guard, transactional operator `config` edit/backup/pin/1-step rollback, inert `plugins/` manifest inspection + `plugins/pins.json` pinning, and offline `diagnostics_report` analysis. |
+| `modelrelay-ops` *(new)* | Cross-platform (target-gated OS) | Shared transactional engine used identically by `modelrelay-cli` and `modelrelay-ui`: capability-routed integration transactions (`provider` / `mcp_config`, supporting both `ManagedFile` and `GuidedManual` delivery + duplicate-MCP advisories), `skills` transactions + receipt scanning + strict fail-closed batch-store active-batch guard, transactional operator `config` edit/backup/pin/1-step rollback, inert `plugins/` manifest inspection + `plugins/pins.json` pinning, and offline `diagnostics_report` analysis. |
 | `modelrelay-plugin-sdk` | Pure cross-platform | Shared typed framing, manifest/pin types (keeping `kind: "backend"` strictly segregated, supporting optional `kind: "platform"` for multi-capability integration hosts), composable `serve_integration` runner, and capability-gated settings schema / discovery / starter-preset / `McpDeliveryMode` / provider route-limit contracts. |
 | `modelrelay-tray-platform` *(new)* | Pure cross-platform | OS-agnostic traits: `PlatformTray` (icon state, tooltip, click/double-click events, anchor rect + monitor work area, `TaskbarCreated` restore), `SingleInstance` (acquire + focus-existing signal), `HostLifetime` (independent host check), `OsTheme` (dark/light query), and `FilePicker` (folder/file selection via `rfd` or trait mock). |
 | `modelrelay-tray-windows` *(new)* | Windows (`#[cfg(windows)]` + stub) | First platform implementation of `modelrelay-tray-platform`: `Shell_NotifyIconW` (`NOTIFYICON_VERSION_4`, 5 DPI-scaled state ICOs), `TaskbarCreated` re-registration, cursor/tray-rect anchor calculation across multi-monitor/DPI/taskbar edges, `Local\ModelRelay.Tray` mutex + wake message, and `verify_independent_host()`. Future macOS/Linux crates implement the exact same traits. |
@@ -136,7 +136,7 @@ The tray popover provides immediate situational awareness and 1-click daily cont
 - **Zero-DB Discovery:** Automatically enumerates all receipts in `<install-dir>/skill-state/` (100% synchronized with `modelrelay skills` CLI).
 - **Header Actions:** **`+ Add Project…`** (native folder picker via `rfd`, validates local non-symlink Git directory, lets user choose enabled `--binding` and `--provider` plugins, computes read-only `plan`) and **`Refresh All`**.
 - **Per-Project Card:**
-  - Project name + canonical path, current installed release (`v3.3` / legacy `v3.2`), recorded `binding`, `provider`, and `skills_dir`.
+  - Project name + canonical path, current installed release (e.g. `0.1.0`), recorded `binding`, `provider`, and `skills_dir`.
   - Pre-computed read-only status badges:
     - **Skill state:** `Up to date`, `Update available`, `Local drift detected`, `Missing files`, or `Pending crash lock`.
     - **Active-batch guard badge:** `No active batch` (green) vs. `Active batch <ID> (<state>) — writes blocked` (amber/red) or `Agent store unreadable/corrupt — writes blocked` (red).
@@ -224,7 +224,7 @@ Triggered automatically on first launch when `config/relay.json` or `config/pins
 
 Applies identically to both `modelrelay skills` CLI and the `egui` Projects window:
 
-- **Detection mechanism:** Given canonical project root `P`, compute the external `agent-v3` store path using the exact shared convention from `modelrelay-mcp` (`MODELRELAY_AGENT_HOME` or `%TEMP%\ModelRelay\agent-v3\<git-hash(canonical_root)>\current.json`).
+- **Detection mechanism:** Given canonical project root `P`, compute the external batch store path using the exact shared convention from `modelrelay-mcp` (`MODELRELAY_AGENT_HOME` or `%TEMP%\ModelRelay\batches\<git-hash(canonical_root)>\current.json`).
 - **Read-only inspection (`inspect_active_batch(project)`):**
   - If `current.json` does not exist → `BatchGuard::None`.
   - If `current.json` exists and parses + passes checksum/binding verification:
@@ -292,7 +292,7 @@ Each phase lands as a coherent, independently verified checkpoint (with `cargo f
 ### Phase 1 — Shared `modelrelay-ops` Crate, Active-Batch Guard & `allow_remote_backend`
 - Extract `provider`, `skills`, and `diagnostics_report` out of `crates/modelrelay-cli` into `crates/modelrelay-ops` with clean typed library APIs (preserving byte-identical CLI behavior and receipts).
 - Relax `modelrelay-core::plugin_host` and `modelrelay provider` (optionally aliased as `modelrelay integration`) so non-backend plugins are routed by capability (`provider` / `mcp_config`) rather than strictly `kind == "provider"`, while keeping `kind == "backend"` strictly segregated for hardware lifecycle; add optional `kind: "platform"` validation and non-blocking duplicate-MCP advisory detection.
-- Implement `inspect_active_batch` and strict fail-closed enforcement in `modelrelay-ops` skills transactions (both `plan`/`status` warning + write refusal on unclosed or corrupt `agent-v3` state).
+- Implement `inspect_active_batch` and strict fail-closed enforcement in `modelrelay-ops` skills transactions (both `plan`/`status` warning + write refusal on unclosed or corrupt batch-store state).
 - Implement transactional operator config manager in `modelrelay-ops` (`relay.json` + `config/pins.json` backup, atomic write, SHA-256 re-pinning, 1-step rollback) and inert `plugins/` manifest scanner + `plugins/pins.json` pin manager.
 - Add optional `allow_remote_backend: bool` (default `false`) to `config/pins.json` in `modelrelay-core/src/live.rs`, enforcing `desktop.is_none()` when non-loopback.
 - **Independent Acceptance Gate:** New offline tests covering capability-based integration routing (including `kind: "platform"` and `kind: "backend"` isolation), duplicate-MCP advisory detection, active-batch blocking (active, closed, corrupt, `pending.json`), config edit/backup/rollback + drift refusal, inert plugin pinning, and `allow_remote_backend` loopback/remote/desktop-conflict rules; all existing `tools/test.ps1` suites pass unchanged.

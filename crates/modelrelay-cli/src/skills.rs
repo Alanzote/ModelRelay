@@ -86,7 +86,7 @@ fn print_batch_guard(guard: &BatchGuard) {
         }
         BatchGuard::CorruptOrUnverified { reason } => {
             println!(
-                "Batch guard       WARNING: unverified or corrupt agent-v3 store ({reason}) — skill writes blocked"
+                "Batch guard       WARNING: unverified or corrupt batch store ({reason}) — skill writes blocked"
             );
         }
     }

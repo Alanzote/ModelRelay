@@ -35,6 +35,7 @@ pub enum PluginPinStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DiscoveredPlugin {
     pub id: String,
+    pub version: Option<String>,
     pub kind: Option<String>,
     pub executable: Option<String>,
     pub capabilities: Vec<String>,
@@ -95,6 +96,7 @@ fn validate_manifest_inert(
     );
     if manifest.id != dir_name
         || !valid_id(&manifest.id)
+        || !modelrelay_plugin_sdk::manifest::is_valid_semver(&manifest.version)
         || manifest.schema != 1
         || !known_kind
         || manifest.host != 1
@@ -163,6 +165,7 @@ pub fn scan_plugins(plugins_dir: &Path) -> OpsResult<Vec<DiscoveredPlugin>> {
         if is_reparse_or_symlink(&meta) {
             results.push(DiscoveredPlugin {
                 id: id.to_owned(),
+                version: None,
                 kind: None,
                 executable: None,
                 capabilities: Vec::new(),
@@ -191,6 +194,7 @@ pub fn scan_plugins(plugins_dir: &Path) -> OpsResult<Vec<DiscoveredPlugin>> {
                 };
                 results.push(DiscoveredPlugin {
                     id: manifest.id,
+                    version: Some(manifest.version),
                     kind: Some(manifest.kind),
                     executable: Some(manifest.executable),
                     capabilities: manifest.capabilities,
@@ -206,6 +210,7 @@ pub fn scan_plugins(plugins_dir: &Path) -> OpsResult<Vec<DiscoveredPlugin>> {
             Err(reason) => {
                 results.push(DiscoveredPlugin {
                     id: id.to_owned(),
+                    version: None,
                     kind: None,
                     executable: None,
                     capabilities: Vec::new(),
@@ -225,6 +230,7 @@ pub fn scan_plugins(plugins_dir: &Path) -> OpsResult<Vec<DiscoveredPlugin>> {
         if !seen_ids.contains(id) {
             results.push(DiscoveredPlugin {
                 id: id.clone(),
+                version: None,
                 kind: None,
                 executable: None,
                 capabilities: Vec::new(),
@@ -333,7 +339,7 @@ mod tests {
         fs::write(t3.join("t3-code.exe"), b"fake-binary-v1").unwrap();
         fs::write(
             t3.join("plugin.json"),
-            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","executable":"t3-code.exe","min":1,"max":1,"capabilities":["skill_binding","mcp_config"]}"#,
+            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code.exe","min":1,"max":1,"capabilities":["skill_binding","mcp_config"]}"#,
         )
         .unwrap();
 

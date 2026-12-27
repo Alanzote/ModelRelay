@@ -2214,6 +2214,7 @@ mod tests {
 
     fn sample_status(active: usize, queued: usize, blocked: bool, draining: bool) -> Status {
         Status {
+            version: modelrelay_core::version::BUILD_VERSION.into(),
             run_id: "run-1".into(),
             diagnostics: "off".into(),
             pid: 42,

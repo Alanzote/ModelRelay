@@ -1034,7 +1034,7 @@ mod tests {
         );
 
         let plan = Plan {
-            schema: crate::store::SCHEMA.into(),
+            schema: crate::store::SCHEMA,
             batch: "T1".into(),
             baseline: head.clone(),
             protected: vec!["protected.py".into()],

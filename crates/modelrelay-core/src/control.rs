@@ -386,6 +386,8 @@ pub fn format_phase(
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
     #[serde(default)]
     pub diagnostics: String,
     pub run_id: String,
@@ -526,6 +528,7 @@ async fn exchange(
     let snapshot = {
         let m = s.stats.lock().unwrap();
         Status {
+            version: crate::version::BUILD_VERSION.to_owned(),
             diagnostics,
             run_id: id.into(),
             pid: std::process::id(),
@@ -756,6 +759,7 @@ mod tests {
         assert!(cut.encode_utf16().count() <= 7);
 
         let mut status = Status {
+            version: crate::version::BUILD_VERSION.to_owned(),
             diagnostics: "off".into(),
             run_id: "1-0000000000000000".into(),
             pid: 1,

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     name = "modelrelay",
-    version,
+    version = modelrelay_core::version::BUILD_VERSION,
     bin_name = "modelrelay",
     about = "ModelRelay - local Windows proxy",
     after_long_help = r"Examples:

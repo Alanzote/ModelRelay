@@ -102,6 +102,7 @@ pub fn load_pins(plugins_dir: &Path) -> Result<PinsFile> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PinnedPluginInfo {
     pub id: String,
+    pub version: String,
     pub kind: String,
     pub executable: String,
     pub manifest_sha256: String,
@@ -123,6 +124,7 @@ fn read_verified_manifest(
         .map_err(|_| Error::Manifest)?;
     let mut seen = BTreeSet::new();
     if manifest.id != plugin_id
+        || !modelrelay_plugin_sdk::manifest::is_valid_semver(&manifest.version)
         || manifest.schema != 1
         || manifest.kind != pin.kind
         || manifest.host != 1
@@ -155,6 +157,7 @@ pub fn list_pinned_plugins(plugins_dir: &Path) -> Result<Vec<PinnedPluginInfo>> 
         let (_, manifest) = read_verified_manifest(&base, id, pin)?;
         out.push(PinnedPluginInfo {
             id: manifest.id,
+            version: manifest.version,
             kind: manifest.kind,
             executable: manifest.executable,
             manifest_sha256: pin.manifest_sha256.clone(),
@@ -433,13 +436,13 @@ mod tests {
         let t3_manifest = t3_dir.join("plugin.json");
         fs::write(
             &t3_manifest,
-            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","executable":"t3-code.exe","min":1,"max":1,"capabilities":["skill_binding","mcp_config"]}"#,
+            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code.exe","min":1,"max":1,"capabilities":["skill_binding","mcp_config"]}"#,
         )
         .unwrap();
         let be_manifest = be_dir.join("plugin.json");
         fs::write(
             &be_manifest,
-            r#"{"schema":1,"host":1,"kind":"backend","id":"lmstudio","executable":"lmstudio-backend.exe","min":1,"max":1,"capabilities":["validate","inspect","lifecycle","settings_schema"]}"#,
+            r#"{"schema":1,"host":1,"kind":"backend","id":"lmstudio","version":"0.1.0","executable":"lmstudio-backend.exe","min":1,"max":1,"capabilities":["validate","inspect","lifecycle","settings_schema"]}"#,
         )
         .unwrap();
 

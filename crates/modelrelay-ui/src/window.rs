@@ -217,8 +217,32 @@ pub fn render_main_window(
                     }
                 }
 
-                // Bottom utility footer: Quit tray
+                // Bottom utility footer: version & Quit tray
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                    let build_ver = modelrelay_core::version::BUILD_VERSION;
+                    let short_ver = format!("v{}", modelrelay_core::version::VERSION);
+                    if collapsed {
+                        ui.label(
+                            RichText::new(&short_ver)
+                                .monospace()
+                                .color(pal.text_muted)
+                                .size(10.0),
+                        )
+                        .on_hover_text(format!("ModelRelay {build_ver}"));
+                    } else {
+                        Frame::new()
+                            .inner_margin(Margin::symmetric(10, 0))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(build_ver)
+                                        .monospace()
+                                        .color(pal.text_muted)
+                                        .size(10.5),
+                                )
+                                .on_hover_text(format!("ModelRelay {build_ver}"));
+                            });
+                    }
+                    ui.add_space(4.0);
                     let tip = "Quit the tray app (any running relay stays active). Closing this window hides it back to the tray.";
                     if collapsed {
                         if widgets::icon_button(

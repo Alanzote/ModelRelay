@@ -1320,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "modelrelay-mcp"
-version = "3.3.0"
+version = "0.1.0"
 dependencies = [
  "modelrelay-skills",
  "serde",
@@ -1366,7 +1366,7 @@ dependencies = [
 
 [[package]]
 name = "modelrelay-skills"
-version = "3.4.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",

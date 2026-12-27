@@ -79,6 +79,7 @@ fn sample_anchor() -> TrayAnchor {
 
 fn sample_running_status() -> Status {
     Status {
+        version: modelrelay_core::version::BUILD_VERSION.into(),
         run_id: "harness-run-1".into(),
         diagnostics: "off".into(),
         pid: 4242,

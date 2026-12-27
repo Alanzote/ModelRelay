@@ -1710,7 +1710,18 @@ fn render_plugins_pins(
                         |ui, inner_w| {
                             let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
                             widgets::table_cell(ui, cols[0], |ui| {
-                                ui.label(RichText::new(&p.id).monospace().strong().size(12.5));
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.label(RichText::new(&p.id).monospace().strong().size(12.5));
+                                    if let Some(ref ver) = p.version {
+                                        ui.label(
+                                            RichText::new(format!("v{ver}"))
+                                                .monospace()
+                                                .color(pal.text_muted)
+                                                .size(10.5),
+                                        );
+                                    }
+                                });
                             });
                             widgets::table_cell(ui, cols[1], |ui| {
                                 ui.label(

@@ -684,10 +684,12 @@ pub async fn run_guarded(
             ""
         };
         let mut preview = format!(
-            "Supervised live listener http://{address} | backend {} at {}{remote_tag}\nPlugin {} SHA-256 {}\nRelay SHA-256 {} | manifest SHA-256 {}",
+            "ModelRelay {}\nSupervised live listener http://{address} | backend {} at {}{remote_tag}\nPlugin {} v{} SHA-256 {}\nRelay SHA-256 {} | manifest SHA-256 {}",
+            crate::version::BUILD_VERSION,
             backend.id,
             backend.endpoint,
             backend.plugin,
+            preset.host.plugin.manifest.version,
             backend.sha256,
             pins.relay_sha256,
             preset.manifest_sha256
@@ -801,6 +803,21 @@ async fn serve_operator(
         .as_nanos();
     let root = checked(base, "runs")?.join(format!("run-{stamp}-{}", std::process::id()));
     let Preset { host, files, .. } = preset.stage(&root, &pins).inspect_err(|_| eprintln!("Could not create a fresh verified run. Check runs/ permissions and preserve any partial history."))?;
+    let mut plugin_fields = std::collections::BTreeMap::new();
+    plugin_fields.insert(
+        "plugin_version".to_owned(),
+        crate::logging::LogValue::Str(host.plugin.manifest.version.clone()),
+    );
+    crate::logging::emit_full(
+        crate::logging::LogLevel::Info,
+        "operator",
+        "backend_plugin_verified",
+        None,
+        Some(&host.plugin.manifest.id),
+        None,
+        None,
+        plugin_fields,
+    );
     eprintln!("Run directory {}", root.display());
     let result = proxy::serve_qualification(
         host,
@@ -930,7 +947,7 @@ mod tests {
         let manifest = be.join("plugin.json");
         fs::write(
             &manifest,
-            r#"{"schema":1,"host":1,"kind":"backend","id":"lmstudio","executable":"lmstudio-backend.exe","min":1,"max":1,"capabilities":["validate","inspect","lifecycle"]}"#,
+            r#"{"schema":1,"host":1,"kind":"backend","id":"lmstudio","version":"0.1.0","executable":"lmstudio-backend.exe","min":1,"max":1,"capabilities":["validate","inspect","lifecycle"]}"#,
         )
         .unwrap();
         let mut map = BTreeMap::new();

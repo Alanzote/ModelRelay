@@ -40,7 +40,7 @@ crates/
   modelrelay-tray-windows/           # Windows Win32 Shell_NotifyIconW, TaskbarCreated, DPI anchor & single-instance implementation
   modelrelay-ui/                     # Pure cross-platform `egui` views (popover, Overview, Projects, Settings, Diagnostics, Setup) & headless tests
   modelrelay-mcp/                    # Decoupled stdio JSON-RPC 2.0 MCP server (7 static typed tools, recovery, worktree parallel writers)
-  modelrelay-skills/                 # Pure cross-platform v3.4 role renderer + embedded `templates/` (`*.md`, `routes.json`)
+  modelrelay-skills/                 # Pure cross-platform role renderer + embedded `templates/` (`*.md`, `routes.json`)
   modelrelay-plugin-sdk/             # Shared typed plugin contracts, framing, settings_schema, McpDeliveryMode & serve_integration
   modelrelay-monitor/                # Pure cross-platform hardware Monitor trait & numeric Sample contract
   modelrelay-monitor-windows/        # Windows CPU/RAM + optional NVML monitor implementation
@@ -50,12 +50,12 @@ plugins/                             # Independently built out-of-process plugin
   t3-code/                           # `t3-code` `platform` plugin (`skill_binding` + `GuidedManual` `mcp_config` via serve_integration)
 tests/
   fixtures/                          # Consolidated test fixtures (`mock-backend/`, `skills-pilot/`, `http_request.rs`, synthetic peers)
-  offline/                           # Deterministic offline regression suites (`mcp_contract.py`, `v33_acceptance.py`, etc.)
+  offline/                           # Deterministic offline regression suites (`mcp_contract.py`, `provider_and_mcp_acceptance.py`, etc.)
   desktop/                           # Job-free Windows desktop, control-pipe, deadline, concurrency, and tray suites
   opencode/                          # Opt-in OpenCode binary compatibility & skill delivery suites
 benchmarks/                          # Standalone llama-server engine parameter benchmarks
 resources/windows/                   # Shared Windows shell & tray icons / RC templates
-tools/                               # Unified test runner (`test.ps1`) and Windows icon generator
+tools/                               # Unified test runner (`test.ps1`), version checker (`version.ps1`), store migration & icon generator
 ```
 
 ## Proxy, scheduler & concurrency
@@ -66,4 +66,4 @@ tools/                               # Unified test runner (`test.ps1`) and Wind
 - **Request limits & isolation:** Serialized chat requests are capped at 8 MiB; per-slot cancellation drains disconnected upstream streams without disturbing siblings while blocking new admissions on any ambiguous failure.
 - **Control plane:** CLI and Windows tray share one supervisor via per-run authenticated Windows named pipes (`PID` + creation time + user + executable image verification). No shutdown or diagnostics control is exposed on the HTTP listener.
 
-For the active unified `v3.4` implementation plan, see [`docs/v34-plan.md`](v34-plan.md) (and [`docs/ui-tray-plan.md`](ui-tray-plan.md) for the locked `egui` UI spec). The archived `v3.3` plugin & MCP specification lives at [`docs/history/v33-plan.md`](history/v33-plan.md), alongside earlier proposals in [`docs/history/`](history/README.md) and [`DECISIONS.md`](../DECISIONS.md).
+For the versioning contract, see [`docs/versioning.md`](versioning.md) and [`CHANGELOG.md`](../CHANGELOG.md); for the `egui` tray & companion UI spec, see [`docs/ui-tray-plan.md`](ui-tray-plan.md). Archived pre-reset specifications (`v3.3`, `v3.4`) and historical reports live in [`docs/history/`](history/README.md) alongside [`DECISIONS.md`](../DECISIONS.md).
