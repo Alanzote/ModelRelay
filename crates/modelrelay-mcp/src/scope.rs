@@ -343,16 +343,23 @@ pub fn apply_tracked_deltas(
 }
 
 /// Build the effective `Task` view for assignment `i`, combining the immutable frozen plan task
-/// with any Architect-authorized `ScopeAmendment` workspaces for `task_id`.
+/// with any Architect-authorized `ScopeAmendment` file grants and workspaces for `task_id`.
 pub fn effective_task(s: &State, i: usize) -> Task {
-    effective_task_with(s, i, &[])
+    effective_task_with(s, i, &[], &[])
 }
 
-pub fn effective_task_with(s: &State, i: usize, extra_workspaces: &[Workspace]) -> Task {
+pub fn effective_task_with(
+    s: &State,
+    i: usize,
+    extra_grants: &[Grant],
+    extra_workspaces: &[Workspace],
+) -> Task {
     let mut t = s.plan.tasks[i].clone();
     for amendment in s.amendments.iter().filter(|a| a.task_id == t.id) {
+        merge_grants(&mut t.operations, &amendment.grants);
         merge_workspaces(&mut t.workspaces, &amendment.workspaces);
     }
+    merge_grants(&mut t.operations, extra_grants);
     merge_workspaces(&mut t.workspaces, extra_workspaces);
     t
 }
@@ -361,6 +368,14 @@ pub fn effective_tasks(s: &State, up_to: usize) -> Vec<Task> {
     (0..up_to.min(s.plan.tasks.len()))
         .map(|k| effective_task(s, k))
         .collect()
+}
+
+fn merge_grants(dest: &mut Vec<Grant>, incoming: &[Grant]) {
+    for g in incoming {
+        if !dest.iter().any(|e| e.path.eq_ignore_ascii_case(&g.path)) {
+            dest.push(g.clone());
+        }
+    }
 }
 
 fn merge_workspaces(dest: &mut Vec<Workspace>, incoming: &[Workspace]) {
@@ -376,6 +391,268 @@ fn merge_workspaces(dest: &mut Vec<Workspace>, incoming: &[Workspace]) {
             }
         } else {
             dest.push(w.clone());
+        }
+    }
+}
+
+fn plan_ancestors(plan: &Plan) -> BTreeMap<String, BTreeSet<String>> {
+    let mut ancestors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for t in &plan.tasks {
+        let mut reach = BTreeSet::new();
+        for (dep_id, _) in &t.dependencies {
+            reach.insert(dep_id.clone());
+            if let Some(prev) = ancestors.get(dep_id) {
+                reach.extend(prev.iter().cloned());
+            }
+        }
+        ancestors.insert(t.id.clone(), reach);
+    }
+    ancestors
+}
+
+/// Validate Architect-amended file grants (`operations`) and workspace additions against:
+/// - path safety, regular-file checks, protected paths, and `.modelrelay/` metadata rules;
+/// - duplicate/conflicting grants within the amendment or against the task's effective scope;
+/// - baseline existence consistency against `base_snap` (`create` vs `modify`/`delete`);
+/// - strict disjointness with any other currently active writer sibling;
+/// - non-overlap with unactivated non-dependent future tasks and lifecycle consistency with
+///   dependent future tasks.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_amended_scope(
+    target_root: &Path,
+    s: &State,
+    i: usize,
+    prev_eff: &Task,
+    base_snap: &Snapshot,
+    grants: &[Grant],
+    extra_workspaces: &[Workspace],
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let tid = prev_eff.id.as_str();
+    let mut seen_in_req = BTreeSet::new();
+    for g in grants {
+        let valid_grant = safe(&g.path)
+            && seen_in_req.insert(g.path.to_ascii_lowercase())
+            && valid_op(&g.op)
+            && g.predicate.as_ref().is_none_or(|p| !p.trim().is_empty());
+        if !valid_grant {
+            issues.push(
+                ValidationIssue::error(
+                    "grant",
+                    format!(
+                        "task {tid}: invalid or duplicate amended grant for '{}'",
+                        g.path
+                    ),
+                )
+                .with_field("operations")
+                .with_task(tid)
+                .with_path(&g.path),
+            );
+            continue;
+        }
+        if s.plan.protected.iter().any(|p| under(&g.path, p))
+            || crate::project_settings::is_modelrelay_metadata_path(&g.path)
+        {
+            issues.push(
+                ValidationIssue::critical(
+                    "protected",
+                    format!(
+                        "task {tid}: amended grant '{}' targets a protected or ModelRelay metadata path",
+                        g.path
+                    ),
+                )
+                .with_field("operations")
+                .with_task(tid)
+                .with_path(&g.path),
+            );
+            continue;
+        }
+        if let Err(code) = regular_in(target_root, &g.path) {
+            issues.push(
+                ValidationIssue::error(
+                    code,
+                    format!(
+                        "task {tid}: unsafe or symlinked amended grant path '{}'",
+                        g.path
+                    ),
+                )
+                .with_field("operations")
+                .with_task(tid)
+                .with_path(&g.path),
+            );
+            continue;
+        }
+        if prev_eff
+            .operations
+            .iter()
+            .any(|existing| existing.path.eq_ignore_ascii_case(&g.path))
+        {
+            issues.push(
+                ValidationIssue::error(
+                    "grant",
+                    format!(
+                        "task {tid}: path '{}' is already granted in the task's effective operations",
+                        g.path
+                    ),
+                )
+                .with_field("operations")
+                .with_task(tid)
+                .with_path(&g.path),
+            );
+            continue;
+        }
+        if prev_eff
+            .workspaces
+            .iter()
+            .chain(extra_workspaces.iter())
+            .any(|w| under(&g.path, &w.path) || under(&w.path, &g.path))
+        {
+            issues.push(
+                ValidationIssue::error(
+                    "grant",
+                    format!(
+                        "task {tid}: amended grant '{}' overlaps a declared workspace",
+                        g.path
+                    ),
+                )
+                .with_field("operations")
+                .with_task(tid)
+                .with_path(&g.path),
+            );
+            continue;
+        }
+        let exists_in_base = base_snap.contains_key(&g.path);
+        if (g.op == "create") == exists_in_base {
+            let detail = if g.op == "create" {
+                format!(
+                    "task {tid}: amended operation 'create' conflicts with existing path '{}' in task baseline (use 'modify')",
+                    g.path
+                )
+            } else {
+                format!(
+                    "task {tid}: amended operation '{}' requires '{}' to exist in task baseline (use 'create')",
+                    g.op, g.path
+                )
+            };
+            issues.push(
+                ValidationIssue::error("operation", detail)
+                    .with_field("operations")
+                    .with_task(tid)
+                    .with_path(&g.path),
+            );
+        }
+    }
+
+    let eff_candidate = effective_task_with(s, i, grants, extra_workspaces);
+    for j in s.active() {
+        if j == i || s.plan.tasks[j].read_only {
+            continue;
+        }
+        let sibling = effective_task(s, j);
+        if !tasks_disjoint(&eff_candidate, &sibling) {
+            issues.push(
+                ValidationIssue::error(
+                    "undeclared_overlap",
+                    format!(
+                        "task {tid}: amended scope overlaps active parallel sibling '{}'",
+                        sibling.id
+                    ),
+                )
+                .with_field("operations")
+                .with_task(tid),
+            );
+        }
+    }
+
+    let ancestors = plan_ancestors(&s.plan);
+    for (k, future_raw) in s.plan.tasks.iter().enumerate() {
+        if k == i || s.records.get(k).is_some() || future_raw.read_only {
+            continue;
+        }
+        let future_eff = effective_task(s, k);
+        let depends_on_i = ancestors
+            .get(&future_raw.id)
+            .is_some_and(|a| a.contains(tid));
+        if !depends_on_i {
+            for g in grants {
+                let overlaps_op = future_eff
+                    .operations
+                    .iter()
+                    .any(|fg| under(&g.path, &fg.path) || under(&fg.path, &g.path));
+                let overlaps_ws = future_eff
+                    .workspaces
+                    .iter()
+                    .any(|fw| under(&g.path, &fw.path) || under(&fw.path, &g.path));
+                if overlaps_op || overlaps_ws {
+                    issues.push(
+                        ValidationIssue::error(
+                            "undeclared_overlap",
+                            format!(
+                                "task {tid}: amended grant '{}' overlaps unactivated independent task '{}' without a dependency edge",
+                                g.path, future_raw.id
+                            ),
+                        )
+                        .with_field("operations")
+                        .with_task(tid)
+                        .with_path(&g.path),
+                    );
+                }
+            }
+            for w in extra_workspaces {
+                let overlaps_op = future_eff
+                    .operations
+                    .iter()
+                    .any(|fg| under(&fg.path, &w.path) || under(&w.path, &fg.path));
+                if overlaps_op {
+                    issues.push(
+                        ValidationIssue::error(
+                            "undeclared_overlap",
+                            format!(
+                                "task {tid}: amended workspace '{}' overlaps unactivated independent task '{}'",
+                                w.path, future_raw.id
+                            ),
+                        )
+                        .with_field("workspaces")
+                        .with_task(tid)
+                        .with_path(&w.path),
+                    );
+                }
+            }
+        } else {
+            for g in grants {
+                for fg in &future_eff.operations {
+                    if !fg.path.eq_ignore_ascii_case(&g.path) {
+                        continue;
+                    }
+                    if g.op == "create" && fg.op == "create" {
+                        issues.push(
+                            ValidationIssue::error(
+                                "operation",
+                                format!(
+                                    "task {tid}: amended 'create' for '{}' conflicts with dependent task '{}' also declaring 'create'",
+                                    g.path, future_raw.id
+                                ),
+                            )
+                            .with_field("operations")
+                            .with_task(tid)
+                            .with_path(&g.path),
+                        );
+                    } else if g.op == "delete" && matches!(fg.op.as_str(), "modify" | "delete") {
+                        issues.push(
+                            ValidationIssue::error(
+                                "operation",
+                                format!(
+                                    "task {tid}: amended 'delete' for '{}' breaks dependent task '{}' declaring '{}'",
+                                    g.path, future_raw.id, fg.op
+                                ),
+                            )
+                            .with_field("operations")
+                            .with_task(tid)
+                            .with_path(&g.path),
+                        );
+                    }
+                }
+            }
         }
     }
 }

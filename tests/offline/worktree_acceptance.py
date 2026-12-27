@@ -238,6 +238,585 @@ class V34Phase3aAcceptance(unittest.TestCase):
         self.assertEqual(len(rev["amendments"]), 1)
         self.assertEqual(rev["amendments"][0]["fileHashes"]["ignored-dir/cache.bin"], cache_hash)
 
+    def test_amend_scope_file_operations_revalidate_and_resume_same_developer(self):
+        # Seed tracked build registration file and independent future target.
+        (self.repo / "CMakeLists.txt").write_text("add_test(existing)\n", encoding="utf-8")
+        (self.repo / "future_only.txt").write_text("future-base\n", encoding="utf-8")
+        subprocess.run(["git", "add", "CMakeLists.txt", "future_only.txt"], cwd=self.repo, check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "add build file and future target",
+            ],
+            cwd=self.repo,
+            check=True,
+        )
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+
+        arch = self.open_mcp(role="architect")
+        coord = self.open_mcp(role="coordinator")
+        dev = self.open_mcp(role="developer")
+
+        # --- Scenario A (S51-style): mode="revalidate" with omitted tracked file operation ---
+        t1 = writer_task("T1", "src.txt", "modify")
+        t2 = writer_task("T2", "spin_test.cpp", "create", deps=[["T1", "completed"]])
+        plan_a = make_plan("AMOPS1", head, [t1, t2])
+        frozen_a, is_err = arch.call_tool("mr_plan", {"plan": plan_a})
+        self.assertFalse(is_err, frozen_a)
+        binding_a = frozen_a["binding"]
+
+        # Settle T1 cleanly first.
+        w1, is_err = coord.call_tool(
+            "mr_activate_wave",
+            {"batch": "AMOPS1", "max_slots": 1, "skill_hash": TEST_SKILL_HASH, "relay_url": "http://127.0.0.1:1"},
+        )
+        self.assertFalse(is_err, w1)
+        p1 = w1["assignments"][0]["permit"]
+        (self.repo / "src.txt").write_text("t1-done\n", encoding="utf-8")
+        sub1, is_err = dev.call_tool(
+            "mr_submit",
+            {
+                "assignment": "AMOPS1.T1",
+                "outcome": "t1 complete",
+                "checks": {"unit": 0},
+                "deliverables": {"code": "src.txt"},
+            },
+        )
+        self.assertFalse(is_err, sub1)
+        set1, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "AMOPS1.T1",
+                "permit": p1,
+                "native_id": "na1",
+                "child_id": "ca1",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertFalse(is_err, set1)
+
+        # Activate T2; Developer creates spin_test.cpp AND edits omitted CMakeLists.txt, then submits.
+        w2, is_err = coord.call_tool(
+            "mr_activate_wave",
+            {"batch": "AMOPS1", "max_slots": 1, "skill_hash": TEST_SKILL_HASH, "relay_url": "http://127.0.0.1:1"},
+        )
+        self.assertFalse(is_err, w2)
+        p2 = w2["assignments"][0]["permit"]
+        (self.repo / "spin_test.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+        (self.repo / "CMakeLists.txt").write_text(
+            "add_test(existing)\nadd_test(spin_test)\n", encoding="utf-8"
+        )
+        cmake_hash = sha256_file(self.repo / "CMakeLists.txt")
+
+        rej2, is_err = dev.call_tool(
+            "mr_submit",
+            {
+                "assignment": "AMOPS1.T2",
+                "outcome": "added spin_test and registered in CMakeLists.txt",
+                "checks": {"unit": 0},
+                "deliverables": {"code": "spin_test.cpp"},
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(rej2["state"], "blocked")
+        self.assertIn("unexpected", [f["code"] for f in rej2["findings"]])
+
+        # Negative gate: protected file in operations fails closed.
+        bad_prot, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "AMOPS1.T2",
+                "plan_hash": binding_a,
+                "revision": 1,
+                "scope_reviewed": True,
+                "reason": "attempt protected op",
+                "operations": [{"op": "modify", "path": "protected.txt"}],
+                "file_hashes": {"protected.txt": sha256_file(self.repo / "protected.txt")},
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertIn("protected", {e["code"] for e in bad_prot["errors"]})
+
+        # Negative gate: already-granted file cannot be duplicated in amended operations.
+        bad_dup, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "AMOPS1.T2",
+                "plan_hash": binding_a,
+                "revision": 1,
+                "scope_reviewed": True,
+                "reason": "duplicate grant",
+                "operations": [{"op": "modify", "path": "spin_test.cpp"}],
+                "file_hashes": {"spin_test.cpp": sha256_file(self.repo / "spin_test.cpp")},
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertIn("grant", {e["code"] for e in bad_dup["errors"]})
+
+        # Negative gate: mode="revalidate" rejects 'predicate' on amended grant (predates Developer submit).
+        bad_pred, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "AMOPS1.T2",
+                "plan_hash": binding_a,
+                "revision": 1,
+                "scope_reviewed": True,
+                "reason": "Authorize omitted CMakeLists.txt test registration",
+                "operations": [
+                    {
+                        "op": "modify",
+                        "path": "CMakeLists.txt",
+                        "predicate": "register spin_test target",
+                    }
+                ],
+                "file_hashes": {"CMakeLists.txt": cmake_hash},
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertIn("grant", {e["code"] for e in bad_pred["errors"]})
+
+        # Positive path: Architect amends T2 with modify CMakeLists.txt + exact hash (default mode=revalidate).
+        am_a, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "AMOPS1.T2",
+                "plan_hash": binding_a,
+                "revision": 1,
+                "scope_reviewed": True,
+                "reason": "Authorize omitted CMakeLists.txt test registration",
+                "operations": [{"op": "modify", "path": "CMakeLists.txt"}],
+                "file_hashes": {"CMakeLists.txt": cmake_hash},
+            },
+        )
+        self.assertFalse(is_err, am_a)
+        self.assertEqual(am_a["state"], "submitted")
+        self.assertEqual(am_a["next"], "settle")
+        self.assertEqual(am_a["binding"], binding_a)
+        self.assertEqual(am_a["amendment"]["mode"], "revalidate")
+        self.assertEqual(am_a["amendment"]["revalidationOutcome"], "passed")
+        self.assertEqual(am_a["amendment"]["grants"][0]["path"], "CMakeLists.txt")
+        self.assertEqual(am_a["amendment"]["grants"][0]["op"], "modify")
+
+        # Coordinator settles T2 directly with its original permit (no Developer resume needed).
+        set2, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "AMOPS1.T2",
+                "permit": p2,
+                "native_id": "na2",
+                "child_id": "ca2",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertFalse(is_err, set2)
+        self.assertEqual(set2["state"], "verified")
+
+        acc_a, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "accept",
+                "batch": "AMOPS1",
+                "native_settled": True,
+                "scope_reviewed": True,
+                "checks_passed": True,
+                "reason": "verified after file-op amend_scope",
+            },
+        )
+        self.assertFalse(is_err, acc_a)
+        self.assertEqual(acc_a["state"], "accepted")
+
+        # Reset working tree cleanly for Scenario B.
+        subprocess.run(["git", "reset", "--hard", "HEAD"], cwd=self.repo, check=True)
+        (self.repo / "spin_test.cpp").unlink()
+
+        # --- Scenario B: mode="resume" — Developer stopped BEFORE editing omitted file ---
+        tb1 = writer_task("T1", "src.txt", "modify")
+        tb2 = writer_task("T2", "future_only.txt", "modify")  # independent of T1!
+        plan_b = make_plan("AMRES1", head, [tb1, tb2])
+        frozen_b, is_err = arch.call_tool("mr_plan", {"plan": plan_b})
+        self.assertFalse(is_err, frozen_b)
+        binding_b = frozen_b["binding"]
+
+        wb1, is_err = coord.call_tool(
+            "mr_activate_wave",
+            {"batch": "AMRES1", "max_slots": 1, "skill_hash": TEST_SKILL_HASH, "relay_url": "http://127.0.0.1:1"},
+        )
+        self.assertFalse(is_err, wb1)
+        pb1 = wb1["assignments"][0]["permit"]
+
+        # Developer only edits granted src.txt, notices CMakeLists.txt is missing, stops BEFORE editing it,
+        # and Coordinator blocks & escalates to Architect.
+        (self.repo / "src.txt").write_text("partial-work\n", encoding="utf-8")
+        blk, is_err = coord.call_tool(
+            "mr_close",
+            {"action": "block", "batch": "AMRES1", "reason": "T1 needs CMakeLists.txt"},
+        )
+        self.assertFalse(is_err, blk)
+        self.assertEqual(blk["state"], "blocked")
+
+        # Negative gate: mode="revalidate" fails with missing_submission (hinting mode='resume').
+        no_sub, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "AMRES1.T1",
+                "plan_hash": binding_b,
+                "revision": 1,
+                "scope_reviewed": True,
+                "reason": "no submission yet",
+                "operations": [{"op": "modify", "path": "CMakeLists.txt"}],
+                "file_hashes": {"CMakeLists.txt": sha256_file(self.repo / "CMakeLists.txt")},
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertIn("missing_submission", {e["code"] for e in no_sub["errors"]})
+
+        # Negative gate: amending an independent future task's path fails closed (undeclared_overlap).
+        ov_err, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "AMRES1.T1",
+                "plan_hash": binding_b,
+                "revision": 1,
+                "scope_reviewed": True,
+                "mode": "resume",
+                "reason": "would collide with independent T2",
+                "operations": [{"op": "modify", "path": "future_only.txt"}],
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertIn("undeclared_overlap", {e["code"] for e in ov_err["errors"]})
+
+        # Negative gate: unreviewed rogue file on disk blocks mode="resume".
+        (self.repo / "rogue_unreviewed.txt").write_text("stray\n", encoding="utf-8")
+        rogue_err, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "AMRES1.T1",
+                "plan_hash": binding_b,
+                "revision": 1,
+                "scope_reviewed": True,
+                "mode": "resume",
+                "reason": "authorize CMakeLists.txt",
+                "operations": [{"op": "modify", "path": "CMakeLists.txt"}],
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertIn("unexpected", {e["code"] for e in rogue_err["errors"]})
+        (self.repo / "rogue_unreviewed.txt").unlink()
+
+        # Positive path: Architect amends T1 in mode="resume" with a predicate (no file_hashes needed for untouched CMakeLists.txt).
+        am_b, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "AMRES1.T1",
+                "plan_hash": binding_b,
+                "revision": 1,
+                "scope_reviewed": True,
+                "mode": "resume",
+                "reason": "Grant CMakeLists.txt so same Developer thread can finish and verify",
+                "operations": [
+                    {
+                        "op": "modify",
+                        "path": "CMakeLists.txt",
+                        "predicate": "register resumed_target",
+                    }
+                ],
+            },
+        )
+        self.assertFalse(is_err, am_b)
+        self.assertEqual(am_b["state"], "active")
+        self.assertEqual(am_b["next"], "resume_developer")
+        self.assertEqual(am_b["amendment"]["mode"], "resume")
+        self.assertEqual(am_b["amendment"]["revalidationOutcome"], "resumed")
+        self.assertEqual(am_b["amendment"]["grants"][0]["path"], "CMakeLists.txt")
+
+        # Same Developer calls mr_submit(action="resume") and immediately sees CMakeLists.txt (and predicate) in effective ops!
+        res_info, is_err = dev.call_tool(
+            "mr_submit",
+            {"action": "resume", "assignment": "AMRES1.T1"},
+        )
+        self.assertFalse(is_err, res_info)
+        eff_paths = {op["path"] for op in res_info["task"]["operations"]}
+        self.assertEqual(eff_paths, {"src.txt", "CMakeLists.txt"})
+
+        # Developer finishes editing CMakeLists.txt, runs checks, and submits once (attesting the amended predicate).
+        (self.repo / "CMakeLists.txt").write_text(
+            "add_test(existing)\nadd_test(resumed_target)\n", encoding="utf-8"
+        )
+        sub_b, is_err = dev.call_tool(
+            "mr_submit",
+            {
+                "assignment": "AMRES1.T1",
+                "outcome": "finished src.txt and CMakeLists.txt after scope amendment",
+                "checks": {"unit": 0},
+                "deliverables": {"code": "src.txt"},
+                "predicates": {"register resumed_target": "registered resumed_target in CMakeLists.txt"},
+            },
+        )
+        self.assertFalse(is_err, sub_b)
+        self.assertEqual(sub_b["state"], "submitted")
+
+        # Negative gate: mode="resume" refuses once assignment is already validly submitted.
+        already_sub, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "AMRES1.T1",
+                "plan_hash": binding_b,
+                "revision": 2,
+                "scope_reviewed": True,
+                "mode": "resume",
+                "reason": "should reject submitted",
+                "operations": [{"op": "create", "path": "extra.txt"}],
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertIn("state", {e["code"] for e in already_sub["errors"]})
+
+        # Coordinator settles T1 with the original permit!
+        set_b, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "AMRES1.T1",
+                "permit": pb1,
+                "native_id": "nb1",
+                "child_id": "cb1",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertFalse(is_err, set_b)
+        self.assertEqual(set_b["state"], "eligible")
+        self.assertEqual(set_b["completed"], 1)
+
+        # --- Scenario C: hybrid mode="resume" where newly granted file was already edited before stopping ---
+        # Must fail closed if file_hashes omits the already-modified file, and succeed once attested.
+        wb2, is_err = coord.call_tool(
+            "mr_activate_wave",
+            {"batch": "AMRES1", "max_slots": 1, "skill_hash": TEST_SKILL_HASH, "relay_url": "http://127.0.0.1:1"},
+        )
+        self.assertFalse(is_err, wb2)
+        pb2 = wb2["assignments"][0]["permit"]
+        (self.repo / "future_only.txt").write_text("t2-edit\n", encoding="utf-8")
+        (self.repo / "helper.txt").write_text("already-created\n", encoding="utf-8")
+        helper_hash = sha256_file(self.repo / "helper.txt")
+
+        miss_hash, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "AMRES1.T2",
+                "plan_hash": binding_b,
+                "revision": 1,
+                "scope_reviewed": True,
+                "mode": "resume",
+                "reason": "forgot hash for already-created file",
+                "operations": [{"op": "create", "path": "helper.txt"}],
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertIn("file_hashes", {e["code"] for e in miss_hash["errors"]})
+
+        ok_hybrid, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "AMRES1.T2",
+                "plan_hash": binding_b,
+                "revision": 1,
+                "scope_reviewed": True,
+                "mode": "resume",
+                "reason": "attested already-created helper.txt and resume for checks",
+                "operations": [{"op": "create", "path": "helper.txt"}],
+                "file_hashes": {"helper.txt": helper_hash},
+            },
+        )
+        self.assertFalse(is_err, ok_hybrid)
+        self.assertEqual(ok_hybrid["state"], "active")
+        self.assertEqual(ok_hybrid["next"], "resume_developer")
+
+        sub_b2, is_err = dev.call_tool(
+            "mr_submit",
+            {
+                "assignment": "AMRES1.T2",
+                "outcome": "completed with helper.txt",
+                "checks": {"unit": 0},
+                "deliverables": {"code": "future_only.txt"},
+            },
+        )
+        self.assertFalse(is_err, sub_b2)
+        set_b2, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "AMRES1.T2",
+                "permit": pb2,
+                "native_id": "nb2",
+                "child_id": "cb2",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertFalse(is_err, set_b2)
+        self.assertEqual(set_b2["state"], "verified")
+
+        rev_b, is_err = arch.call_tool("mr_review", {"batch": "AMRES1"})
+        self.assertFalse(is_err, rev_b)
+        self.assertEqual(len(rev_b["amendments"]), 2)
+        self.assertEqual(rev_b["binding"], binding_b)
+
+    def test_worktree_parallel_amend_scope_file_ops_and_overlap_guard(self):
+        (self.repo / "a.txt").write_text("a0\n", encoding="utf-8")
+        (self.repo / "b.txt").write_text("b0\n", encoding="utf-8")
+        (self.repo / "reg.txt").write_text("reg0\n", encoding="utf-8")
+        subprocess.run(["git", "add", "a.txt", "b.txt", "reg.txt"], cwd=self.repo, check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "seed parallel files",
+            ],
+            cwd=self.repo,
+            check=True,
+        )
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+
+        cap_srv, cap_url = start_capacity_server(2)
+        self.addCleanup(cap_srv.shutdown)
+
+        arch = self.open_mcp(role="architect", relay_url=cap_url)
+        coord = self.open_mcp(role="coordinator", relay_url=cap_url)
+        dev = self.open_mcp(role="developer", relay_url=cap_url)
+
+        plan = make_plan(
+            "WTAMOPS",
+            head,
+            [writer_task("W1", "a.txt", "modify"), writer_task("W2", "b.txt", "modify")],
+        )
+        frozen, is_err = arch.call_tool("mr_plan", {"plan": plan})
+        self.assertFalse(is_err, frozen)
+        binding = frozen["binding"]
+
+        wave, is_err = coord.call_tool(
+            "mr_activate_wave",
+            {"batch": "WTAMOPS", "skill_hash": TEST_SKILL_HASH, "relay_url": cap_url},
+        )
+        self.assertFalse(is_err, wave)
+        self.assertEqual(len(wave["assignments"]), 2)
+        p_w1 = wave["assignments"][0]["permit"]
+        p_w2 = wave["assignments"][1]["permit"]
+
+        wt1 = self.root / "wt1-amops"
+        wt2 = self.root / "wt2-amops"
+        subprocess.run(["git", "worktree", "add", "--detach", str(wt1), head], cwd=self.repo, check=True)
+        subprocess.run(["git", "worktree", "add", "--detach", str(wt2), head], cwd=self.repo, check=True)
+
+        # Negative gate: amending W1 to touch active parallel sibling W2's b.txt MUST fail closed!
+        ov, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "WTAMOPS.W1",
+                "plan_hash": binding,
+                "revision": 1,
+                "scope_reviewed": True,
+                "mode": "resume",
+                "reason": "attempt overlap with active W2",
+                "operations": [{"op": "modify", "path": "b.txt"}],
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertIn("undeclared_overlap", {e["code"] for e in ov["errors"]})
+
+        # Positive path: amend W1 with disjoint reg.txt in mode="resume", then finish both worktrees.
+        ok_am, is_err = arch.call_tool(
+            "mr_close",
+            {
+                "action": "amend_scope",
+                "assignment": "WTAMOPS.W1",
+                "plan_hash": binding,
+                "revision": 1,
+                "scope_reviewed": True,
+                "mode": "resume",
+                "reason": "grant disjoint reg.txt to W1",
+                "operations": [{"op": "modify", "path": "reg.txt"}],
+            },
+        )
+        self.assertFalse(is_err, ok_am)
+        self.assertEqual(ok_am["next"], "resume_developer")
+
+        (wt1 / "a.txt").write_text("a1\n", encoding="utf-8")
+        (wt1 / "reg.txt").write_text("reg1\n", encoding="utf-8")
+        (wt2 / "b.txt").write_text("b1\n", encoding="utf-8")
+
+        sub1, is_err = dev.call_tool(
+            "mr_submit",
+            {
+                "assignment": "WTAMOPS.W1",
+                "worktree": str(wt1),
+                "outcome": "w1 updated a.txt and reg.txt",
+                "checks": {"unit": 0},
+                "deliverables": {"code": "a.txt"},
+            },
+        )
+        self.assertFalse(is_err, sub1)
+        sub2, is_err = dev.call_tool(
+            "mr_submit",
+            {
+                "assignment": "WTAMOPS.W2",
+                "worktree": str(wt2),
+                "outcome": "w2 updated b.txt",
+                "checks": {"unit": 0},
+                "deliverables": {"code": "b.txt"},
+            },
+        )
+        self.assertFalse(is_err, sub2)
+
+        s1, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "WTAMOPS.W1",
+                "permit": p_w1,
+                "native_id": "nw1",
+                "child_id": "cw1",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertFalse(is_err, s1)
+        s2, is_err = coord.call_tool(
+            "mr_settle",
+            {
+                "assignment": "WTAMOPS.W2",
+                "permit": p_w2,
+                "native_id": "nw2",
+                "child_id": "cw2",
+                "skill_hash": TEST_SKILL_HASH,
+            },
+        )
+        self.assertFalse(is_err, s2)
+        self.assertEqual(s2["state"], "verified")
+
+        # Main checkout atomically integrated a.txt, amended reg.txt, AND b.txt!
+        self.assertEqual((self.repo / "a.txt").read_text(encoding="utf-8"), "a1\n")
+        self.assertEqual((self.repo / "reg.txt").read_text(encoding="utf-8"), "reg1\n")
+        self.assertEqual((self.repo / "b.txt").read_text(encoding="utf-8"), "b1\n")
+
     def test_s34_hash_mixup_and_coordinator_replace_pre_ready_recovery(self):
         hashes = self.install_v34_skills(self.repo)
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()

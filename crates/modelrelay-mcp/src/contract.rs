@@ -75,8 +75,8 @@ pub fn validate_override(ov: &RouteOverride) -> std::result::Result<(), &'static
     Ok(())
 }
 
-/// Immutable Architect-authorized audit record approving omitted `generated` or `research`
-/// workspaces/operations without mutating the frozen `Plan`.
+/// Immutable Architect-authorized audit record approving omitted file `operations` (`Grant`)
+/// and/or `generated`/`research` workspaces without mutating the frozen `Plan`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ScopeAmendment {
@@ -87,10 +87,14 @@ pub struct ScopeAmendment {
     pub timestamp: u64,
     pub reason: String,
     pub findings: Vec<Finding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<Grant>,
     pub workspaces: Vec<Workspace>,
     pub paths: Vec<String>,
     pub operations: Vec<String>,
     pub file_hashes: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     pub revalidation_outcome: String,
 }
 
@@ -809,5 +813,28 @@ mod tests {
         let raw_record = r#"{"skill_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","activated":1,"permit_digest":"d","submitted_at":null,"settled_at":null,"progress":[],"submitted":null,"seal":null,"before":{},"after":{},"receipt":null,"changes":[],"findings":[{"code":"estimate_exceeded","seconds":1799,"severity":"info"}],"approved":{},"scratch":""}"#;
         let rec: Record = serde_json::from_str(raw_record).unwrap();
         assert_eq!(serde_json::to_string(&rec).unwrap(), raw_record);
+    }
+
+    #[test]
+    fn scope_amendment_deserializes_legacy_json_and_roundtrips_grants() {
+        let legacy = r#"{"planHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","batch":"B1","taskId":"T1","revision":1,"timestamp":10,"reason":"omitted workspace","findings":[],"workspaces":[{"path":"ignored-dir","kind":"generated","ops":["modify"]}],"paths":["ignored-dir/cache.bin"],"operations":["modify"],"fileHashes":{"ignored-dir/cache.bin":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"revalidationOutcome":"passed"}"#;
+        let parsed: ScopeAmendment = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.grants.is_empty());
+        assert_eq!(parsed.mode, None);
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), legacy);
+
+        let with_grants = ScopeAmendment {
+            grants: vec![Grant {
+                path: "CMakeLists.txt".into(),
+                op: "modify".into(),
+                predicate: Some("register spin test".into()),
+            }],
+            mode: Some("resume".into()),
+            revalidation_outcome: "resumed".into(),
+            ..parsed
+        };
+        let encoded = serde_json::to_string(&with_grants).unwrap();
+        let decoded: ScopeAmendment = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, with_grants);
     }
 }

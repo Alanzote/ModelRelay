@@ -1,5 +1,21 @@
 # ModelRelay status
 
+## File-Operation `amend_scope` & Same-Developer `resume` Continuation | 2026-12-27
+
+Expanded Architect-only `mr_close(action: "amend_scope")` beyond `workspaces`-only to support additive tracked file `operations` (`Grant`) and explicit dual post-amendment modes (`mode: "revalidate" | "resume"`), motivated by pilot project batch **S51**:
+
+- **Core MCP engine & schema ([`crates/modelrelay-mcp/src/contract.rs`](crates/modelrelay-mcp/src/contract.rs), [`scope.rs`](crates/modelrelay-mcp/src/scope.rs), [`engine.rs`](crates/modelrelay-mcp/src/engine.rs), [`mcp.rs`](crates/modelrelay-mcp/src/mcp.rs)):**
+  - Extended `ScopeAmendment` backward-compatibly with `grants: Vec<Grant>` and `mode: Option<String>`, merged both `grants` and `workspaces` in `scope::effective_task`, added `scope::validate_amended_scope` (protected/`.modelrelay/` rejection, duplicate/baseline parity, active parallel-sibling `tasks_disjoint`, and non-dependent future-task overlap / dependent lifecycle checks), and added `mode` + `operations` to the `mr_close` schema while keeping the 7-tool surface and frozen `s.plan` immutable.
+  - `mode: "revalidate"` (default) verifies exact `file_hashes`, rejects `predicate` on amended grants (preserving Developer attestation provenance), and promotes `last_submission` straight to `state: "submitted"` (`next: "settle"`). `mode: "resume"` enforces zero unreviewed edits + `file_hashes` for any already-modified amended paths, clears `blocked`, keeps the assignment `state: "active"`, and returns `next: "resume_developer"` so Coordinator resumes the same Developer thread with full context.
+- **Role skills & docs ([`crates/modelrelay-skills/templates/`](crates/modelrelay-skills/templates/), [`docs/skills-and-agent.md`](docs/skills-and-agent.md), [`DECISIONS.md`](DECISIONS.md)):**
+  - Updated `architect.md`, `coordinator.md`, `developer.md`, and `dispatch.md` for Path 1A (`revalidate` -> `settle`) and Path 1B (`resume` -> `resume_developer` on the same Developer thread), preserving vendor-neutrality.
+- **Directly measured offline verification:**
+  - `cargo fmt --all -- --check` clean; strict `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` clean (0 warnings).
+  - `cargo test --locked --offline --workspace` passed across all workspace crates (`modelrelay-mcp` `12/12` including `scope_amendment_deserializes_legacy_json_and_roundtrips_grants`, `modelrelay-skills` `4/4`, `modelrelay-core` `23/23`, `modelrelay-cli` `2/2` + `9/9` acceptance, `modelrelay-ui` `13/13` + `3/3` headless, `tray_harness` `1/1`, `tray_win32_e2e` `1/1`).
+  - Offline Python acceptance suites passed: `worktree_acceptance.py` `9/9` (including new S51-style `revalidate`, pre-submission `resume` with predicate attestation, hybrid already-modified `resume`, and parallel worktree overlap guard + atomic `apply_tracked_deltas`), `skills_cli.py` `17/17`, `mcp_contract.py` `9/9`, and `provider_and_mcp_acceptance.py` `14/14`.
+- **NOT RUN:**
+  - Release build deployment to `local/operator/` and live `modelrelay skills update` on `<pilot-project>` (pending user approval to build/deploy).
+
 ## Unified SemVer `0.1.0` Version Reset, Schema `1` Clean Break, Live Pilots & Production Rollout (`77dd906`) | 2026-12-27
 
 Implemented, independently verified offline, live-piloted on disposable T3 projects, deployed to `local/operator/`, and upgraded `<pilot-project>` (`77dd906`), keeping Git release tagging deferred until external release packaging:

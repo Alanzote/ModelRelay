@@ -135,6 +135,7 @@ class Skills(unittest.TestCase):
             "mr_close",
             "accept_settled",
             "amend_scope",
+            "resume_developer",
             "undeclared_ignored_dirs",
             "never dispatch parallel direct research leaves",
             "never run `skill` and hash in parallel",

@@ -4,11 +4,11 @@ use crate::{
     capacity,
     contract::{Approval, Plan, Receipt, RouteOverride, Submission},
     engine::{
-        self, ActivateOpts, AgentError, AgentResult, AmendScopeRequest, CloseAction, Context,
-        ReplacePreReadyRequest, ToolOutput, ValidationIssue,
+        self, ActivateOpts, AgentError, AgentResult, AmendScopeMode, AmendScopeRequest,
+        CloseAction, Context, ReplacePreReadyRequest, ToolOutput, ValidationIssue,
     },
     project_settings::{ProjectSettings, SettingsScope},
-    scope::Workspace,
+    scope::{Grant, Workspace},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1081,6 +1081,8 @@ impl Server {
                     reason: Option<String>,
                     plan_hash: Option<String>,
                     revision: Option<u32>,
+                    mode: Option<String>,
+                    operations: Option<Vec<Grant>>,
                     workspaces: Option<Vec<Workspace>>,
                     file_hashes: Option<BTreeMap<String, String>>,
                 }
@@ -1100,6 +1102,8 @@ impl Server {
                         "reason",
                         "plan_hash",
                         "revision",
+                        "mode",
+                        "operations",
                         "workspaces",
                         "file_hashes",
                     ],
@@ -1151,16 +1155,39 @@ impl Server {
                                 .with_field("revision"),
                         );
                     }
-                    if a.workspaces.is_none() {
+                    let mode = match a.mode.as_deref().unwrap_or("revalidate") {
+                        "revalidate" => AmendScopeMode::Revalidate,
+                        "resume" => AmendScopeMode::Resume,
+                        _ => {
+                            issues.push(
+                                ValidationIssue::error(
+                                    "schema",
+                                    "amend_scope mode must be 'revalidate' or 'resume'",
+                                )
+                                .with_field("mode"),
+                            );
+                            AmendScopeMode::Revalidate
+                        }
+                    };
+                    let operations = a.operations.unwrap_or_default();
+                    let workspaces = a.workspaces.unwrap_or_default();
+                    let file_hashes = a.file_hashes.unwrap_or_default();
+                    if operations.is_empty() && workspaces.is_empty() {
                         issues.push(
-                            ValidationIssue::error("schema", "amend_scope requires 'workspaces'")
-                                .with_field("workspaces"),
+                            ValidationIssue::error(
+                                "schema",
+                                "amend_scope requires at least one entry in 'operations' or 'workspaces'",
+                            )
+                            .with_field("operations"),
                         );
                     }
-                    if a.file_hashes.is_none() {
+                    if mode == AmendScopeMode::Revalidate && file_hashes.is_empty() {
                         issues.push(
-                            ValidationIssue::error("schema", "amend_scope requires 'file_hashes'")
-                                .with_field("file_hashes"),
+                            ValidationIssue::error(
+                                "schema",
+                                "amend_scope (mode: revalidate) requires 'file_hashes'",
+                            )
+                            .with_field("file_hashes"),
                         );
                     }
                     if !issues.is_empty() {
@@ -1173,8 +1200,10 @@ impl Server {
                         revision: a.revision.unwrap(),
                         scope_reviewed: a.scope_reviewed,
                         reason: a.reason.unwrap_or_default(),
-                        workspaces: a.workspaces.unwrap(),
-                        file_hashes: a.file_hashes.unwrap(),
+                        mode,
+                        operations,
+                        workspaces,
+                        file_hashes,
                     };
                     return engine::close(&ctx, action, &assignment, None, Some(req))
                         .map(|r| ToolOutput::Close(Box::new(r)));
@@ -1340,8 +1369,8 @@ fn workspace_schema() -> PropertySchema {
     )
 }
 
-fn plan_schema() -> PropertySchema {
-    let grant_schema = PropertySchema::strict_object(
+fn grant_schema() -> PropertySchema {
+    PropertySchema::strict_object(
         &["op", "path"],
         BTreeMap::from([
             (
@@ -1351,7 +1380,10 @@ fn plan_schema() -> PropertySchema {
             ("path", PropertySchema::of("string")),
             ("predicate", PropertySchema::of("string")),
         ]),
-    );
+    )
+}
+
+fn plan_schema() -> PropertySchema {
     let task_schema = PropertySchema::strict_object(
         &[
             "id",
@@ -1366,7 +1398,7 @@ fn plan_schema() -> PropertySchema {
             ("id", PropertySchema::of("string")),
             ("objective", PropertySchema::of("string")),
             ("readOnly", PropertySchema::of("boolean")),
-            ("operations", PropertySchema::array_of_schema(grant_schema)),
+            ("operations", PropertySchema::array_of_schema(grant_schema())),
             ("needs", PropertySchema::array_of("string")),
             ("checks", PropertySchema::array_of("string")),
             ("deliverables", PropertySchema::array_of("string")),
@@ -1678,7 +1710,7 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "mr_close",
-            description: "Explicit root transition (approve/accept/accept_settled/block/abandon/amend_scope) with typed attestations. Notes: 'abandon' works directly from any open state with native_settled=true and reason; 'accept_settled' requires 'block' first; 'amend_scope' revalidates into 'submitted' (next='settle' — proceed straight to mr_settle, do NOT ask Developer to resubmit).",
+            description: "Explicit root transition (approve/accept/accept_settled/block/abandon/amend_scope) with typed attestations. Notes: 'abandon' works directly from any open state with native_settled=true and reason; 'accept_settled' requires 'block' first; 'amend_scope' supports additive file 'operations' and/or 'workspaces' in two modes: 'revalidate' (default; revalidates last_submission into 'submitted', next='settle' — proceed straight to mr_settle, do NOT ask Developer to resubmit) or 'resume' (keeps assignment 'active', next='resume_developer' — Coordinator resumes the SAME Developer thread with the amended scope).",
             input_schema: ObjectSchema {
                 kind: "object",
                 additional_properties: false,
@@ -1739,15 +1771,27 @@ fn tool_definitions(role: Option<RoleScope>) -> Vec<ToolDefinition> {
                         PropertySchema::of("integer").desc("Sequential task amendment revision starting at 1 (required for amend_scope)"),
                     ),
                     (
+                        "mode",
+                        PropertySchema::of("string")
+                            .str_enum(&["revalidate", "resume"])
+                            .desc("amend_scope mode: 'revalidate' (default; promote reviewed submission straight to settle) or 'resume' (keep assignment active so Coordinator resumes the same Developer thread)"),
+                    ),
+                    (
+                        "operations",
+                        PropertySchema::array_of_schema(grant_schema()).desc(
+                            "Approved omitted file operation grants ({ op, path, predicate? }) for amend_scope",
+                        ),
+                    ),
+                    (
                         "workspaces",
                         PropertySchema::array_of_schema(workspace_schema()).desc(
-                            "Approved omitted generated/research workspace declarations (required for amend_scope)",
+                            "Approved omitted generated/research workspace declarations for amend_scope",
                         ),
                     ),
                     (
                         "file_hashes",
                         PropertySchema::map_of("string").desc(
-                            "Map of reviewed relative artifact path -> lowercase SHA-256 hex (or 'deleted') (required for amend_scope)",
+                            "Map of reviewed relative artifact path -> lowercase SHA-256 hex (or 'deleted') (required for mode='revalidate' and for any already-modified amended paths in mode='resume')",
                         ),
                     ),
                 ]),

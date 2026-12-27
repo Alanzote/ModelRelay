@@ -11,7 +11,7 @@ use crate::{
     },
     require,
     scope::{
-        self, Delta, Entry, Snapshot, Workspace, delta, reader_seal_in, snapshot_in,
+        self, Delta, Entry, Grant, Snapshot, Workspace, delta, reader_seal_in, snapshot_in,
         undeclared_ignored_dirs,
     },
     store::{self, SCHEMA},
@@ -1145,10 +1145,33 @@ pub fn collect_approval_issues(a: &Approval, s: &State, issues: &mut Vec<Validat
 pub fn summary(s: &State) -> BatchSummary {
     let phase = s.phase();
     let (next, next_hint) = match phase {
-        "active" => (
-            "resume",
-            Some("Wait for active delegated child threads to finish before settling.".to_owned()),
-        ),
+        "active" => {
+            let resumed_amendment = s.active().any(|i| {
+                s.records[i].submitted.is_none()
+                    && s.amendments
+                        .iter()
+                        .rev()
+                        .find(|a| a.task_id == s.plan.tasks[i].id)
+                        .is_some_and(|a| a.revalidation_outcome == "resumed")
+            });
+            if resumed_amendment {
+                (
+                    "resume_developer",
+                    Some(
+                        "Scope was amended in resume mode and assignment remains active. Resume the SAME Coordinator/Developer thread with the updated scope (do NOT re-activate or replace); Developer may call mr_submit(action: 'resume'), finish edits/checks, and call mr_submit(action: 'submit')."
+                            .to_owned(),
+                    ),
+                )
+            } else {
+                (
+                    "resume",
+                    Some(
+                        "Wait for active delegated child threads to finish before settling."
+                            .to_owned(),
+                    ),
+                )
+            }
+        }
         "submitted" => (
             "settle",
             Some(
@@ -3957,12 +3980,29 @@ pub fn review(
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AmendScopeMode {
+    Revalidate,
+    Resume,
+}
+
+impl AmendScopeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Revalidate => "revalidate",
+            Self::Resume => "resume",
+        }
+    }
+}
+
 pub struct AmendScopeRequest {
     pub assignment: String,
     pub plan_hash: String,
     pub revision: u32,
     pub scope_reviewed: bool,
     pub reason: String,
+    pub mode: AmendScopeMode,
+    pub operations: Vec<Grant>,
     pub workspaces: Vec<Workspace>,
     pub file_hashes: BTreeMap<String, String>,
 }
@@ -4007,6 +4047,9 @@ pub fn close(
             for w in &mut req.workspaces {
                 w.path = normalize_rel_path(w.path.trim());
             }
+            for g in &mut req.operations {
+                g.path = normalize_rel_path(g.path.trim());
+            }
             let i_opt = match assignment {
                 Some(i) if s.active().any(|k| k == i) && s.records[i].settled_at.is_none() => {
                     Some(i)
@@ -4044,13 +4087,13 @@ pub fn close(
                         .with_field("reason"),
                 );
             }
-            if req.workspaces.is_empty() {
+            if req.workspaces.is_empty() && req.operations.is_empty() {
                 issues.push(
                     ValidationIssue::error(
-                        "workspace",
-                        "amend_scope requires at least one generated or research workspace",
+                        "amend_scope",
+                        "amend_scope requires at least one file operation or generated/research workspace",
                     )
-                    .with_field("workspaces"),
+                    .with_field("operations"),
                 );
             }
             for w in &req.workspaces {
@@ -4069,11 +4112,11 @@ pub fn close(
                     );
                 }
             }
-            if req.file_hashes.is_empty() {
+            if req.mode == AmendScopeMode::Revalidate && req.file_hashes.is_empty() {
                 issues.push(
                     ValidationIssue::error(
                         "file_hashes",
-                        "amend_scope requires exact file_hashes for all reviewed workspace artifacts",
+                        "amend_scope (mode: revalidate) requires exact file_hashes for all reviewed amended artifacts",
                     )
                     .with_field("file_hashes"),
                 );
@@ -4127,7 +4170,7 @@ pub fn close(
                     issues.push(
                         ValidationIssue::error(
                             "read_only",
-                            "cannot amend workspace scope on a readOnly task",
+                            "cannot amend scope on a readOnly task",
                         )
                         .with_task(&task_id),
                     );
@@ -4147,30 +4190,60 @@ pub fn close(
                         .with_hint("pass the next sequential revision for this task"),
                     );
                 }
-                let submission = s.records[i]
-                    .submitted
-                    .clone()
-                    .or_else(|| s.records[i].last_submission.clone());
-                if submission.is_none() {
-                    issues.push(
-                        ValidationIssue::error(
-                            "missing_submission",
-                            "assignment has no Developer submission to revalidate",
-                        )
-                        .with_task(&task_id),
-                    );
-                }
 
-                // Verify every path in file_hashes lies inside an amended workspace, is non-protected,
-                // and matches exact on-disk SHA-256 (or "deleted" for deleted files).
+                let prev_eff = scope::effective_task(&s, i);
+                if req.mode == AmendScopeMode::Revalidate {
+                    for g in &req.operations {
+                        if g.predicate.is_some() {
+                            issues.push(
+                                ValidationIssue::error(
+                                    "grant",
+                                    format!(
+                                        "task {task_id}: omit 'predicate' on amended grant '{}' in mode='revalidate' (Developer submission predates this amendment)",
+                                        g.path
+                                    ),
+                                )
+                                .with_field("operations")
+                                .with_task(&task_id)
+                                .with_path(&g.path)
+                                .with_hint(
+                                    "remove 'predicate' for mode='revalidate' (document rationale in 'reason') or use mode='resume'",
+                                ),
+                            );
+                        }
+                    }
+                }
+                scope::validate_amended_scope(
+                    &target_root,
+                    &s,
+                    i,
+                    &prev_eff,
+                    base_snap,
+                    &req.operations,
+                    &req.workspaces,
+                    &mut issues,
+                );
+
+                // Verify every path in file_hashes lies inside an amended workspace or matches an
+                // amended file grant, is non-protected, and matches exact on-disk SHA-256 (or "deleted").
                 for (path, expected_hash) in &req.file_hashes {
                     let in_amended_ws = req.workspaces.iter().any(|w| scope::under(path, &w.path));
+                    let in_amended_grant = req
+                        .operations
+                        .iter()
+                        .any(|g| g.path.eq_ignore_ascii_case(path));
                     let is_protected = s.plan.protected.iter().any(|p| scope::under(path, p));
-                    if !crate::safe(path) || is_protected || !in_amended_ws {
+                    if !crate::safe(path) || is_protected || !(in_amended_ws || in_amended_grant) {
                         issues.push(
                             ValidationIssue::critical(
-                                if is_protected { "protected" } else { "file_hashes" },
-                                format!("reviewed artifact '{path}' is outside amended workspaces or protected"),
+                                if is_protected {
+                                    "protected"
+                                } else {
+                                    "file_hashes"
+                                },
+                                format!(
+                                    "reviewed artifact '{path}' is outside amended operations/workspaces or protected"
+                                ),
                             )
                             .with_field("file_hashes")
                             .with_path(path),
@@ -4194,7 +4267,9 @@ pub fn close(
                         issues.push(
                             ValidationIssue::error(
                                 "file_hashes",
-                                format!("artifact '{path}' hash must be 64 lowercase hex SHA-256 or 'deleted'"),
+                                format!(
+                                    "artifact '{path}' hash must be 64 lowercase hex SHA-256 or 'deleted'"
+                                ),
                             )
                             .with_field("file_hashes")
                             .with_path(path),
@@ -4205,7 +4280,9 @@ pub fn close(
                             Ok(_) => issues.push(
                                 ValidationIssue::critical(
                                     "file_hashes",
-                                    format!("artifact '{path}' on-disk SHA-256 does not match Architect approval"),
+                                    format!(
+                                        "artifact '{path}' on-disk SHA-256 does not match Architect approval"
+                                    ),
                                 )
                                 .with_field("file_hashes")
                                 .with_path(path),
@@ -4222,13 +4299,13 @@ pub fn close(
                     }
                 }
 
-                let prev_eff = scope::effective_task(&s, i);
-                let eff_candidate = scope::effective_task_with(&s, i, &req.workspaces);
+                let eff_candidate =
+                    scope::effective_task_with(&s, i, &req.operations, &req.workspaces);
                 let prev_changes = delta(&s.plan, &prev_eff, base_snap, &files);
                 let changes = delta(&s.plan, &eff_candidate, base_snap, &files);
 
                 // If assignment was already sealed prior to this amendment, verify zero drift outside
-                // the newly amended workspaces (preventing post-submission tampering of deliverables).
+                // the newly amended operations/workspaces (preventing post-submission tampering of deliverables).
                 if let Some(ref existing_seal) = s.records[i].seal {
                     let mut pre_amend_view = files.clone();
                     for path in files
@@ -4237,7 +4314,13 @@ pub fn close(
                         .cloned()
                         .collect::<BTreeSet<_>>()
                     {
-                        if req.workspaces.iter().any(|w| scope::under(&path, &w.path)) {
+                        let in_amended =
+                            req.workspaces.iter().any(|w| scope::under(&path, &w.path))
+                                || req
+                                    .operations
+                                    .iter()
+                                    .any(|g| g.path.eq_ignore_ascii_case(&path));
+                        if in_amended {
                             match base_snap.get(&path) {
                                 Some(entry) => {
                                     pre_amend_view.insert(path, entry.clone());
@@ -4256,19 +4339,21 @@ pub fn close(
                     if !seal_ok {
                         issues.push(ValidationIssue::critical(
                             "post_submission_drift",
-                            "files outside amended workspaces drifted after submission",
+                            "files outside amended scope drifted after submission",
                         ));
                     }
                 }
 
-                // Every delta newly reclassified from unexpected -> generated/research MUST be
-                // explicitly attested in req.file_hashes.
+                // Every delta newly reclassified from unexpected -> deliverable/generated/research
+                // MUST be explicitly attested in req.file_hashes (in both revalidate and resume modes).
                 let mut observed_ops = BTreeSet::new();
                 for c in &changes {
                     let was_unexpected = prev_changes
                         .iter()
                         .any(|p| p.path == c.path && p.class == "unexpected");
-                    if was_unexpected && matches!(c.class.as_str(), "generated" | "research") {
+                    if was_unexpected
+                        && matches!(c.class.as_str(), "deliverable" | "generated" | "research")
+                    {
                         observed_ops.insert(c.op.clone());
                         if !req.file_hashes.contains_key(&c.path) {
                             issues.push(
@@ -4286,60 +4371,154 @@ pub fn close(
                     }
                 }
 
-                if let Some(sub) = submission {
-                    let reval_findings = inspect_task(&eff_candidate, &files, &changes, &sub);
-                    let reval_ok = reval_findings.iter().all(Finding::is_info);
-                    if !reval_ok {
-                        for rf in reval_findings.iter().filter(|item| !item.is_info()) {
-                            issues.push(ValidationIssue::from_finding(rf));
+                let paths: Vec<String> = req
+                    .file_hashes
+                    .keys()
+                    .cloned()
+                    .chain(req.operations.iter().map(|g| g.path.clone()))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                let operations: Vec<String> = if observed_ops.is_empty() {
+                    req.operations
+                        .iter()
+                        .map(|g| g.op.clone())
+                        .chain(req.workspaces.iter().flat_map(|w| w.ops.iter().cloned()))
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect()
+                } else {
+                    observed_ops.into_iter().collect()
+                };
+
+                match req.mode {
+                    AmendScopeMode::Revalidate => {
+                        let submission = s.records[i]
+                            .submitted
+                            .clone()
+                            .or_else(|| s.records[i].last_submission.clone());
+                        if submission.is_none() {
+                            issues.push(
+                                ValidationIssue::error(
+                                    "missing_submission",
+                                    "assignment has no Developer submission to revalidate",
+                                )
+                                .with_task(&task_id)
+                                .with_hint(
+                                    "pass mode: 'resume' to amend scope and continue on the active Developer thread",
+                                ),
+                            );
+                        }
+                        if let Some(sub) = submission {
+                            let reval_findings =
+                                inspect_task(&eff_candidate, &files, &changes, &sub);
+                            let reval_ok = reval_findings.iter().all(Finding::is_info);
+                            if !reval_ok {
+                                for rf in reval_findings.iter().filter(|item| !item.is_info()) {
+                                    issues.push(ValidationIssue::from_finding(rf));
+                                }
+                            }
+                            if issues.is_empty() {
+                                let now = now_secs()?;
+                                let prev_findings = s.records[i].findings.clone();
+                                let amendment = ScopeAmendment {
+                                    plan_hash: s.binding.clone(),
+                                    batch: s.plan.batch.clone(),
+                                    task_id,
+                                    revision: req.revision,
+                                    timestamp: now,
+                                    reason: req.reason.trim().to_owned(),
+                                    findings: prev_findings,
+                                    grants: req.operations,
+                                    workspaces: req.workspaces,
+                                    paths,
+                                    operations,
+                                    file_hashes: req.file_hashes,
+                                    mode: Some(req.mode.as_str().to_owned()),
+                                    revalidation_outcome: "passed".into(),
+                                };
+                                // Preserve frozen s.plan untouched; append immutable audit record.
+                                s.amendments.push(amendment.clone());
+                                let eff_after = scope::effective_task(&s, i);
+                                let sub_time = s.records[i]
+                                    .submitted_at
+                                    .or(s.records[i].last_submitted_at)
+                                    .unwrap_or(now);
+                                s.records[i].submitted_at = Some(sub_time);
+                                s.records[i].submitted = Some(sub);
+                                s.records[i].last_submission = None;
+                                s.records[i].last_submitted_at = None;
+                                let sealed = scope::seal_snapshot(&s.plan, &eff_after, &files);
+                                s.records[i].seal = Some(digest_in(&target_root, &sealed)?);
+                                s.records[i].changes = changes;
+                                s.records[i].findings = reval_findings;
+                                s.blocked = false;
+                                db.save(&s)?;
+                                recorded_amendment = Some(amendment);
+                            }
                         }
                     }
-                    if issues.is_empty() {
-                        let now = now_secs()?;
-                        let prev_findings = s.records[i].findings.clone();
-                        let paths: Vec<String> = req.file_hashes.keys().cloned().collect();
-                        let operations: Vec<String> = if observed_ops.is_empty() {
-                            req.workspaces
-                                .iter()
-                                .flat_map(|w| w.ops.iter().cloned())
-                                .collect::<BTreeSet<_>>()
-                                .into_iter()
-                                .collect()
-                        } else {
-                            observed_ops.into_iter().collect()
-                        };
-                        let amendment = ScopeAmendment {
-                            plan_hash: s.binding.clone(),
-                            batch: s.plan.batch.clone(),
-                            task_id,
-                            revision: req.revision,
-                            timestamp: now,
-                            reason: req.reason.trim().to_owned(),
-                            findings: prev_findings,
-                            workspaces: req.workspaces,
-                            paths,
-                            operations,
-                            file_hashes: req.file_hashes,
-                            revalidation_outcome: "passed".into(),
-                        };
-                        // Preserve frozen s.plan untouched; append immutable audit record.
-                        s.amendments.push(amendment.clone());
-                        let eff_after = scope::effective_task(&s, i);
-                        let sub_time = s.records[i]
-                            .submitted_at
-                            .or(s.records[i].last_submitted_at)
-                            .unwrap_or(now);
-                        s.records[i].submitted_at = Some(sub_time);
-                        s.records[i].submitted = Some(sub);
-                        s.records[i].last_submission = None;
-                        s.records[i].last_submitted_at = None;
-                        let sealed = scope::seal_snapshot(&s.plan, &eff_after, &files);
-                        s.records[i].seal = Some(digest_in(&target_root, &sealed)?);
-                        s.records[i].changes = changes;
-                        s.records[i].findings = reval_findings;
-                        s.blocked = false;
-                        db.save(&s)?;
-                        recorded_amendment = Some(amendment);
+                    AmendScopeMode::Resume => {
+                        if s.records[i].submitted.is_some() {
+                            issues.push(
+                                ValidationIssue::error(
+                                    "state",
+                                    "assignment is already validly submitted; settle directly or use mode: 'revalidate'",
+                                )
+                                .with_field("mode")
+                                .with_task(&task_id),
+                            );
+                        }
+                        for c in &changes {
+                            if c.class == "unexpected" || c.class == "protected" {
+                                let code = if c.class == "protected" {
+                                    "protected"
+                                } else {
+                                    "unexpected"
+                                };
+                                issues.push(
+                                    ValidationIssue::critical(
+                                        code,
+                                        format!(
+                                            "unreviewed {} change '{}' blocks resume scope amendment",
+                                            c.op, c.path
+                                        ),
+                                    )
+                                    .with_path(&c.path),
+                                );
+                            }
+                        }
+                        if issues.is_empty() {
+                            let now = now_secs()?;
+                            let prev_findings = s.records[i].findings.clone();
+                            let amendment = ScopeAmendment {
+                                plan_hash: s.binding.clone(),
+                                batch: s.plan.batch.clone(),
+                                task_id,
+                                revision: req.revision,
+                                timestamp: now,
+                                reason: req.reason.trim().to_owned(),
+                                findings: prev_findings,
+                                grants: req.operations,
+                                workspaces: req.workspaces,
+                                paths,
+                                operations,
+                                file_hashes: req.file_hashes,
+                                mode: Some(req.mode.as_str().to_owned()),
+                                revalidation_outcome: "resumed".into(),
+                            };
+                            // Preserve frozen s.plan untouched; append immutable audit record and
+                            // keep the assignment active so Coordinator can resume the same Developer.
+                            s.amendments.push(amendment.clone());
+                            s.records[i].last_submission = None;
+                            s.records[i].last_submitted_at = None;
+                            s.records[i].seal = None;
+                            s.records[i].changes = changes;
+                            s.records[i].findings.clear();
+                            s.blocked = false;
+                            db.save(&s)?;
+                            recorded_amendment = Some(amendment);
+                        }
                     }
                 }
             }
