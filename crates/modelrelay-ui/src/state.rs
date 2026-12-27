@@ -262,7 +262,8 @@ pub struct ProjectSettingsEditorState {
     pub project: PathBuf,
     pub loaded: LoadedProjectSettings,
     pub scope: SettingsScope,
-    pub draft: ProjectSettings,
+    pub repo_draft: ProjectSettings,
+    pub local_draft: ProjectSettings,
     pub new_protected: String,
     pub new_ws_path: String,
     pub new_ws_kind: String,
@@ -271,20 +272,20 @@ pub struct ProjectSettingsEditorState {
     pub new_ws_delete: bool,
     pub new_ws_dev: bool,
     pub new_ws_research: bool,
+    pub reviewing: bool,
     pub pending_plan: Option<ProjectSettingsPlan>,
 }
 
 impl ProjectSettingsEditorState {
     pub fn from_loaded(loaded: LoadedProjectSettings, scope: SettingsScope) -> Self {
-        let draft = match scope {
-            SettingsScope::Repo => loaded.repo.clone(),
-            SettingsScope::Local => loaded.local.clone(),
-        };
+        let repo_draft = loaded.repo.clone();
+        let local_draft = loaded.local.clone();
         Self {
             project: loaded.project.clone(),
             loaded,
             scope,
-            draft,
+            repo_draft,
+            local_draft,
             new_protected: String::new(),
             new_ws_path: String::new(),
             new_ws_kind: "generated".to_owned(),
@@ -293,37 +294,74 @@ impl ProjectSettingsEditorState {
             new_ws_delete: true,
             new_ws_dev: true,
             new_ws_research: false,
+            reviewing: false,
             pending_plan: None,
         }
     }
 
-    pub fn switch_scope(&mut self, scope: SettingsScope) {
+    /// Switch active layer without discarding unsaved edits in either tab.
+    /// Returns `true` when the modal is in review mode and needs a fresh preview for the new tab.
+    pub fn switch_scope(&mut self, scope: SettingsScope) -> bool {
         if self.scope != scope {
             self.scope = scope;
-            self.draft = match scope {
-                SettingsScope::Repo => self.loaded.repo.clone(),
-                SettingsScope::Local => self.loaded.local.clone(),
-            };
             self.pending_plan = None;
+            return self.reviewing;
+        }
+        false
+    }
+
+    pub fn draft(&self) -> &ProjectSettings {
+        self.draft_for(self.scope)
+    }
+
+    pub fn draft_mut(&mut self) -> &mut ProjectSettings {
+        match self.scope {
+            SettingsScope::Repo => &mut self.repo_draft,
+            SettingsScope::Local => &mut self.local_draft,
         }
     }
 
-    pub fn saved_layer(&self) -> &ProjectSettings {
-        match self.scope {
+    pub fn draft_for(&self, scope: SettingsScope) -> &ProjectSettings {
+        match scope {
+            SettingsScope::Repo => &self.repo_draft,
+            SettingsScope::Local => &self.local_draft,
+        }
+    }
+
+    pub fn saved_for(&self, scope: SettingsScope) -> &ProjectSettings {
+        match scope {
             SettingsScope::Repo => &self.loaded.repo,
             SettingsScope::Local => &self.loaded.local,
         }
     }
 
+    pub fn is_layer_dirty(&self, scope: SettingsScope) -> bool {
+        self.draft_for(scope) != self.saved_for(scope)
+    }
+
     pub fn is_dirty(&self) -> bool {
-        self.draft != *self.saved_layer()
+        self.is_layer_dirty(self.scope)
     }
 
     pub fn revert(&mut self) {
-        self.draft = self.saved_layer().clone();
+        let saved = self.saved_for(self.scope).clone();
+        *self.draft_mut() = saved;
+        self.reviewing = false;
         self.pending_plan = None;
         self.new_protected.clear();
         self.new_ws_path.clear();
+    }
+
+    /// Reload saved disk state after applying `saved_scope`, preserving unsaved edits in the other layer.
+    pub fn reload_after_save(&mut self, loaded: LoadedProjectSettings, saved_scope: SettingsScope) {
+        self.loaded = loaded;
+        match saved_scope {
+            SettingsScope::Repo => self.repo_draft = self.loaded.repo.clone(),
+            SettingsScope::Local => self.local_draft = self.loaded.local.clone(),
+        }
+        self.scope = saved_scope;
+        self.reviewing = false;
+        self.pending_plan = None;
     }
 }
 
@@ -1665,15 +1703,22 @@ impl AppState {
                 result,
             } => match result {
                 Ok(loaded) => {
-                    let scope = preferred_scope.unwrap_or(
-                        if !loaded.repo_present && loaded.local_present {
-                            SettingsScope::Local
-                        } else {
-                            SettingsScope::Repo
-                        },
-                    );
-                    self.projects.settings_editor =
-                        Some(ProjectSettingsEditorState::from_loaded(loaded, scope));
+                    if let (Some(saved_scope), Some(ed)) =
+                        (preferred_scope, self.projects.settings_editor.as_mut())
+                        && ed.project == loaded.project
+                    {
+                        ed.reload_after_save(loaded, saved_scope);
+                    } else {
+                        let scope = preferred_scope.unwrap_or(
+                            if !loaded.repo_present && loaded.local_present {
+                                SettingsScope::Local
+                            } else {
+                                SettingsScope::Repo
+                            },
+                        );
+                        self.projects.settings_editor =
+                            Some(ProjectSettingsEditorState::from_loaded(loaded, scope));
+                    }
                 }
                 Err(e) => {
                     self.projects.status_msg = Some((false, e));
@@ -1681,11 +1726,18 @@ impl AppState {
             },
             WorkerEvent::ProjectSettingsPlanned(res) => match res {
                 Ok(plan) => {
-                    if let Some(ref mut ed) = self.projects.settings_editor {
+                    if let Some(ref mut ed) = self.projects.settings_editor
+                        && ed.reviewing
+                        && ed.scope == plan.scope
+                    {
                         ed.pending_plan = Some(plan);
                     }
                 }
                 Err(e) => {
+                    if let Some(ref mut ed) = self.projects.settings_editor {
+                        ed.reviewing = false;
+                        ed.pending_plan = None;
+                    }
                     self.projects.status_msg = Some((false, e));
                 }
             },

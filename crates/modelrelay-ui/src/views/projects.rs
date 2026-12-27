@@ -554,7 +554,7 @@ fn render_project_settings_modal(
             };
             let writes_blocked = ed.loaded.batch_guard.blocks_writes();
             let is_dirty = ed.is_dirty();
-            let reviewing = ed.pending_plan.is_some();
+            let reviewing = ed.reviewing;
 
             ui.set_min_width(700.0);
             ui.set_max_width(800.0);
@@ -601,37 +601,68 @@ fn render_project_settings_modal(
             );
 
             ui.add_space(8.0);
-            // Proper icon underline tabs matching Settings sub-tabs
+            // Proper icon underline tabs matching Settings sub-tabs; switching preserves both drafts
+            // and, while reviewing, immediately previews the newly selected tab.
             ui.horizontal(|ui| {
+                let repo_lbl = if ed.is_layer_dirty(SettingsScope::Repo) {
+                    "Repository (.modelrelay/project.json) •"
+                } else {
+                    "Repository (.modelrelay/project.json)"
+                };
                 if widgets::underline_tab(
                     ui,
                     Icon::Folder,
-                    "Repository (.modelrelay/project.json)",
+                    repo_lbl,
                     ed.scope == SettingsScope::Repo,
                     pal,
                 )
                 .clicked()
+                    && ed.switch_scope(SettingsScope::Repo)
                 {
-                    ed.switch_scope(SettingsScope::Repo);
+                    actions.push(UiAction::Enqueue(WorkerCommand::PlanProjectSettings {
+                        project: ed.project.clone(),
+                        scope: ed.scope,
+                        proposed: ed.draft().clone(),
+                    }));
                 }
+                let local_lbl = if ed.is_layer_dirty(SettingsScope::Local) {
+                    "Local Override (This Machine) •"
+                } else {
+                    "Local Override (This Machine)"
+                };
                 if widgets::underline_tab(
                     ui,
                     Icon::Sliders,
-                    "Local Override (This Machine)",
+                    local_lbl,
                     ed.scope == SettingsScope::Local,
                     pal,
                 )
                 .clicked()
+                    && ed.switch_scope(SettingsScope::Local)
                 {
-                    ed.switch_scope(SettingsScope::Local);
+                    actions.push(UiAction::Enqueue(WorkerCommand::PlanProjectSettings {
+                        project: ed.project.clone(),
+                        scope: ed.scope,
+                        proposed: ed.draft().clone(),
+                    }));
                 }
             });
             ui.separator();
             ui.add_space(8.0);
 
             // ── Front-and-center Review & Confirm View (no scrolling needed) ──
-            if let Some(plan) = ed.pending_plan.clone() {
-                render_project_settings_review_body(ui, &plan, pal);
+            if reviewing {
+                if let Some(plan) = ed.pending_plan.clone() {
+                    render_project_settings_review_body(ui, &plan, pal);
+                } else {
+                    widgets::card(ui, pal, |ui| {
+                        ui.label(
+                            RichText::new("Computing change preview…")
+                                .color(pal.text_muted)
+                                .size(12.5),
+                        );
+                    });
+                }
             } else {
                 ui.label(
                     RichText::new(if ed.scope == SettingsScope::Repo {
@@ -660,7 +691,7 @@ fn render_project_settings_modal(
                                 );
                                 widgets::status_pill(
                                     ui,
-                                    &format!("{}", ed.draft.scope.protected.len()),
+                                    &format!("{}", ed.draft().scope.protected.len()),
                                     pal.text_muted,
                                     false,
                                     pal,
@@ -696,7 +727,7 @@ fn render_project_settings_modal(
                                 );
                             });
                         });
-                        if ed.draft.scope.protected.is_empty() {
+                        if ed.draft().scope.protected.is_empty() {
                             widgets::table_row_frame(
                                 ui,
                                 full_w,
@@ -716,7 +747,7 @@ fn render_project_settings_modal(
                                 },
                             );
                         } else {
-                            for (idx, p) in ed.draft.scope.protected.iter().enumerate() {
+                            for (idx, p) in ed.draft().scope.protected.iter().enumerate() {
                                 widgets::table_row_frame(
                                     ui,
                                     full_w,
@@ -757,7 +788,7 @@ fn render_project_settings_modal(
                         }
                     });
                     if let Some(idx) = remove_prot {
-                        ed.draft.scope.protected.remove(idx);
+                        ed.draft_mut().scope.protected.remove(idx);
                         ed.pending_plan = None;
                     }
 
@@ -781,9 +812,9 @@ fn render_project_settings_modal(
                         {
                             let val = ed.new_protected.trim().trim_end_matches('/').to_owned();
                             if !val.is_empty()
-                                && !ed.draft.scope.protected.iter().any(|p| p == &val)
+                                && !ed.draft().scope.protected.iter().any(|p| p == &val)
                             {
-                                ed.draft.scope.protected.push(val);
+                                ed.draft_mut().scope.protected.push(val);
                                 ed.pending_plan = None;
                             }
                             ed.new_protected.clear();
@@ -804,7 +835,7 @@ fn render_project_settings_modal(
                         );
                         widgets::status_pill(
                             ui,
-                            &format!("{}", ed.draft.scope.workspaces.len()),
+                            &format!("{}", ed.draft().scope.workspaces.len()),
                             pal.text_muted,
                             false,
                             pal,
@@ -843,7 +874,7 @@ fn render_project_settings_modal(
                                 );
                             });
                         });
-                        if ed.draft.scope.workspaces.is_empty() {
+                        if ed.draft().scope.workspaces.is_empty() {
                             widgets::table_row_frame(
                                 ui,
                                 full_w,
@@ -863,7 +894,7 @@ fn render_project_settings_modal(
                                 },
                             );
                         } else {
-                            for (idx, w) in ed.draft.scope.workspaces.iter().enumerate() {
+                            for (idx, w) in ed.draft().scope.workspaces.iter().enumerate() {
                                 widgets::table_row_frame(
                                     ui,
                                     full_w,
@@ -932,7 +963,7 @@ fn render_project_settings_modal(
                         }
                     });
                     if let Some(idx) = remove_ws {
-                        ed.draft.scope.workspaces.remove(idx);
+                        ed.draft_mut().scope.workspaces.remove(idx);
                         ed.pending_plan = None;
                     }
 
@@ -1015,13 +1046,14 @@ fn render_project_settings_modal(
                                         if ed.new_ws_research {
                                             roles.push("research".to_owned());
                                         }
-                                        ed.draft
+                                        let new_kind = ed.new_ws_kind.clone();
+                                        ed.draft_mut()
                                             .scope
                                             .workspaces
-                                            .retain(|w| !(w.path == p && w.kind == ed.new_ws_kind));
-                                        ed.draft.scope.workspaces.push(WorkspaceRule {
+                                            .retain(|w| !(w.path == p && w.kind == new_kind));
+                                        ed.draft_mut().scope.workspaces.push(WorkspaceRule {
                                             path: p,
-                                            kind: ed.new_ws_kind.clone(),
+                                            kind: new_kind,
                                             ops,
                                             roles,
                                         });
@@ -1066,13 +1098,13 @@ fn render_project_settings_modal(
                             }
                             let prefix = format!("{d}/");
                             let in_prot = ed
-                                .draft
+                                .draft()
                                 .scope
                                 .protected
                                 .iter()
                                 .any(|p| p == *d || p.starts_with(&prefix));
                             let in_ws = ed
-                                .draft
+                                .draft()
                                 .scope
                                 .workspaces
                                 .iter()
@@ -1135,7 +1167,7 @@ fn render_project_settings_modal(
                                             )
                                             .clicked()
                                             {
-                                                ed.draft.scope.protected.push(dir.clone());
+                                                ed.draft_mut().scope.protected.push(dir.clone());
                                                 ed.pending_plan = None;
                                             }
                                             if widgets::action_button_sized(
@@ -1150,7 +1182,7 @@ fn render_project_settings_modal(
                                             )
                                             .clicked()
                                             {
-                                                ed.draft.scope.workspaces.push(WorkspaceRule {
+                                                ed.draft_mut().scope.workspaces.push(WorkspaceRule {
                                                     path: dir.clone(),
                                                     kind: "research".to_owned(),
                                                     ops: vec!["create".into(), "modify".into()],
@@ -1173,7 +1205,7 @@ fn render_project_settings_modal(
                                             )
                                             .clicked()
                                             {
-                                                ed.draft.scope.workspaces.push(WorkspaceRule {
+                                                ed.draft_mut().scope.workspaces.push(WorkspaceRule {
                                                     path: dir.clone(),
                                                     kind: "generated".to_owned(),
                                                     ops: vec![
@@ -1241,6 +1273,7 @@ fn render_project_settings_modal(
                         )
                         .clicked()
                         {
+                            ed.reviewing = false;
                             ed.pending_plan = None;
                         }
                     } else {
@@ -1254,10 +1287,12 @@ fn render_project_settings_modal(
                         )
                         .clicked()
                         {
+                            ed.reviewing = true;
+                            ed.pending_plan = None;
                             actions.push(UiAction::Enqueue(WorkerCommand::PlanProjectSettings {
                                 project: ed.project.clone(),
                                 scope: ed.scope,
-                                proposed: ed.draft.clone(),
+                                proposed: ed.draft().clone(),
                             }));
                         }
                         if widgets::action_button(
