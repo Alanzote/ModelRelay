@@ -11,7 +11,7 @@ use std::{
 pub const UI_PREFS_SCHEMA: u32 = 1;
 pub const DEFAULT_PORT: u16 = 1236;
 pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [960.0, 680.0];
-pub const MIN_WINDOW_SIZE: [f32; 2] = [760.0, 520.0];
+pub const MIN_WINDOW_SIZE: [f32; 2] = [840.0, 600.0];
 pub const MAX_WINDOW_SIZE: [f32; 2] = [3840.0, 2160.0];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(loaded.theme, ThemePreference::Light);
         assert_eq!(loaded.default_port, Some(1240));
         assert!(loaded.rail_collapsed);
-        assert_eq!(loaded.window_size, Some([760.0, 2160.0]));
+        assert_eq!(loaded.window_size, Some([MIN_WINDOW_SIZE[0], 2160.0]));
         assert_eq!(loaded.effective_port(Some(0)), 0);
         assert_eq!(loaded.effective_port(None), 1240);
         let _ = fs::remove_dir_all(&dir);

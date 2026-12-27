@@ -556,8 +556,13 @@ fn render_project_settings_modal(
             let is_dirty = ed.is_dirty();
             let reviewing = ed.reviewing;
 
-            ui.set_min_width(700.0);
-            ui.set_max_width(800.0);
+            let vp = ctx.content_rect();
+            let modal_w = (vp.width() - 80.0).clamp(480.0, 760.0);
+            let edit_scroll_h = (vp.height() - 270.0).clamp(160.0, 440.0);
+            let review_scroll_h = (vp.height() - 320.0).clamp(140.0, 300.0);
+
+            ui.set_min_width(modal_w);
+            ui.set_max_width(modal_w);
 
             // ── Pinned Header ─────────────────────────────────────────────────
             widgets::header_row(ui, |ui| {
@@ -653,7 +658,7 @@ fn render_project_settings_modal(
             // ── Front-and-center Review & Confirm View (no scrolling needed) ──
             if reviewing {
                 if let Some(plan) = ed.pending_plan.clone() {
-                    render_project_settings_review_body(ui, &plan, pal);
+                    render_project_settings_review_body(ui, &plan, review_scroll_h, pal);
                 } else {
                     widgets::card(ui, pal, |ui| {
                         ui.label(
@@ -678,7 +683,7 @@ fn render_project_settings_modal(
                 // ── Scrollable Structured Edit Body ───────────────────────────
                 egui::ScrollArea::vertical()
                     .id_salt("projects_settings_modal_scroll")
-                    .max_height(430.0)
+                    .max_height(edit_scroll_h)
                     .show(ui, |ui| {
                         // ── Section 1: Protected Paths ────────────────────────
                         widgets::card(ui, pal, |ui| {
@@ -794,9 +799,10 @@ fn render_project_settings_modal(
 
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
+                        let prot_input_w = (ui.available_width() - 160.0).clamp(180.0, 380.0);
                         ui.add(
                             egui::TextEdit::singleline(&mut ed.new_protected)
-                                .desired_width(320.0)
+                                .desired_width(prot_input_w)
                                 .hint_text("Repo-relative path or folder (e.g. original)"),
                         );
                         let can_add = !writes_blocked && !ed.new_protected.trim().is_empty();
@@ -982,9 +988,11 @@ fn render_project_settings_modal(
                                         .color(pal.text_muted)
                                         .size(12.0),
                                 );
+                                let ws_input_w =
+                                    (ui.available_width() - 340.0).clamp(140.0, 300.0);
                                 ui.add(
                                     egui::TextEdit::singleline(&mut ed.new_ws_path)
-                                        .desired_width(290.0)
+                                        .desired_width(ws_input_w)
                                         .hint_text("e.g. build-windows or _rea"),
                                 );
                                 ui.add_space(8.0);
@@ -1330,7 +1338,12 @@ fn render_project_settings_modal(
     }
 }
 
-fn render_project_settings_review_body(ui: &mut Ui, plan: &ProjectSettingsPlan, pal: &Palette) {
+fn render_project_settings_review_body(
+    ui: &mut Ui,
+    plan: &ProjectSettingsPlan,
+    max_scroll_h: f32,
+    pal: &Palette,
+) {
     widgets::card(ui, pal, |ui| {
         widgets::header_row(ui, |ui| {
             ui.label(
@@ -1434,7 +1447,7 @@ fn render_project_settings_review_body(ui: &mut Ui, plan: &ProjectSettingsPlan, 
         let weights = [0.15, 0.17, 0.68];
         egui::ScrollArea::vertical()
             .id_salt("projects_settings_review_scroll")
-            .max_height(260.0)
+            .max_height(max_scroll_h)
             .show(ui, |ui| {
                 widgets::table_frame(ui, pal, |ui, full_w| {
                     widgets::table_row_frame(ui, full_w, true, false, pal, |ui, inner_w| {
@@ -1530,8 +1543,9 @@ fn render_forget_modal(
         .frame(modal_frame)
         .backdrop_color(backdrop)
         .show(ctx, |ui| {
-            ui.set_min_width(480.0);
-            ui.set_max_width(580.0);
+            let modal_w = (ctx.content_rect().width() - 80.0).clamp(400.0, 560.0);
+            ui.set_min_width(modal_w);
+            ui.set_max_width(modal_w);
 
             ui.horizontal(|ui| {
                 ui.label(
@@ -1647,8 +1661,9 @@ fn render_skills_modal(
         .frame(modal_frame)
         .backdrop_color(backdrop)
         .show(ctx, |ui| {
-            ui.set_min_width(520.0);
-            ui.set_max_width(640.0);
+            let modal_w = (ctx.content_rect().width() - 80.0).clamp(440.0, 640.0);
+            ui.set_min_width(modal_w);
+            ui.set_max_width(modal_w);
 
             // Modal header
             ui.horizontal(|ui| {
