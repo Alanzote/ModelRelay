@@ -307,6 +307,24 @@ impl ProjectSettingsEditorState {
             self.pending_plan = None;
         }
     }
+
+    pub fn saved_layer(&self) -> &ProjectSettings {
+        match self.scope {
+            SettingsScope::Repo => &self.loaded.repo,
+            SettingsScope::Local => &self.loaded.local,
+        }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.draft != *self.saved_layer()
+    }
+
+    pub fn revert(&mut self) {
+        self.draft = self.saved_layer().clone();
+        self.pending_plan = None;
+        self.new_protected.clear();
+        self.new_ws_path.clear();
+    }
 }
 
 #[derive(Clone, Debug, Default)]

@@ -256,6 +256,10 @@ pub fn apply_theme(ctx: &egui::Context, pref: ThemePreference, os_dark: bool) ->
         style.spacing.button_padding = egui::vec2(10.0, 5.0);
         style.spacing.window_margin = Margin::same(12);
         style.spacing.interact_size.y = 26.0;
+        style.spacing.scroll = egui::style::ScrollStyle::solid();
+        style.spacing.scroll.bar_width = 7.0;
+        style.spacing.scroll.bar_inner_margin = 8.0;
+        style.spacing.scroll.bar_outer_margin = 4.0;
     });
 
     dark

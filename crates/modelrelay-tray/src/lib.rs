@@ -90,13 +90,17 @@ fn fatal_dialog(message: &str) {
 pub fn apply_windows_rounded_corners(window: &Window) {
     use windows_sys::Win32::{
         Foundation::HWND,
-        Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL, DwmSetWindowAttribute},
+        Graphics::Dwm::{
+            DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
+            DWMWCP_ROUNDSMALL, DwmSetWindowAttribute,
+        },
     };
     if let Ok(handle) = window.window_handle()
         && let RawWindowHandle::Win32(win32) = handle.as_raw()
     {
         let hwnd = win32.hwnd.get() as HWND;
         let pref = DWMWCP_ROUNDSMALL;
+        let no_border = DWMWA_COLOR_NONE;
         // SAFETY: hwnd is a live top-level window owned by this process; DwmSetWindowAttribute
         // ignores unsupported attributes cleanly on older Windows 10 builds.
         unsafe {
@@ -105,6 +109,14 @@ pub fn apply_windows_rounded_corners(window: &Window) {
                 DWMWA_WINDOW_CORNER_PREFERENCE as u32,
                 (&pref as *const i32).cast(),
                 std::mem::size_of::<i32>() as u32,
+            );
+            // Suppress Windows 11's automatic DWM frame border so only our theme-matched
+            // single 1px egui border renders (eliminating the double-border artifact).
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR as u32,
+                (&no_border as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
             );
         }
     }

@@ -199,15 +199,15 @@ pub fn render_popover(ctx: &egui::Context, state: &AppState, dark: bool) -> Popo
             content_height = inner.response.rect.height();
         });
 
-    // Crisp rounded 1px border inset inside all 4 sides of the popover viewport.
-    let screen = ctx.content_rect().shrink(0.5);
+    // Single crisp 1px border aligned flush to all 4 edges (Windows 11 DWM border suppressed).
+    let screen = ctx.content_rect();
     ctx.layer_painter(LayerId::new(
         Order::Foreground,
         Id::new("mr_popover_border"),
     ))
     .rect_stroke(
         screen,
-        CornerRadius::same(6),
+        CornerRadius::same(4),
         Stroke::new(1.0, pal.border),
         StrokeKind::Inside,
     );
