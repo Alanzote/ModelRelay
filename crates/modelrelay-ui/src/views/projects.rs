@@ -1342,18 +1342,6 @@ fn render_project_settings_modal(
                         {
                             ed.revert();
                         }
-                        if widgets::action_button(
-                            ui,
-                            Icon::Close,
-                            "Close",
-                            ButtonTone::Default,
-                            true,
-                            pal,
-                        )
-                        .clicked()
-                        {
-                            *close = true;
-                        }
                     }
                 },
             );
@@ -1793,11 +1781,11 @@ fn render_skills_modal(
                 }
             });
 
-            widgets::modal_footer(
-                ui,
-                |_| {},
-                |ui| {
-                    if let Some((action, options)) = confirm_meta {
+            if let Some((action, options)) = confirm_meta {
+                widgets::modal_footer(
+                    ui,
+                    |_| {},
+                    |ui| {
                         let (confirm_lbl, confirm_icon, confirm_tone) = match action {
                             SkillsAction::Uninstall => {
                                 ("Confirm Uninstall", Icon::Trash, ButtonTone::Danger)
@@ -1840,20 +1828,9 @@ fn render_skills_modal(
                         {
                             *close = true;
                         }
-                    } else if widgets::action_button(
-                        ui,
-                        Icon::Close,
-                        "Close",
-                        ButtonTone::Default,
-                        true,
-                        pal,
-                    )
-                    .clicked()
-                    {
-                        *close = true;
-                    }
-                },
-            );
+                    },
+                );
+            }
         },
     );
 

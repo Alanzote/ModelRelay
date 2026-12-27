@@ -432,9 +432,12 @@ pub struct SettingsState {
     pub backend_schema: Option<SettingsSchemaReply>,
     pub show_advanced_schema: bool,
     // Safe apply & rollback
+    pub review_open: bool,
     pub pending_plan: Option<ConfigPlan>,
+    pub review_error: Option<String>,
     pub start_after_apply: bool,
     pub pending_rollback_confirm: bool,
+    pub rollback_error: Option<String>,
     pub config_msg: Option<(bool, String)>,
     // Integrations (Section 3)
     pub selected_integration: String,
@@ -486,9 +489,12 @@ impl Default for SettingsState {
             desktop_detect_msg: None,
             backend_schema: None,
             show_advanced_schema: false,
+            review_open: false,
             pending_plan: None,
+            review_error: None,
             start_after_apply: false,
             pending_rollback_confirm: false,
+            rollback_error: None,
             config_msg: None,
             selected_integration: String::new(),
             integration_target: ProviderTarget::All,
@@ -561,7 +567,10 @@ impl SettingsState {
         self.can_rollback = can_rollback;
         self.loaded = Some(loaded);
         self.dirty = false;
+        self.review_open = false;
         self.pending_plan = None;
+        self.review_error = None;
+        self.rollback_error = None;
     }
 
     /// Discard unsaved draft edits and restore fields from the last loaded operator config.
@@ -1323,7 +1332,7 @@ impl AppState {
                 "Wait for active/queued requests to finish or stop the relay before applying config changes.",
             ),
             RelaySnapshot::Checking | RelaySnapshot::Unknown(_) => ConfigApplyMode::Disabled(
-                "Refresh verified relay status before applying configuration changes.",
+                "Wait for verified relay status before applying configuration changes.",
             ),
         }
     }
@@ -1906,9 +1915,14 @@ impl AppState {
                             self.setup.desktop_enabled = true;
                         }
                     },
-                    Err(e) => {
-                        self.settings.config_msg = Some((false, e));
-                    }
+                    Err(e) => match target {
+                        HashTarget::SetupDesktop => {
+                            self.setup.desktop_detect_msg = Some((false, e));
+                        }
+                        HashTarget::SettingsDesktop | HashTarget::SettingsProbe => {
+                            self.settings.desktop_detect_msg = Some((false, e));
+                        }
+                    },
                 }
             }
             WorkerEvent::DesktopAutoDetected { for_setup, result } => match result {
@@ -1979,13 +1993,16 @@ impl AppState {
                 } else {
                     match result {
                         Ok(plan) => {
+                            self.settings.review_open = true;
                             self.settings.pending_plan = Some(plan);
+                            self.settings.review_error = None;
                             self.settings.pending_rollback_confirm = false;
                             self.settings.config_msg = None;
                         }
                         Err(e) => {
+                            self.settings.review_open = true;
                             self.settings.pending_plan = None;
-                            self.settings.config_msg = Some((false, e));
+                            self.settings.review_error = Some(e);
                         }
                     }
                 }
@@ -1997,7 +2014,9 @@ impl AppState {
                 match result {
                     Ok(msg) => {
                         self.settings.dirty = false;
+                        self.settings.review_open = false;
                         self.settings.pending_plan = None;
+                        self.settings.review_error = None;
                         self.settings.config_msg = Some((true, msg.clone()));
                         if for_setup {
                             self.setup.result_msg = Some((true, msg));
@@ -2011,7 +2030,8 @@ impl AppState {
                         if for_setup {
                             self.setup.result_msg = Some((false, e));
                         } else {
-                            self.settings.config_msg = Some((false, e));
+                            self.settings.review_open = true;
+                            self.settings.review_error = Some(e);
                         }
                     }
                 }
@@ -2020,15 +2040,17 @@ impl AppState {
                 if self.pending == Some(LifecycleOp::RollbackConfig) {
                     self.pending = None;
                 }
-                self.settings.pending_rollback_confirm = false;
                 match res {
                     Ok(msg) => {
+                        self.settings.pending_rollback_confirm = false;
+                        self.settings.rollback_error = None;
                         self.settings.dirty = false;
                         self.settings.config_msg = Some((true, msg));
                         followup.push(WorkerCommand::LoadSettingsData);
                     }
                     Err(e) => {
-                        self.settings.config_msg = Some((false, e));
+                        self.settings.pending_rollback_confirm = true;
+                        self.settings.rollback_error = Some(e);
                     }
                 }
             }

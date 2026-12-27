@@ -672,28 +672,10 @@ fn render_step3(
                     },
                 );
                 ui.add_space(6.0);
-                let body_h = layout.scroll_height(240.0, 160.0, 420.0);
+                let body_h = layout.scroll_height(200.0, 160.0, 420.0);
                 widgets::modal_scroll_body(ui, "setup_guided_manual_scroll", body_h, |ui| {
                     render_guided_manual_card(ctx, ui, &mode, pal);
                 });
-                widgets::modal_footer(
-                    ui,
-                    |_| {},
-                    |ui| {
-                        if widgets::action_button(
-                            ui,
-                            Icon::Close,
-                            "Close",
-                            ButtonTone::Default,
-                            true,
-                            pal,
-                        )
-                        .clicked()
-                        {
-                            *close = true;
-                        }
-                    },
-                );
             },
         );
         if should_close {

@@ -57,18 +57,6 @@ pub fn render_main_window(
                 widgets::status_pill(ui, &summary.label, pill_color, true, &pal);
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_button(
-                        ui,
-                        Icon::Refresh,
-                        "Refresh status",
-                        state.pending.is_none(),
-                        28.0,
-                        &pal,
-                    )
-                    .clicked()
-                    {
-                        out.actions.push(UiAction::Refresh);
-                    }
                     if widgets::action_button(
                         ui,
                         Icon::Restart,

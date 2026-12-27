@@ -40,7 +40,7 @@ pub fn render_popover(ctx: &egui::Context, state: &AppState, dark: bool) -> Popo
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 4.0;
 
-                // Header row: Brand + version, status pill, and Refresh — optically aligned in a uniform 24px row.
+                // Header row: Brand + version on the left and status pill flush right.
                 let header_w = ui.available_width();
                 ui.allocate_ui_with_layout(
                     egui::vec2(header_w, 24.0),
@@ -85,27 +85,14 @@ pub fn render_popover(ctx: &egui::Context, state: &AppState, dark: bool) -> Popo
                                 pal.text_muted,
                             );
                         }
-                        ui.add_space(4.0);
-                        widgets::status_pill(
-                            ui,
-                            short_pill_label(&summary.label),
-                            pill_color,
-                            true,
-                            &pal,
-                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if widgets::icon_button(
+                            widgets::status_pill(
                                 ui,
-                                Icon::Refresh,
-                                "Refresh",
-                                state.pending.is_none(),
-                                24.0,
+                                short_pill_label(&summary.label),
+                                pill_color,
+                                true,
                                 &pal,
-                            )
-                            .clicked()
-                            {
-                                action = Some(UiAction::Refresh);
-                            }
+                            );
                         });
                     },
                 );

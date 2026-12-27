@@ -151,9 +151,11 @@ pub fn render_overview(
             );
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Click Refresh above or run `modelrelay status` from a terminal.")
-                    .color(pal.text_muted)
-                    .size(12.5),
+                RichText::new(
+                    "Status updates automatically, or run `modelrelay status` from a terminal.",
+                )
+                .color(pal.text_muted)
+                .size(12.5),
             );
         }
         RelaySnapshot::Running(s) => {

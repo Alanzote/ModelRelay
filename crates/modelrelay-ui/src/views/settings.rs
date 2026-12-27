@@ -66,6 +66,22 @@ pub fn render_settings(
                         .strong()
                         .size(18.0),
                 );
+                if state.settings.dirty {
+                    ui.add_space(6.0);
+                    widgets::status_pill(ui, "Unsaved changes", pal.pending, false, pal);
+                } else if let Some((true, ref msg)) = state.settings.config_msg {
+                    ui.add_space(6.0);
+                    let pill_lbl = if msg.to_ascii_lowercase().contains("rolled back") {
+                        "Rolled back"
+                    } else {
+                        "Saved"
+                    };
+                    ui.scope(|ui| {
+                        widgets::status_pill(ui, pill_lbl, pal.running, false, pal);
+                    })
+                    .response
+                    .on_hover_text(msg);
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if widgets::icon_button(ui, Icon::Refresh, "Reload settings", true, 28.0, pal)
                         .clicked()
@@ -126,11 +142,11 @@ pub fn render_settings(
             );
         });
 
-    // 2. Static Footer: Save & Rollback bar (pinned at bottom across all Settings sub-tabs,
-    // matching the nav rail footer height so the divider aligns seamlessly across the window).
+    // 2. Static Footer: action buttons pinned at bottom across all Settings sub-tabs,
+    // locked to `MAIN_FOOTER_HEIGHT` so its divider aligns seamlessly with the nav rail footer.
     egui::TopBottomPanel::bottom("mr_settings_footer")
         .resizable(false)
-        .min_height(crate::window::MAIN_FOOTER_HEIGHT)
+        .exact_height(crate::window::MAIN_FOOTER_HEIGHT)
         .show_separator_line(false)
         .frame(
             Frame::new()
@@ -162,18 +178,32 @@ pub fn render_settings(
                             top: 14,
                             bottom: 16,
                         })
-                        .show(ui, |ui| match state.settings.section {
-                            SettingsSectionTab::RelayProfiles => {
-                                render_relay_profiles(ui, state, pal, &mut out);
+                        .show(ui, |ui| {
+                            if let Some((false, ref msg)) = state.settings.config_msg {
+                                Frame::new()
+                                    .fill(pal.tint(pal.error, 14))
+                                    .stroke(Stroke::new(1.0, pal.error))
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new(msg).color(pal.error).size(12.0));
+                                    });
+                                ui.add_space(10.0);
                             }
-                            SettingsSectionTab::BackendDesktop => {
-                                render_backend_desktop(ui, state, pal, picker, actions);
-                            }
-                            SettingsSectionTab::Integrations => {
-                                render_integrations(ui, state, pal, picker, actions);
-                            }
-                            SettingsSectionTab::PluginsPins => {
-                                render_plugins_pins(ui, state, pal, actions);
+                            match state.settings.section {
+                                SettingsSectionTab::RelayProfiles => {
+                                    render_relay_profiles(ui, state, pal, &mut out);
+                                }
+                                SettingsSectionTab::BackendDesktop => {
+                                    render_backend_desktop(ui, state, pal, picker, actions);
+                                }
+                                SettingsSectionTab::Integrations => {
+                                    render_integrations(ui, state, pal, picker, actions);
+                                }
+                                SettingsSectionTab::PluginsPins => {
+                                    render_plugins_pins(ui, state, pal, actions);
+                                }
                             }
                         });
                 });
@@ -1870,31 +1900,37 @@ fn render_config_apply_footer(
     pal: &Palette,
     actions: &mut Vec<UiAction>,
 ) {
-    widgets::header_row(ui, |ui| {
-        ui.label(
-            RichText::new("Save & Rollback")
-                .color(pal.text_primary)
-                .strong()
-                .size(13.5),
-        );
-        if state.settings.dirty {
-            widgets::status_pill(ui, "Unsaved changes", pal.pending, false, pal);
+    let can_review = state.settings.dirty || state.settings.loaded.is_none();
+    let avail = ui.available_size();
+    ui.allocate_ui_with_layout(avail, Layout::left_to_right(Align::Center), |ui| {
+        if widgets::action_button(
+            ui,
+            Icon::Rollback,
+            "Rollback…",
+            ButtonTone::Default,
+            state.can_rollback_config(),
+            pal,
+        )
+        .on_hover_text("Restore the previous backed-up configuration")
+        .clicked()
+        {
+            state.settings.rollback_error = None;
+            state.settings.pending_rollback_confirm = true;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::action_button(
                 ui,
                 Icon::Eye,
-                "Validate & Review…",
-                if state.settings.dirty {
-                    ButtonTone::Primary
-                } else {
-                    ButtonTone::Default
-                },
-                true,
+                "Review & Save…",
+                ButtonTone::Primary,
+                can_review,
                 pal,
             )
             .clicked()
             {
+                state.settings.review_open = true;
+                state.settings.pending_plan = None;
+                state.settings.review_error = None;
                 match state.settings.build_draft() {
                     Ok((relay, desktop)) => {
                         actions.push(UiAction::Enqueue(WorkerCommand::PlanConfig {
@@ -1905,7 +1941,7 @@ fn render_config_apply_footer(
                         }));
                     }
                     Err(e) => {
-                        state.settings.config_msg = Some((false, e));
+                        state.settings.review_error = Some(e);
                     }
                 }
             }
@@ -1922,41 +1958,8 @@ fn render_config_apply_footer(
             {
                 state.settings.revert_to_loaded();
             }
-            if widgets::action_button(
-                ui,
-                Icon::Rollback,
-                "Rollback…",
-                ButtonTone::Default,
-                state.can_rollback_config(),
-                pal,
-            )
-            .on_hover_text("Restore the previous backed-up configuration")
-            .clicked()
-            {
-                state.settings.pending_rollback_confirm = true;
-            }
         });
     });
-
-    if let Some((ok, ref msg)) = state.settings.config_msg {
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(msg)
-                .color(if ok { pal.running } else { pal.error })
-                .size(12.0),
-        );
-    } else if let ConfigApplyMode::Disabled(reason) = state.config_apply_mode() {
-        ui.add_space(4.0);
-        ui.label(RichText::new(reason).color(pal.pending).size(12.0));
-    } else {
-        ui.label(
-            RichText::new(
-                "Changes are validated, diffed, and backed up automatically before being applied.",
-            )
-            .color(pal.text_muted)
-            .size(11.5),
-        );
-    }
 }
 
 // ── Viewport-Responsive Settings Modals ───────────────────────────────────────
@@ -1967,24 +1970,38 @@ fn render_config_plan_modal(
     pal: &Palette,
     actions: &mut Vec<UiAction>,
 ) {
-    let Some(plan) = state.settings.pending_plan.clone() else {
+    let open = state.settings.review_open
+        || state.settings.pending_plan.is_some()
+        || state.settings.review_error.is_some();
+    if !open {
         return;
-    };
+    }
+    let plan = state.settings.pending_plan.clone();
+    let review_error = state.settings.review_error.clone();
     let apply_mode = state.config_apply_mode();
-    let tone = match &apply_mode {
-        ConfigApplyMode::StopThenApply(_) => ModalTone::Warning,
-        ConfigApplyMode::Disabled(_) => ModalTone::Danger,
-        ConfigApplyMode::DirectStopped => ModalTone::Accent,
+    let tone = if review_error.is_some() {
+        ModalTone::Danger
+    } else if plan.is_some() {
+        match &apply_mode {
+            ConfigApplyMode::StopThenApply(_) => ModalTone::Warning,
+            ConfigApplyMode::Disabled(_) => ModalTone::Danger,
+            ConfigApplyMode::DirectStopped => ModalTone::Accent,
+        }
+    } else {
+        ModalTone::Accent
     };
 
-    let prev_relay = plan.previous_relay.as_ref().map(|d| d.text.as_str());
-    let prop_relay = plan.proposed_relay.text.as_str();
-    let relay_counts = widgets::diff_counts(prev_relay, Some(prop_relay));
+    let diff_meta = plan.as_ref().map(|p| {
+        let prev_relay = p.previous_relay.as_ref().map(|d| d.text.as_str());
+        let prop_relay = p.proposed_relay.text.as_str();
+        let relay_counts = widgets::diff_counts(prev_relay, Some(prop_relay));
 
-    let prev_pins = plan.previous_pins.as_ref().map(|d| d.text.as_str());
-    let prop_pins = plan.proposed_pins.text.as_str();
-    let pins_changed = prev_pins != Some(prop_pins);
-    let pins_counts = widgets::diff_counts(prev_pins, Some(prop_pins));
+        let prev_pins = p.previous_pins.as_ref().map(|d| d.text.as_str());
+        let prop_pins = p.proposed_pins.text.as_str();
+        let pins_changed = prev_pins != Some(prop_pins);
+        let pins_counts = widgets::diff_counts(prev_pins, Some(prop_pins));
+        (relay_counts, pins_changed, pins_counts)
+    });
 
     let should_close = widgets::modal_dialog(
         ctx,
@@ -1993,91 +2010,132 @@ fn render_config_plan_modal(
         tone,
         pal,
         |ui, layout, close| {
-            widgets::modal_header(ui, "Review & Apply Configuration", tone, pal, close, |ui| {
-                ui.add_space(6.0);
-                let (lbl, col) = if plan.is_noop {
-                    ("No changes", pal.text_muted)
-                } else {
-                    ("Validated", pal.running)
-                };
-                widgets::status_pill(ui, lbl, col, false, pal);
-                let total_add = relay_counts.added + pins_counts.added;
-                let total_rem = relay_counts.removed + pins_counts.removed;
-                if total_add > 0 || total_rem > 0 {
-                    widgets::status_pill(
-                        ui,
-                        &format!("+{total_add} / -{total_rem}"),
-                        pal.accent,
-                        false,
-                        pal,
-                    );
-                }
-            });
-            ui.label(
-                RichText::new(format!(
-                    "relay.json #{}…  ·  pins.json #{}…",
-                    &plan.proposed_relay.sha256[..12.min(plan.proposed_relay.sha256.len())],
-                    &plan.proposed_pins.sha256[..12.min(plan.proposed_pins.sha256.len())],
-                ))
-                .monospace()
-                .color(pal.text_muted)
-                .size(11.5),
+            widgets::modal_header(
+                ui,
+                "Validate & Review Configuration",
+                tone,
+                pal,
+                close,
+                |ui| {
+                    ui.add_space(6.0);
+                    if review_error.is_some() {
+                        let lbl = if plan.is_some() {
+                            "Apply failed"
+                        } else {
+                            "Validation failed"
+                        };
+                        widgets::status_pill(ui, lbl, pal.error, false, pal);
+                    } else if let (Some(p), Some((relay_counts, _, pins_counts))) =
+                        (&plan, &diff_meta)
+                    {
+                        let (lbl, col) = if p.is_noop {
+                            ("No changes", pal.text_muted)
+                        } else {
+                            ("Validated", pal.running)
+                        };
+                        widgets::status_pill(ui, lbl, col, false, pal);
+                        let total_add = relay_counts.added + pins_counts.added;
+                        let total_rem = relay_counts.removed + pins_counts.removed;
+                        if total_add > 0 || total_rem > 0 {
+                            widgets::status_pill(
+                                ui,
+                                &format!("+{total_add} / -{total_rem}"),
+                                pal.accent,
+                                false,
+                                pal,
+                            );
+                        }
+                    } else {
+                        widgets::status_pill(ui, "Validating…", pal.pending, false, pal);
+                    }
+                },
             );
+            if let Some(ref p) = plan {
+                ui.label(
+                    RichText::new(format!(
+                        "relay.json #{}…  ·  pins.json #{}…",
+                        &p.proposed_relay.sha256[..12.min(p.proposed_relay.sha256.len())],
+                        &p.proposed_pins.sha256[..12.min(p.proposed_pins.sha256.len())],
+                    ))
+                    .monospace()
+                    .color(pal.text_muted)
+                    .size(11.5),
+                );
+            }
             ui.add_space(8.0);
 
             let body_h = layout.scroll_height(280.0, 160.0, 420.0);
             widgets::modal_scroll_body(ui, "settings_config_plan_scroll", body_h, |ui| {
-                if plan.is_noop {
-                    widgets::card(ui, pal, |ui| {
-                        ui.label(
-                            RichText::new(
-                                "No configuration changes detected against the current saved files.",
-                            )
-                            .color(pal.text_muted)
-                            .size(12.5),
-                        );
-                    });
-                } else {
-                    widgets::card(ui, pal, |ui| {
-                        widgets::header_row(ui, |ui| {
+                if let Some(ref err) = review_error {
+                    Frame::new()
+                        .fill(pal.tint(pal.error, 14))
+                        .stroke(Stroke::new(1.0, pal.error))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
                             ui.label(
-                                RichText::new("config/relay.json")
-                                    .monospace()
-                                    .color(pal.text_primary)
-                                    .strong()
-                                    .size(13.0),
+                                RichText::new(if plan.is_some() {
+                                    "Could not apply configuration"
+                                } else {
+                                    "Configuration validation failed"
+                                })
+                                .color(pal.error)
+                                .strong()
+                                .size(13.0),
                             );
-                            if !relay_counts.is_empty() {
-                                widgets::status_pill(
-                                    ui,
-                                    &format!("+{} / -{}", relay_counts.added, relay_counts.removed),
-                                    pal.accent,
-                                    false,
-                                    pal,
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(err).color(pal.text_primary).size(12.5));
+                            if plan.is_none() {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Close this window to adjust your settings, then click Review & Save… again.",
+                                    )
+                                    .color(pal.text_muted)
+                                    .size(11.5),
                                 );
                             }
                         });
-                        ui.add_space(4.0);
-                        let _ = widgets::text_diff_view(ui, prev_relay, Some(prop_relay), pal);
-                    });
-
-                    if pins_changed {
+                    if plan.is_some() {
                         ui.add_space(10.0);
+                    }
+                }
+
+                if let (Some(p), Some((relay_counts, pins_changed, pins_counts))) =
+                    (&plan, &diff_meta)
+                {
+                    let prev_relay = p.previous_relay.as_ref().map(|d| d.text.as_str());
+                    let prop_relay = p.proposed_relay.text.as_str();
+                    let prev_pins = p.previous_pins.as_ref().map(|d| d.text.as_str());
+                    let prop_pins = p.proposed_pins.text.as_str();
+
+                    if p.is_noop {
+                        widgets::card(ui, pal, |ui| {
+                            ui.label(
+                                RichText::new(
+                                    "No configuration changes detected against the current saved files.",
+                                )
+                                .color(pal.text_muted)
+                                .size(12.5),
+                            );
+                        });
+                    } else {
                         widgets::card(ui, pal, |ui| {
                             widgets::header_row(ui, |ui| {
                                 ui.label(
-                                    RichText::new("config/pins.json")
+                                    RichText::new("config/relay.json")
                                         .monospace()
                                         .color(pal.text_primary)
                                         .strong()
                                         .size(13.0),
                                 );
-                                if !pins_counts.is_empty() {
+                                if !relay_counts.is_empty() {
                                     widgets::status_pill(
                                         ui,
                                         &format!(
                                             "+{} / -{}",
-                                            pins_counts.added, pins_counts.removed
+                                            relay_counts.added, relay_counts.removed
                                         ),
                                         pal.accent,
                                         false,
@@ -2086,128 +2144,169 @@ fn render_config_plan_modal(
                                 }
                             });
                             ui.add_space(4.0);
-                            let _ = widgets::text_diff_view(ui, prev_pins, Some(prop_pins), pal);
+                            let _ = widgets::text_diff_view(ui, prev_relay, Some(prop_relay), pal);
                         });
-                    }
-                }
 
-                match &apply_mode {
-                    ConfigApplyMode::StopThenApply(_) => {
-                        ui.add_space(10.0);
-                        Frame::new()
-                            .fill(pal.tint(pal.pending, 14))
-                            .stroke(Stroke::new(1.0, pal.pending))
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(
-                                    RichText::new(
-                                        "The relay is currently running. Applying will stop the active relay cleanly, back up the current config, and write the updated files.",
-                                    )
-                                    .color(pal.pending)
-                                    .size(12.0),
-                                );
-                                ui.add_space(6.0);
-                                ui.checkbox(
-                                    &mut state.settings.start_after_apply,
-                                    "Restart relay automatically after applying",
-                                );
+                        if *pins_changed {
+                            ui.add_space(10.0);
+                            widgets::card(ui, pal, |ui| {
+                                widgets::header_row(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("config/pins.json")
+                                            .monospace()
+                                            .color(pal.text_primary)
+                                            .strong()
+                                            .size(13.0),
+                                    );
+                                    if !pins_counts.is_empty() {
+                                        widgets::status_pill(
+                                            ui,
+                                            &format!(
+                                                "+{} / -{}",
+                                                pins_counts.added, pins_counts.removed
+                                            ),
+                                            pal.accent,
+                                            false,
+                                            pal,
+                                        );
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                let _ =
+                                    widgets::text_diff_view(ui, prev_pins, Some(prop_pins), pal);
                             });
+                        }
                     }
-                    ConfigApplyMode::Disabled(reason) => {
-                        ui.add_space(10.0);
-                        Frame::new()
-                            .fill(pal.tint(pal.error, 14))
-                            .stroke(Stroke::new(1.0, pal.error))
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(RichText::new(*reason).color(pal.error).size(12.0));
-                            });
+
+                    match &apply_mode {
+                        ConfigApplyMode::StopThenApply(_) => {
+                            ui.add_space(10.0);
+                            Frame::new()
+                                .fill(pal.tint(pal.pending, 14))
+                                .stroke(Stroke::new(1.0, pal.pending))
+                                .corner_radius(CornerRadius::same(4))
+                                .inner_margin(Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new(
+                                            "The relay is currently running. Applying will stop the active relay cleanly, back up the current config, and write the updated files.",
+                                        )
+                                        .color(pal.pending)
+                                        .size(12.0),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.checkbox(
+                                        &mut state.settings.start_after_apply,
+                                        "Restart relay automatically after applying",
+                                    );
+                                });
+                        }
+                        ConfigApplyMode::Disabled(reason) => {
+                            ui.add_space(10.0);
+                            Frame::new()
+                                .fill(pal.tint(pal.error, 14))
+                                .stroke(Stroke::new(1.0, pal.error))
+                                .corner_radius(CornerRadius::same(4))
+                                .inner_margin(Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(RichText::new(*reason).color(pal.error).size(12.0));
+                                });
+                        }
+                        ConfigApplyMode::DirectStopped => {}
                     }
-                    ConfigApplyMode::DirectStopped => {}
+                } else if review_error.is_none() {
+                    widgets::card(ui, pal, |ui| {
+                        ui.label(
+                            RichText::new("Validating configuration and computing change preview…")
+                                .color(pal.text_muted)
+                                .size(12.5),
+                        );
+                    });
                 }
             });
 
-            widgets::modal_footer(
-                ui,
-                |ui| {
-                    if let Some((ok, ref msg)) = state.settings.config_msg {
-                        ui.label(
-                            RichText::new(msg)
-                                .color(if ok { pal.running } else { pal.error })
-                                .size(12.0),
-                        );
-                    }
-                },
-                |ui| {
-                    match apply_mode.clone() {
-                        ConfigApplyMode::DirectStopped => {
-                            if widgets::action_button(
-                                ui,
-                                Icon::Check,
-                                "Backup & Apply",
-                                ButtonTone::Primary,
-                                !plan.is_noop,
-                                pal,
-                            )
-                            .clicked()
-                            {
-                                actions.push(UiAction::Enqueue(WorkerCommand::ApplyConfig {
-                                    plan: plan.clone(),
-                                    stop_run_id: None,
-                                    start_after_port: None,
-                                    for_setup: false,
-                                    setup_provider: None,
-                                }));
+            let can_render_apply = plan.as_ref().is_some_and(|p| !p.is_noop)
+                && matches!(
+                    apply_mode,
+                    ConfigApplyMode::DirectStopped | ConfigApplyMode::StopThenApply(_)
+                );
+            if can_render_apply && let Some(ref p) = plan {
+                widgets::modal_footer(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        match apply_mode.clone() {
+                            ConfigApplyMode::DirectStopped => {
+                                if widgets::action_button(
+                                    ui,
+                                    Icon::Check,
+                                    "Backup & Apply",
+                                    ButtonTone::Primary,
+                                    true,
+                                    pal,
+                                )
+                                .clicked()
+                                {
+                                    state.settings.review_error = None;
+                                    actions.push(UiAction::Enqueue(WorkerCommand::ApplyConfig {
+                                        plan: p.clone(),
+                                        stop_run_id: None,
+                                        start_after_port: None,
+                                        for_setup: false,
+                                        setup_provider: None,
+                                    }));
+                                }
                             }
-                        }
-                        ConfigApplyMode::StopThenApply(run_id) => {
-                            if widgets::action_button(
-                                ui,
-                                Icon::Check,
-                                "Stop Relay & Apply",
-                                ButtonTone::Primary,
-                                !plan.is_noop,
-                                pal,
-                            )
-                            .clicked()
-                            {
-                                actions.push(UiAction::Enqueue(WorkerCommand::ApplyConfig {
-                                    plan: plan.clone(),
-                                    stop_run_id: Some(run_id),
-                                    start_after_port: state
-                                        .settings
-                                        .start_after_apply
-                                        .then_some(state.port),
-                                    for_setup: false,
-                                    setup_provider: None,
-                                }));
+                            ConfigApplyMode::StopThenApply(run_id) => {
+                                if widgets::action_button(
+                                    ui,
+                                    Icon::Check,
+                                    "Stop Relay & Apply",
+                                    ButtonTone::Primary,
+                                    true,
+                                    pal,
+                                )
+                                .clicked()
+                                {
+                                    state.settings.review_error = None;
+                                    actions.push(UiAction::Enqueue(WorkerCommand::ApplyConfig {
+                                        plan: p.clone(),
+                                        stop_run_id: Some(run_id),
+                                        start_after_port: state
+                                            .settings
+                                            .start_after_apply
+                                            .then_some(state.port),
+                                        for_setup: false,
+                                        setup_provider: None,
+                                    }));
+                                }
                             }
+                            ConfigApplyMode::Disabled(_) => {}
                         }
-                        ConfigApplyMode::Disabled(_) => {}
-                    }
-                    if widgets::action_button(
-                        ui,
-                        Icon::Close,
-                        if plan.is_noop { "Close" } else { "Cancel" },
-                        ButtonTone::Default,
-                        true,
-                        pal,
-                    )
-                    .clicked()
-                    {
-                        *close = true;
-                    }
-                },
-            );
+                        if widgets::action_button(
+                            ui,
+                            Icon::Close,
+                            "Cancel",
+                            ButtonTone::Default,
+                            true,
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            *close = true;
+                        }
+                    },
+                );
+            }
         },
     );
 
     if should_close {
+        state.settings.review_open = false;
         state.settings.pending_plan = None;
+        state.settings.review_error = None;
     }
 }
 
@@ -2221,6 +2320,7 @@ fn render_rollback_modal(
         return;
     }
     let can_rollback = state.can_rollback_config();
+    let rollback_error = state.settings.rollback_error.clone();
     let should_close = widgets::modal_dialog(
         ctx,
         "settings_rollback_modal",
@@ -2257,6 +2357,10 @@ fn render_rollback_modal(
                         .size(12.0),
                     );
                 }
+                if let Some(ref err) = rollback_error {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(err).color(pal.error).size(12.0));
+                }
             });
 
             widgets::modal_footer(
@@ -2273,6 +2377,7 @@ fn render_rollback_modal(
                     )
                     .clicked()
                     {
+                        state.settings.rollback_error = None;
                         actions.push(UiAction::Enqueue(WorkerCommand::RollbackConfig));
                     }
                     if widgets::action_button(
@@ -2294,6 +2399,7 @@ fn render_rollback_modal(
 
     if should_close {
         state.settings.pending_rollback_confirm = false;
+        state.settings.rollback_error = None;
     }
 }
 
@@ -2553,48 +2659,47 @@ fn render_integration_modal(
                 }
             });
 
-            widgets::modal_footer(
-                ui,
-                |ui| {
-                    if is_noop && confirm_meta.is_some() {
-                        ui.label(
-                            RichText::new("No changes are needed for this integration.")
-                                .color(pal.text_muted)
-                                .size(12.0),
-                        );
-                    }
-                },
-                |ui| {
-                    if let Some((action, options)) = confirm_meta.clone() {
-                        if !is_manual {
-                            let (lbl, icon, btn_tone) = match action {
-                                ProviderAction::Uninstall => {
-                                    ("Confirm Uninstall", Icon::Trash, ButtonTone::Danger)
-                                }
-                                ProviderAction::Rollback => {
-                                    ("Confirm Rollback", Icon::Rollback, ButtonTone::Primary)
-                                }
-                                ProviderAction::Install => {
-                                    ("Confirm Install", Icon::Check, ButtonTone::Primary)
-                                }
-                                ProviderAction::Update => {
-                                    ("Confirm Update", Icon::Update, ButtonTone::Primary)
-                                }
-                                _ => ("Confirm", Icon::Check, ButtonTone::Primary),
-                            };
-                            if widgets::action_button(ui, icon, lbl, btn_tone, !is_noop, pal)
-                                .clicked()
-                            {
-                                actions.push(UiAction::Enqueue(WorkerCommand::CommitIntegration {
-                                    action,
-                                    options,
-                                }));
+            if let Some((action, options)) = confirm_meta.clone()
+                && !is_manual
+            {
+                widgets::modal_footer(
+                    ui,
+                    |ui| {
+                        if is_noop {
+                            ui.label(
+                                RichText::new("No changes are needed for this integration.")
+                                    .color(pal.text_muted)
+                                    .size(12.0),
+                            );
+                        }
+                    },
+                    |ui| {
+                        let (lbl, icon, btn_tone) = match action {
+                            ProviderAction::Uninstall => {
+                                ("Confirm Uninstall", Icon::Trash, ButtonTone::Danger)
                             }
+                            ProviderAction::Rollback => {
+                                ("Confirm Rollback", Icon::Rollback, ButtonTone::Primary)
+                            }
+                            ProviderAction::Install => {
+                                ("Confirm Install", Icon::Check, ButtonTone::Primary)
+                            }
+                            ProviderAction::Update => {
+                                ("Confirm Update", Icon::Update, ButtonTone::Primary)
+                            }
+                            _ => ("Confirm", Icon::Check, ButtonTone::Primary),
+                        };
+                        if widgets::action_button(ui, icon, lbl, btn_tone, !is_noop, pal).clicked()
+                        {
+                            actions.push(UiAction::Enqueue(WorkerCommand::CommitIntegration {
+                                action,
+                                options,
+                            }));
                         }
                         if widgets::action_button(
                             ui,
                             Icon::Close,
-                            if is_manual { "Close" } else { "Cancel" },
+                            "Cancel",
                             ButtonTone::Default,
                             true,
                             pal,
@@ -2603,20 +2708,9 @@ fn render_integration_modal(
                         {
                             *close = true;
                         }
-                    } else if widgets::action_button(
-                        ui,
-                        Icon::Close,
-                        "Close",
-                        ButtonTone::Default,
-                        true,
-                        pal,
-                    )
-                    .clicked()
-                    {
-                        *close = true;
-                    }
-                },
-            );
+                    },
+                );
+            }
         },
     );
 

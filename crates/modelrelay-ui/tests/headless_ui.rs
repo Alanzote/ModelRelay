@@ -538,44 +538,82 @@ fn all_modals_render_cleanly_across_min_large_and_constrained_viewports() {
     }
     state.projects.selected_preview = None;
 
-    // 4. Settings — Config Review & Apply diff modal (relay.json + pins.json diffs).
+    // 4. Settings — Validate & Review modal (computing, validation error, diff, and apply error).
     state.active_tab = Tab::Settings;
     state.settings.section = SettingsSectionTab::RelayProfiles;
-    state.settings.pending_plan = Some(ConfigPlan {
-        previous_relay: Some(Document {
-            text:
-                "{\n  \"schema\": 1,\n  \"routes\": [{\"id\": \"dev\", \"output_cap\": 8192}]\n}\n"
-                    .into(),
-            sha256: "1".repeat(64),
-        }),
-        previous_pins: Some(Document {
-            text: "{\n  \"allow_remote_backend\": false\n}\n".into(),
-            sha256: "2".repeat(64),
-        }),
-        proposed_relay: Document {
-            text:
-                "{\n  \"schema\": 1,\n  \"routes\": [{\"id\": \"dev\", \"output_cap\": 24576}]\n}\n"
-                    .into(),
-            sha256: "3".repeat(64),
-        },
-        proposed_pins: Document {
-            text: "{\n  \"allow_remote_backend\": true\n}\n".into(),
-            sha256: "4".repeat(64),
-        },
-        is_noop: false,
-    });
+    state.settings.dirty = true;
+    state.settings.review_open = true;
     for (w, h) in viewports {
         run_at_viewport(&mut state, w, h);
     }
+    state.apply_worker_event(WorkerEvent::ConfigPlanned {
+        for_setup: false,
+        result: Err("backend endpoint must be a valid IP:port SocketAddr".into()),
+    });
+    assert!(state.settings.review_open);
+    assert!(state.settings.pending_plan.is_none());
+    assert!(state.settings.review_error.is_some());
+    assert!(state.settings.config_msg.is_none());
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+    state.apply_worker_event(WorkerEvent::ConfigPlanned {
+        for_setup: false,
+        result: Ok(ConfigPlan {
+            previous_relay: Some(Document {
+                text: "{\n  \"schema\": 1,\n  \"routes\": [{\"id\": \"dev\", \"output_cap\": 8192}]\n}\n"
+                    .into(),
+                sha256: "1".repeat(64),
+            }),
+            previous_pins: Some(Document {
+                text: "{\n  \"allow_remote_backend\": false\n}\n".into(),
+                sha256: "2".repeat(64),
+            }),
+            proposed_relay: Document {
+                text: "{\n  \"schema\": 1,\n  \"routes\": [{\"id\": \"dev\", \"output_cap\": 24576}]\n}\n"
+                    .into(),
+                sha256: "3".repeat(64),
+            },
+            proposed_pins: Document {
+                text: "{\n  \"allow_remote_backend\": true\n}\n".into(),
+                sha256: "4".repeat(64),
+            },
+            is_noop: false,
+        }),
+    });
+    assert!(state.settings.review_open);
+    assert!(state.settings.review_error.is_none());
+    assert!(state.settings.pending_plan.is_some());
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+    state.apply_worker_event(WorkerEvent::ConfigApplied {
+        for_setup: false,
+        result: Err("relay became busy before apply".into()),
+    });
+    assert!(state.settings.review_open);
+    assert!(state.settings.review_error.is_some());
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+    state.settings.review_open = false;
     state.settings.pending_plan = None;
+    state.settings.review_error = None;
 
-    // 5. Settings — Config Rollback confirmation modal.
+    // 5. Settings — Config Rollback confirmation modal (including error retention in modal).
     state.settings.can_rollback = true;
     state.settings.pending_rollback_confirm = true;
     for (w, h) in viewports {
         run_at_viewport(&mut state, w, h);
     }
+    state.apply_worker_event(WorkerEvent::ConfigRolledBack(Err("backup missing".into())));
+    assert!(state.settings.pending_rollback_confirm);
+    assert!(state.settings.rollback_error.is_some());
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
     state.settings.pending_rollback_confirm = false;
+    state.settings.rollback_error = None;
 
     // 6. Settings — Integration ManagedFile diff + confirm modal (with duplicate MCP advisory).
     state.settings.section = SettingsSectionTab::Integrations;
