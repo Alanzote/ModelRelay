@@ -128,6 +128,26 @@ pub enum Command {
         #[arg(long, global = true)]
         json: bool,
     },
+    /// Hardware-agnostic engine, profile, runtime, and agentic benchmarks
+    #[command(
+        alias = "bench",
+        after_long_help = r"Examples:
+  modelrelay benchmark discover
+  modelrelay benchmark verify
+  modelrelay benchmark sweep --engine raw --context 131072,196608 --slots 2 --run
+  modelrelay benchmark prefill --run
+  modelrelay benchmark switch --profiles architect,developer --run
+  modelrelay benchmark agentic --suite benchmarks/taskboard --driver t3-guided --run
+  modelrelay benchmark compare baseline-a run-b --fail-on-regression 5
+  modelrelay benchmark promote run-b --profile developer
+
+Live benchmark commands preview the plan by default; pass --run to execute.
+Promote previews config diffs and requires typing APPLY to confirm."
+    )]
+    Benchmark {
+        #[command(subcommand)]
+        action: Box<crate::benchmark::Action>,
+    },
     /// Run the typed MCP JSON-RPC 2.0 stdio server (`mr_status`, `mr_plan`, `mr_activate_wave`, `mr_submit`, `mr_settle`, `mr_review`, `mr_close`)
     Mcp {
         /// Optional role filter restricting exposed and permitted MCP tools

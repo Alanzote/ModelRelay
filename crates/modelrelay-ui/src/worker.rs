@@ -4,7 +4,13 @@
 //! `discover_models`, `starter_presets`), transactional `modelrelay-ops` commands,
 //! offline diagnostics/log reads, and one-time hostname resolution off the UI thread.
 use crate::state::{
-    DetectedDesktopConfig, LifecycleOp, ProjectsBadge, RelaySnapshot, WorkerCommand, WorkerEvent,
+    BenchmarkPreviewState, BenchmarkPromotePreviewState, DetectedDesktopConfig, LifecycleOp,
+    ProjectsBadge, RelaySnapshot, WorkerCommand, WorkerEvent,
+};
+use modelrelay_bench::{
+    CancelToken, EngineMode, agentic::run_agentic_suite, apply_promote_plan, build_plan,
+    build_promote_plan, check_preflight, compare_runs, discover_environment, execute_plan,
+    list_runs, load_summary, resolve_run_summary_path,
 };
 use modelrelay_core::{
     Error, Result,
@@ -28,13 +34,40 @@ use std::{
     net::{SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::{
-        Arc,
-        mpsc::{self, Receiver, SyncSender},
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender, SyncSender},
     },
     thread::{self, JoinHandle},
 };
 
 const QUEUE_CAPACITY: usize = 64;
+
+#[derive(Default)]
+struct BenchControl {
+    cancel: Mutex<Option<CancelToken>>,
+    finish_now: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl BenchControl {
+    fn reset(&self) -> (CancelToken, Arc<AtomicBool>) {
+        let cancel = CancelToken::new();
+        let finish = Arc::new(AtomicBool::new(false));
+        *self.cancel.lock().unwrap() = Some(cancel.clone());
+        *self.finish_now.lock().unwrap() = Some(finish.clone());
+        (cancel, finish)
+    }
+    fn cancel_active(&self) {
+        if let Some(tok) = self.cancel.lock().unwrap().as_ref() {
+            tok.cancel();
+        }
+    }
+    fn finish_active(&self) {
+        if let Some(flag) = self.finish_now.lock().unwrap().as_ref() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+}
 
 pub struct WorkerHandle {
     tx: Option<SyncSender<WorkerCommand>>,
@@ -46,6 +79,7 @@ impl WorkerHandle {
     pub fn spawn(install_dir: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::sync_channel::<WorkerCommand>(QUEUE_CAPACITY);
         let (ev_tx, ev_rx) = mpsc::channel::<WorkerEvent>();
+        let bench_ctl = Arc::new(BenchControl::default());
 
         let handle = thread::Builder::new()
             .name("modelrelay-ui-worker".into())
@@ -57,9 +91,12 @@ impl WorkerHandle {
                     return;
                 };
                 while let Ok(cmd) = cmd_rx.recv() {
-                    let event = rt.block_on(handle_command(&install_dir, cmd));
-                    let _ = ev_tx.send(event);
-                    wake();
+                    if let Some(event) =
+                        rt.block_on(handle_command(&install_dir, cmd, &ev_tx, &wake, &bench_ctl))
+                    {
+                        let _ = ev_tx.send(event);
+                        wake();
+                    }
                 }
             })
             .map_err(|_| Error::Launch)?;
@@ -133,8 +170,107 @@ async fn inspect_snapshot(install_dir: &Path) -> RelaySnapshot {
     }
 }
 
-async fn handle_command(install_dir: &Path, cmd: WorkerCommand) -> WorkerEvent {
+async fn handle_command(
+    install_dir: &Path,
+    cmd: WorkerCommand,
+    ev_tx: &Sender<WorkerEvent>,
+    wake: &Arc<dyn Fn() + Send + Sync>,
+    bench_ctl: &Arc<BenchControl>,
+) -> Option<WorkerEvent> {
     let plugins_dir = install_dir.join("plugins");
+    match cmd {
+        WorkerCommand::CancelBenchmark => {
+            bench_ctl.cancel_active();
+            None
+        }
+        WorkerCommand::FinishGuidedAgentic => {
+            bench_ctl.finish_active();
+            None
+        }
+        WorkerCommand::StartBenchmark { spec, goal } => {
+            let (cancel, _) = bench_ctl.reset();
+            let dir = install_dir.to_path_buf();
+            let tx = ev_tx.clone();
+            let wake_bg = wake.clone();
+            let _ = thread::Builder::new()
+                .name("modelrelay-ui-bench".into())
+                .spawn(move || {
+                    let res = (|| -> std::result::Result<(PathBuf, modelrelay_bench::RunSummary), String> {
+                        let loaded = config_mgr::load_operator_config(&dir)?;
+                        let rts = if spec.engine == EngineMode::RawEngine && spec.runtimes.is_empty() {
+                            discover_environment(&dir, spec.backend_id.as_deref(), spec.runtime_dir.as_deref(), spec.model_path.as_deref(), spec.gpu_index)
+                                .ok()
+                                .and_then(|d| d.backends.into_iter().find_map(|b| b.raw_engine.map(|r| r.runtimes)))
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|r| r.id)
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let plan = build_plan(&spec, loaded.as_ref(), &rts)?;
+                        let rt = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|e| format!("runtime init failed: {e}"))?;
+                        rt.block_on(execute_plan(
+                            &dir,
+                            &spec,
+                            &plan,
+                            loaded.as_ref(),
+                            None,
+                            goal,
+                            cancel,
+                            |prog| {
+                                let _ = tx.send(WorkerEvent::BenchmarkProgress(prog));
+                                wake_bg();
+                            },
+                        ))
+                    })();
+                    let _ = tx.send(WorkerEvent::BenchmarkFinished(res));
+                    wake_bg();
+                });
+            None
+        }
+        WorkerCommand::StartAgenticBenchmark { options } => {
+            let (cancel, finish_now) = bench_ctl.reset();
+            let dir = install_dir.to_path_buf();
+            let tx = ev_tx.clone();
+            let wake_bg = wake.clone();
+            let _ = thread::Builder::new()
+                .name("modelrelay-ui-agentic-bench".into())
+                .spawn(move || {
+                    let res = (|| -> std::result::Result<(PathBuf, modelrelay_bench::RunSummary), String> {
+                        let rt = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|e| format!("runtime init failed: {e}"))?;
+                        rt.block_on(run_agentic_suite(
+                            &dir,
+                            &options,
+                            cancel,
+                            finish_now,
+                            |prog| {
+                                let _ = tx.send(WorkerEvent::AgenticProgressUpdate(prog));
+                                wake_bg();
+                            },
+                        ))
+                    })();
+                    let _ = tx.send(WorkerEvent::AgenticFinished(res));
+                    wake_bg();
+                });
+            None
+        }
+        other => Some(handle_sync_command(install_dir, &plugins_dir, other).await),
+    }
+}
+
+async fn handle_sync_command(
+    install_dir: &Path,
+    plugins_dir: &Path,
+    cmd: WorkerCommand,
+) -> WorkerEvent {
+    let plugins_dir = plugins_dir.to_path_buf();
     match cmd {
         WorkerCommand::Inspect => {
             let snapshot = inspect_snapshot(install_dir).await;
@@ -600,6 +736,100 @@ async fn handle_command(install_dir: &Path, cmd: WorkerCommand) -> WorkerEvent {
             let result = query_starter_presets(&plugins_dir, &plugin_id);
             WorkerEvent::StarterPresetsLoaded(result)
         }
+        WorkerCommand::LoadBenchmarksData => WorkerEvent::BenchmarksDataLoaded {
+            discovery: discover_environment(install_dir, None, None, None, 0),
+            runs: list_runs(install_dir),
+        },
+        WorkerCommand::PreviewBenchmark { spec } => {
+            let result = (|| -> std::result::Result<BenchmarkPreviewState, String> {
+                let loaded = config_mgr::load_operator_config(install_dir)?;
+                let rts = if spec.engine == EngineMode::RawEngine && spec.runtimes.is_empty() {
+                    discover_environment(
+                        install_dir,
+                        spec.backend_id.as_deref(),
+                        spec.runtime_dir.as_deref(),
+                        spec.model_path.as_deref(),
+                        spec.gpu_index,
+                    )
+                    .ok()
+                    .and_then(|d| {
+                        d.backends
+                            .into_iter()
+                            .find_map(|b| b.raw_engine.map(|r| r.runtimes))
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| r.id)
+                    .collect()
+                } else {
+                    Vec::new()
+                };
+                let plan = build_plan(&spec, loaded.as_ref(), &rts)?;
+                let preflight = check_preflight(
+                    spec.mode,
+                    spec.engine,
+                    spec.skip_preflight_process_check.unwrap_or(false),
+                );
+                Ok(BenchmarkPreviewState {
+                    spec,
+                    plan,
+                    preflight,
+                })
+            })();
+            WorkerEvent::BenchmarkPlanned(result)
+        }
+        WorkerCommand::LoadBenchmarkSummary { path } => {
+            WorkerEvent::BenchmarkSummaryLoaded(load_summary(&path))
+        }
+        WorkerCommand::CompareBenchmarks {
+            baseline,
+            candidate,
+            tolerance_pct,
+        } => {
+            let result = (|| {
+                let bp = resolve_run_summary_path(install_dir, &baseline)?;
+                let cp = resolve_run_summary_path(install_dir, &candidate)?;
+                let b = load_summary(&bp)?;
+                let c = load_summary(&cp)?;
+                Ok(compare_runs(&b, &c, tolerance_pct))
+            })();
+            WorkerEvent::BenchmarkCompared(result)
+        }
+        WorkerCommand::PlanBenchmarkPromote { run_ref, options } => {
+            let result = (|| {
+                let p = resolve_run_summary_path(install_dir, &run_ref)?;
+                let sum = load_summary(&p)?;
+                let plan = build_promote_plan(install_dir, &sum, &options)?;
+                Ok(BenchmarkPromotePreviewState {
+                    candidate_label: plan.candidate.label,
+                    target_profile: plan.target_profile,
+                    diff_summary: plan.diff_summary,
+                    advisories: plan.advisories,
+                    is_noop: plan.config_plan.is_noop,
+                    options,
+                })
+            })();
+            WorkerEvent::BenchmarkPromotePlanned(result)
+        }
+        WorkerCommand::ApplyBenchmarkPromote { run_ref, options } => {
+            let result = (|| {
+                let p = resolve_run_summary_path(install_dir, &run_ref)?;
+                let sum = load_summary(&p)?;
+                let plan = build_promote_plan(install_dir, &sum, &options)?;
+                let applied = apply_promote_plan(install_dir, &plan)?;
+                Ok(format!(
+                    "Promoted `{}` into `{}`. Backup: {}",
+                    plan.candidate.label,
+                    plan.target_profile,
+                    applied.backup_dir.display()
+                ))
+            })();
+            WorkerEvent::BenchmarkPromoteApplied(result)
+        }
+        WorkerCommand::StartBenchmark { .. }
+        | WorkerCommand::CancelBenchmark
+        | WorkerCommand::StartAgenticBenchmark { .. }
+        | WorkerCommand::FinishGuidedAgentic => unreachable!(),
     }
 }
 

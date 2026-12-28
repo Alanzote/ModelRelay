@@ -34,6 +34,11 @@ modelrelay diagnostics start detailed
 modelrelay diagnostics stop
 modelrelay diagnostics export
 modelrelay diagnostics report path\to\session-0.export.jsonl
+# Run hardware-agnostic profile, runtime, and agentic benchmarks (preview by default; --run executes)
+modelrelay benchmark discover
+modelrelay benchmark verify --suite quick --run
+modelrelay benchmark compare baseline-a run-b --fail-on-regression 5
+modelrelay benchmark promote run-b --profile developer
 ```
 
 ## Documentation
@@ -49,7 +54,7 @@ modelrelay diagnostics report path\to\session-0.export.jsonl
 | Local performance diagnostics & offline reports | [Diagnostics](docs/diagnostics.md) |
 | LM Studio backend plugin & hardware profiles | [LM Studio Backend](docs/lmstudio-backend.md) |
 | OpenCode & T3 Code platform integration | [Platforms](docs/platforms.md) |
-| Standalone `llama-server` engine benchmarks | [Benchmarks](docs/benchmarks.md) |
+| Hardware-agnostic `modelrelay benchmark` module | [Benchmarks](docs/benchmarks.md) |
 | Offline & desktop test suites (`tools/test.ps1`) | [Testing Guide](TESTING.md) |
 | Current deployment status, decisions & open gates | [Status](STATUS.md), [Decisions](DECISIONS.md), [Roadmap](docs/roadmap.md) |
 | Chronological research, milestone & pilot archive | [Historical Archive](docs/history/README.md) |
@@ -58,7 +63,7 @@ modelrelay diagnostics report path\to\session-0.export.jsonl
 
 | Component | Path | Responsibility |
 | --- | --- | --- |
-| Workspace crates | [`crates/`](crates/) | Pure virtual Cargo workspace with centralized `[workspace.dependencies]` and target-gated OS deps: `modelrelay-core` (proxy, scheduler, supervisor, IPC, plugin host, JSONL logger), `modelrelay-ops` (shared transactional engine + active-batch guard + log reader), `modelrelay-cli` (lean headless `modelrelay.exe`, zero GUI deps), `modelrelay-tray` (standalone `winit` + `egui_glow` `modelrelay-tray.exe`), `modelrelay-tray-platform` + `modelrelay-tray-windows` (OS tray/instance/theme/picker traits & Win32 impl), `modelrelay-ui` (pure cross-platform `egui` views & headless-testable state machine), `modelrelay-mcp` (stdio JSON-RPC 2.0 MCP server with worktree parallel writers), `modelrelay-skills` (platform-agnostic role renderer + `templates/`), `modelrelay-plugin-sdk` (shared typed plugin contracts & stdio trait runners), `modelrelay-monitor`, `modelrelay-monitor-windows` |
+| Workspace crates | [`crates/`](crates/) | Pure virtual Cargo workspace with centralized `[workspace.dependencies]` and target-gated OS deps: `modelrelay-core` (proxy, scheduler, supervisor, IPC, plugin host, JSONL logger), `modelrelay-ops` (shared transactional engine + active-batch guard + log reader), `modelrelay-bench` (hardware-agnostic engine, profile, runtime & agentic benchmark engine), `modelrelay-cli` (lean headless `modelrelay.exe`, zero GUI deps), `modelrelay-tray` (standalone `winit` + `egui_glow` `modelrelay-tray.exe`), `modelrelay-tray-platform` + `modelrelay-tray-windows` (OS tray/instance/theme/picker traits & Win32 impl), `modelrelay-ui` (pure cross-platform `egui` views & headless-testable state machine), `modelrelay-mcp` (stdio JSON-RPC 2.0 MCP server with worktree parallel writers), `modelrelay-skills` (platform-agnostic role renderer + `templates/`), `modelrelay-plugin-sdk` (shared typed plugin contracts & stdio trait runners), `modelrelay-monitor`, `modelrelay-monitor-windows` |
 | First-party plugins | [`plugins/`](plugins/) | Independently compiled out-of-process plugins (`lmstudio-backend`, `opencode-provider`, `t3-code`) |
 | Verification & benchmarks | [`tests/`](tests/), [`benchmarks/`](benchmarks/), [`tools/test.ps1`](tools/test.ps1) | Offline, isolated-desktop, OpenCode, consolidated `tests/fixtures/` (including `mock-backend`), and standalone `llama-server` suites |
 

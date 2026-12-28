@@ -5,7 +5,7 @@ use crate::{
     prefs::ThemePreference,
     state::{AppState, RelaySnapshot, Tab, UiAction},
     theme,
-    views::{diagnostics, overview, projects, settings, setup},
+    views::{benchmarks, diagnostics, overview, projects, settings, setup},
     widgets::{self, ButtonTone},
 };
 use egui::{Align, Frame, Layout, Margin, RichText, Stroke};
@@ -264,6 +264,7 @@ pub fn render_main_window(
                             (Tab::Overview, Icon::Overview),
                             (Tab::Projects, Icon::Projects),
                             (Tab::Settings, Icon::Settings),
+                            (Tab::Benchmarks, Icon::Benchmarks),
                             (Tab::Diagnostics, Icon::Diagnostics),
                         ];
                         let proj_badge = compact_projects_badge(&state.projects_badge);
@@ -327,6 +328,9 @@ pub fn render_main_window(
                         projects::render_projects(ui, state, &pal, picker, &mut out.actions);
                     }
                     Tab::Settings => unreachable!(),
+                    Tab::Benchmarks => {
+                        benchmarks::render_benchmarks(ui, state, &pal, picker, &mut out.actions);
+                    }
                     Tab::Diagnostics => {
                         diagnostics::render_diagnostics(ui, state, &pal, picker, &mut out.actions);
                     }

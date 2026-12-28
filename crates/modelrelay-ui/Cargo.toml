@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 egui.workspace = true
+modelrelay-bench.workspace = true
 modelrelay-core.workspace = true
 modelrelay-ops.workspace = true
 modelrelay-plugin-sdk.workspace = true

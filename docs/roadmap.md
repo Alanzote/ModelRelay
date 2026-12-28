@@ -13,5 +13,5 @@ Historical pre-reset milestone specifications (`M1`–`M4`, `R01`–`R04`, `v2.x
 
 | Area | Open work / acceptance gate |
 | --- | --- |
-| **Generic benchmark module** | Replace the machine-specific Python harnesses in [`benchmarks/`](../benchmarks/) with a hardware-agnostic `modelrelay benchmark` workflow (no hardcoded GPU/model paths). |
+| **Generic benchmark module** | Phases 1–4 offline implementation complete (`crates/modelrelay-bench`, SDK `raw_engine_benchmark`, generic `lmstudio-backend` structural validation, declarative `benchmark-suite.json` agentic runner, `modelrelay benchmark` CLI, 5th Tray UI Benchmarks tab, and offline acceptance suite). Remaining Phase 5 gate requires separate explicit approval: bounded live GPU parity validation against real LM Studio / `llama.cpp`, followed by retiring `benchmarks/prefill.py` and `benchmarks/parallel_compare.py` (keeping `benchmarks/taskboard/`). |
 | **Release packaging (`W02`)** | Reproducible clean-machine setup, documented supported versions, release artifact hashes, SemVer Git tags (`v0.1.0` / `plugin/<id>/v0.1.0`), and full desktop/tray/OpenCode sign-off. |

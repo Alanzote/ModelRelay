@@ -1,5 +1,15 @@
 # Architecture decisions
 
+## Hardware-Agnostic Benchmark Module (`modelrelay-bench` + `raw_engine_benchmark`) | 2026-12-28
+
+Implemented a vendor-neutral, hardware-agnostic benchmark module replacing machine-specific Python scripts while preserving strict core/plugin boundaries and zero new external Cargo dependencies:
+
+- **Dedicated `crates/modelrelay-bench` crate shared by CLI & Tray UI:** Keeps `modelrelay-cli` (`modelrelay.exe`) strictly free of GUI/tray crates while giving `modelrelay-ui`'s new 5th **Benchmarks** rail tab (`Run & Sweep` | `History & Compare` | `Agentic`) the exact same planner, spill guardrail, artifact store, A/B diff, and promotion engine on a dedicated non-blocking cancellable worker thread.
+- **Hybrid plugin-driven execution (`BackendLifecycle` + optional `raw_engine_benchmark`):** Default workflows drive any pinned backend plugin's standard lifecycle (`operator_begin`/`snapshot`/`qualify_load`/`qualify_unload`) over universal OpenAI-compatible streaming `/v1/chat/completions`. Backend plugins may optionally advertise `"raw_engine_benchmark"` (`raw_engine_discover`, `raw_engine_start`, `raw_engine_stop`) to discover local runtimes/GGUF files (read-only settings/folders or explicit overrides, never private DBs), launch isolated verified engine processes, and opt into `exact_token_eval` (`/tokenize` + `/completion`) for numerical parity with `prefill.py` and `parallel_compare.py`.
+- **Generic structural validation in `plugins/lmstudio-backend`:** Replaced the hardcoded Qwen4 `reviewed()` allowlist and fixed 2-profile assumption in `live_adapter.rs` with model-agnostic structural & range validation (`1..=128` profiles, context/slot/unified-KV/mmap-mlock/KV-quant/safe-`argumentsOverride` invariants) while keeping strict live field-by-field config-drift verification (`describe_config_drift`) and fail-closed residency checks intact.
+- **Declarative agentic suites (`benchmark-suite.json`) with zero private host APIs:** Generalizes [`benchmarks/taskboard/`](benchmarks/taskboard/benchmark-suite.json) into a declarative manifest supporting both vendor-neutral `Guided` host sessions (watching `batches/<hash>/current.json` read-only) and `HeadlessCli` agent runs inside isolated disposable Git workspaces with automated checks, diagnostics export, and cleanup.
+- **Hardware-agnostic spill guardrails & transactional promotion:** Extended `modelrelay-monitor` / `modelrelay-monitor-windows` with optional static `HostInfo` (GPU name/driver/VRAM via `nvml.dll`, degrading cleanly on non-NVIDIA/headless hosts with zero `nvidia-smi` subprocesses). Guardrail classifies low-headroom/PCIe-cliff candidates as `spill_risk` (excluded from auto-recommendation), and `promote` writes updates strictly through `modelrelay-ops::config_mgr` (validate RPC, linked route limit checks, stopped-relay guard, consent, backup/rollback, and stale managed-provider advisory).
+
 ## Optional Platform-Agnostic Login Companion & Windows Adapter (`D03`) | 2026-12-28
 
 Implemented optional, reversible per-user login startup (`D03`) with a platform-agnostic transactional engine and a Windows Registry adapter:

@@ -1,4 +1,5 @@
 mod autostart;
+mod benchmark;
 mod cli;
 mod project;
 mod provider;
@@ -334,6 +335,12 @@ fn run(command: Command) -> Result<(), Error> {
             json,
         } => return logs_cmd(tail, level, component, run, file, json),
         Command::Diagnostics { action, run, json } => return diagnostics(action, run, json),
+        Command::Benchmark { action } => {
+            return benchmark::run(*action).map_err(|error| {
+                eprintln!("Benchmark failed: {error}");
+                Error::Cancelled
+            });
+        }
         Command::Mcp { role, relay_url } => {
             return modelrelay_mcp::mcp::Server::new(role.map(Into::into), relay_url)
                 .serve_stdio()

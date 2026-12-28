@@ -32,20 +32,21 @@ Core principles:
 ```text
 Cargo.toml                           # Pure virtual workspace + [workspace.package] + [workspace.dependencies]
 crates/
+  modelrelay-bench/                  # Hardware-agnostic benchmark engine (lifecycle, raw_engine_benchmark, agentic suites, compare, promote)
   modelrelay-core/                   # Core supervisor, proxy, scheduler, control pipe, diagnostics, recovery, plugin_host, JSONL logger
   modelrelay-ops/                    # Shared transactional engine (provider/integration, skills + active-batch guard, config_mgr, plugins, reports, logs)
   modelrelay-cli/                    # Lean headless `modelrelay.exe` CLI binary (zero GUI deps) + integration tests (`tests/acceptance.rs`)
   modelrelay-tray/                   # Standalone lazy `winit` + `egui_glow` `modelrelay-tray.exe` companion binary (embeds 5 tray state icons)
   modelrelay-tray-platform/          # Pure cross-platform OS traits (PlatformTray, SingleInstance, HostLifetime, OsTheme, FilePicker)
   modelrelay-tray-windows/           # Windows Win32 Shell_NotifyIconW, TaskbarCreated, DPI anchor & single-instance implementation
-  modelrelay-ui/                     # Pure cross-platform `egui` views (popover, Overview, Projects, Settings, Diagnostics, Setup) & headless tests
+  modelrelay-ui/                     # Pure cross-platform `egui` views (popover, Overview, Projects, Settings, Benchmarks, Diagnostics, Setup) & headless tests
   modelrelay-mcp/                    # Decoupled stdio JSON-RPC 2.0 MCP server (7 static typed tools, recovery, worktree parallel writers)
   modelrelay-skills/                 # Pure cross-platform role renderer + embedded `templates/` (`*.md`, `routes.json`)
   modelrelay-plugin-sdk/             # Shared typed plugin contracts, framing, settings_schema, McpDeliveryMode & serve_integration
   modelrelay-monitor/                # Pure cross-platform hardware Monitor trait & numeric Sample contract
   modelrelay-monitor-windows/        # Windows CPU/RAM + optional NVML monitor implementation
 plugins/                             # Independently built out-of-process plugins (own Cargo.toml, Cargo.lock, plugin.json)
-  lmstudio-backend/                  # `lmstudio-backend` (+ settings_schema, discover_models, starter_presets), `lmstudio-observer`, `--example lmstudio-fixture`
+  lmstudio-backend/                  # `lmstudio-backend` (+ generic validation, settings_schema, discover_models, starter_presets, http_cancel, raw_engine_benchmark), `lmstudio-observer`, `--example lmstudio-fixture`
   opencode-provider/                 # OpenCode `provider` plugin (`providers.modelrelay` w/ provider_routes, `mcp.servers.modelrelay`, `.opencode/skills`, `settings_schema`)
   t3-code/                           # `t3-code` `platform` plugin (`skill_binding` + `GuidedManual` `mcp_config` via serve_integration)
 tests/

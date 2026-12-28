@@ -75,9 +75,9 @@ class Readiness(unittest.TestCase):
                 self.assertEqual(peer.catalog_queries, 1)
                 self.assertEqual(peer.calls, [])
 
-    def test_unreviewed_split_rejected_before_contact(self):
+    def test_invalid_structural_split_rejected_before_contact(self):
         with setup() as (peer, argv):
-            preset(peer, argv, 18)
+            preset(peer, argv, 42)
             reject(argv)
             self.assertEqual((peer.catalog_queries, peer.sessions), (0, 0))
 

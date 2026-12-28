@@ -216,6 +216,99 @@ pub struct WaitIdleReply {
     pub polls: u32,
 }
 
+/// Optional backend plugin capability for discovering and launching isolated raw
+/// engine benchmark processes (outside the managed desktop server).
+pub const CAP_RAW_ENGINE_BENCHMARK: &str = "raw_engine_benchmark";
+
+fn default_raw_engine_timeout_ms() -> u64 {
+    600_000
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawEngineDiscoverParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawEngineRuntimeInfo {
+    pub id: String,
+    pub version: String,
+    pub variant: String,
+    pub build: String,
+    pub exe_sha256: String,
+    #[serde(default)]
+    pub exact_token_eval: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawEngineModelInfo {
+    pub id: String,
+    pub display_name: String,
+    pub primary_path: String,
+    pub shard_count: u32,
+    pub total_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mmproj_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_sha256_prefix: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawEngineDiscoverReply {
+    pub runtimes: Vec<RawEngineRuntimeInfo>,
+    pub models: Vec<RawEngineModelInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sweepable_keys: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawEngineStartParams {
+    pub runtime_id: String,
+    pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_path: Option<String>,
+    pub context: u32,
+    #[serde(default = "default_min_idle_checks")]
+    pub max_parallel: u32,
+    #[serde(default)]
+    pub unified_kv_cache: bool,
+    pub settings: Value,
+    #[serde(default = "default_raw_engine_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawEngineStartReply {
+    pub session_id: String,
+    pub endpoint: SocketAddr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    pub load_ms: u64,
+    #[serde(default)]
+    pub exact_token_eval: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verified_modules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolved_flags: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawEngineStopParams {
+    pub session_id: String,
+}
+
 /// Typed base trait for read-only backend observation plugins (`observation` capability).
 pub trait ObserverPlugin {
     fn id(&self) -> &'static str;
@@ -320,6 +413,77 @@ mod tests {
                 r#"{"epoch":1,"resident":null,"idle":true,"settled_ms":1,"polls":1,"extra":1}"#
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn raw_engine_benchmark_contracts_roundtrip_and_reject_unknown_fields() {
+        let discover: RawEngineDiscoverParams = serde_json::from_str("{}").unwrap();
+        assert_eq!(discover, RawEngineDiscoverParams::default());
+        assert!(serde_json::from_str::<RawEngineDiscoverParams>(r#"{"bad":1}"#).is_err());
+
+        let reply = RawEngineDiscoverReply {
+            runtimes: vec![RawEngineRuntimeInfo {
+                id: "llama.cpp-2.90.0-cuda11".into(),
+                version: "2.90.0".into(),
+                variant: "cuda11".into(),
+                build: "commit abc123".into(),
+                exe_sha256: "a".repeat(64),
+                exact_token_eval: true,
+            }],
+            models: vec![RawEngineModelInfo {
+                id: "sample/model".into(),
+                display_name: "Sample Model".into(),
+                primary_path: r"C:\Models\sample.gguf".into(),
+                shard_count: 1,
+                total_bytes: 1024,
+                mmproj_path: None,
+                model_sha256_prefix: Some("deadbeef".into()),
+            }],
+            sweepable_keys: vec!["llm.load.contextLength".into()],
+        };
+        let encoded = serde_json::to_string(&reply).unwrap();
+        assert_eq!(
+            serde_json::from_str::<RawEngineDiscoverReply>(&encoded).unwrap(),
+            reply
+        );
+
+        let start: RawEngineStartParams = serde_json::from_str(
+            r#"{"runtime_id":"rt","model_id":"m","context":131072,"settings":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(start.max_parallel, 1);
+        assert!(!start.unified_kv_cache);
+        assert_eq!(start.timeout_ms, 600_000);
+        assert!(
+            serde_json::from_str::<RawEngineStartParams>(
+                r#"{"runtime_id":"rt","model_id":"m","context":131072,"settings":{},"extra":1}"#
+            )
+            .is_err()
+        );
+
+        let started = RawEngineStartReply {
+            session_id: "sess-1".into(),
+            endpoint: "127.0.0.1:41234".parse().unwrap(),
+            api_key: Some("ephemeral".into()),
+            load_ms: 8500,
+            exact_token_eval: true,
+            verified_modules: vec!["ggml-cuda.dll".into()],
+            resolved_flags: vec!["--ctx-size".into(), "131072".into()],
+        };
+        let s_enc = serde_json::to_string(&started).unwrap();
+        assert_eq!(
+            serde_json::from_str::<RawEngineStartReply>(&s_enc).unwrap(),
+            started
+        );
+
+        let stop = RawEngineStopParams {
+            session_id: "sess-1".into(),
+        };
+        assert_eq!(
+            serde_json::from_str::<RawEngineStopParams>(&serde_json::to_string(&stop).unwrap())
+                .unwrap(),
+            stop
         );
     }
 }

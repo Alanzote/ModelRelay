@@ -898,3 +898,55 @@ fn login_companion_settings_card_and_modal_render_across_states() {
     assert!(state.settings.autostart.pending_confirm.is_some());
     run_headless_frame(&ctx, &mut state);
 }
+
+#[test]
+fn benchmarks_tab_renders_all_subtabs_live_progress_and_promote_preview() {
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        PathBuf::from("C:\\BenchInstall"),
+        Some(1236),
+        UiPrefs::default(),
+        true,
+    );
+    state.snapshot = RelaySnapshot::Stopped;
+    state.pending = None;
+    state.active_tab = Tab::Benchmarks;
+
+    state.apply_worker_event(WorkerEvent::BenchmarkProgress(
+        modelrelay_bench::RunProgress {
+            run_id: "sweep-1".into(),
+            stage: "quick_16k".into(),
+            candidate_index: 1,
+            candidate_total: 2,
+            candidate_label: "dev-128k-p2".into(),
+            completed_trials: 2,
+            estimated_trials: 6,
+            load_pct: Some(100),
+            vram_used_mib: Some(21_000.0),
+            vram_total_mib: Some(24_564.0),
+            gpu_pct: Some(98),
+        },
+    ));
+    assert!(state.benchmarks.running);
+    run_headless_frame(&ctx, &mut state);
+
+    state.benchmarks.section = modelrelay_ui::state::BenchmarksSectionTab::HistoryCompare;
+    state.apply_worker_event(WorkerEvent::BenchmarkPromotePlanned(Ok(
+        modelrelay_ui::state::BenchmarkPromotePreviewState {
+            candidate_label: "dev-128k-p2".into(),
+            target_profile: "developer".into(),
+            diff_summary: vec!["profile `developer` context: 65536 -> 131072".into()],
+            advisories: Vec::new(),
+            is_noop: false,
+            options: modelrelay_bench::PromoteOptions {
+                target_profile: "developer".into(),
+                ..modelrelay_bench::PromoteOptions::default()
+            },
+        },
+    )));
+    run_headless_frame(&ctx, &mut state);
+
+    state.benchmarks.section = modelrelay_ui::state::BenchmarksSectionTab::Agentic;
+    state.benchmarks.agentic_suite_path = "benchmarks/taskboard".into();
+    run_headless_frame(&ctx, &mut state);
+}

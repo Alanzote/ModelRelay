@@ -9,6 +9,7 @@ name = "modelrelay"
 path = "src/main.rs"
 
 [dependencies]
+modelrelay-bench.workspace = true
 modelrelay-core.workspace = true
 modelrelay-mcp.workspace = true
 modelrelay-ops.workspace = true

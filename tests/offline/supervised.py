@@ -135,7 +135,7 @@ class Supervised(unittest.TestCase):
         with setup() as (s, argv):
             path = argv[2] / "relay.json"
             cfg = json.loads(path.read_bytes())
-            cfg["profiles"][0]["settings"]["load"]["fields"][-1]["value"] = 7
+            cfg["profiles"][0]["settings"]["load"]["fields"][-1]["value"] = 0
             path.write_bytes(json.dumps(cfg).encode())
             argv[3] = hashlib.sha256(path.read_bytes()).hexdigest()
             reject(argv)

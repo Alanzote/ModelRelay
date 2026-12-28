@@ -611,6 +611,7 @@ class Pillar2LmStudioBackendPackaging(unittest.TestCase):
                     "discover_models",
                     "starter_presets",
                     "http_cancel",
+                    "raw_engine_benchmark",
                 ],
             },
         )
@@ -623,6 +624,7 @@ class Pillar2LmStudioBackendPackaging(unittest.TestCase):
             },
         )
         self.assertNotIn("http_cancel", hello(LM_OBSERVER)["capabilities"])
+        self.assertNotIn("raw_engine_benchmark", hello(LM_OBSERVER)["capabilities"])
         self.assertEqual(
             hello(LM_FIXTURE),
             {

@@ -331,11 +331,45 @@ impl PluginClient {
         Ok(client)
     }
 
+    pub fn capabilities(&self) -> &[String] {
+        &self.manifest.capabilities
+    }
+
+    pub fn has_capability(&self, cap: &str) -> bool {
+        self.manifest.capabilities.iter().any(|c| c == cap)
+    }
+
     pub fn call_typed<P: Serialize, R: DeserializeOwned>(
         &mut self,
         method: &str,
         params: P,
     ) -> std::result::Result<R, (Error, Option<String>)> {
+        self.call_typed_with_progress(method, params, TIMEOUT, |_| {})
+    }
+
+    pub fn call_typed_with_timeout<P: Serialize, R: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: P,
+        timeout: Duration,
+    ) -> std::result::Result<R, (Error, Option<String>)> {
+        self.call_typed_with_progress(method, params, timeout, |_| {})
+    }
+
+    pub fn call_typed_with_progress<P: Serialize, R: DeserializeOwned, F: FnMut(u8)>(
+        &mut self,
+        method: &str,
+        params: P,
+        timeout: Duration,
+        mut on_progress: F,
+    ) -> std::result::Result<R, (Error, Option<String>)> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ProgressFrame {
+            id: u64,
+            progress: u8,
+        }
+
         self.next_id += 1;
         let id = self.next_id;
         let payload = serde_json::to_vec(&OutgoingRequest { id, method, params })
@@ -349,23 +383,41 @@ impl PluginClient {
             .and_then(|()| stdin.write_all(&payload))
             .and_then(|()| stdin.flush())
             .map_err(|_| (Error::Disconnected, None))?;
-        let raw = match self.rx.recv_timeout(TIMEOUT) {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(err)) => return Err((err, None)),
-            Err(mpsc::RecvTimeoutError::Timeout) => return Err((Error::Timeout, None)),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err((Error::Disconnected, None)),
-        };
-        let reply: IncomingReply =
-            serde_json::from_slice(&raw).map_err(|_| (Error::Protocol, None))?;
-        if reply.id != id {
-            return Err((Error::Protocol, None));
-        }
-        match (reply.result, reply.error) {
-            (Some(val), None) => {
-                serde_json::from_str(val.get()).map_err(|_| (Error::Protocol, None))
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err((Error::Timeout, None));
             }
-            (None, Some(_)) => Err((Error::Rejected, reply.detail)),
-            _ => Err((Error::Protocol, None)),
+            let raw = match self.rx.recv_timeout(remaining) {
+                Ok(Ok(bytes)) => bytes,
+                Ok(Err(err)) => return Err((err, None)),
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err((Error::Timeout, None)),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err((Error::Disconnected, None));
+                }
+            };
+            if let Ok(prog) = serde_json::from_slice::<ProgressFrame>(&raw)
+                && prog.id == id
+            {
+                on_progress(prog.progress.min(100));
+                continue;
+            }
+            let reply: IncomingReply =
+                serde_json::from_slice(&raw).map_err(|_| (Error::Protocol, None))?;
+            if reply.id != id {
+                return Err((Error::Protocol, None));
+            }
+            return match (reply.result, reply.error) {
+                (Some(val), None) => {
+                    serde_json::from_str(val.get()).map_err(|_| (Error::Protocol, None))
+                }
+                (None, Some(_)) => Err((
+                    Error::Rejected,
+                    reply.detail.and_then(|d| crate::ipc::sanitize_detail(&d)),
+                )),
+                _ => Err((Error::Protocol, None)),
+            };
         }
     }
 }

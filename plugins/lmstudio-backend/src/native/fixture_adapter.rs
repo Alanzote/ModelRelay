@@ -38,6 +38,15 @@ impl Adapter {
             ],
         }
     }
+    pub(super) fn raw_engine(
+        &mut self,
+        _method: &str,
+        _raw: &str,
+        _req_id: u64,
+        _output: &mut impl std::io::Write,
+    ) -> Option<Result<Value, Option<String>>> {
+        None
+    }
     pub(super) fn setup(
         &mut self,
         method: &str,

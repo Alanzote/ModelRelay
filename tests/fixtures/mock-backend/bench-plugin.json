@@ -1,0 +1,5 @@
+{
+  "schema": 1, "host": 1, "kind": "backend", "id": "mock-bench", "version": "0.1.0",
+  "executable": "bench-backend.exe", "min": 1, "max": 1,
+  "capabilities": ["validate", "inspect", "lifecycle", "settings_schema", "discover_models", "http_cancel", "raw_engine_benchmark"]
+}

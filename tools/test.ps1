@@ -108,6 +108,7 @@ try {
         'tests/offline/mcp_contract.py',
         'tests/offline/provider_and_mcp_acceptance.py',
         'tests/offline/worktree_acceptance.py',
+        'tests/offline/benchmark_cli.py',
         'tests/offline/migrate_agent_v3_store_test.py'
     )
     foreach ($suite in $offlineSuites) {

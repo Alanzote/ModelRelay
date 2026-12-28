@@ -7,6 +7,7 @@ pub enum Icon {
     Overview,
     Projects,
     Settings,
+    Benchmarks,
     Diagnostics,
     Play,
     Stop,
@@ -86,6 +87,18 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 (p(5.3, 10.7), p(3.8, 12.2)),
             ] {
                 painter.line_segment([a, b], stroke);
+            }
+        }
+        Icon::Benchmarks => {
+            // Crisp 3-bar benchmark chart + baseline axis
+            painter.line_segment([p(2.0, 13.5), p(14.0, 13.5)], stroke);
+            for (x, top) in [(3.2, 8.2), (6.9, 3.2), (10.6, 5.8)] {
+                painter.rect_stroke(
+                    Rect::from_min_max(p(x, top), p(x + 2.3, 13.5)),
+                    r1,
+                    stroke,
+                    StrokeKind::Inside,
+                );
             }
         }
         Icon::Diagnostics => {

@@ -5,6 +5,12 @@
 //! Enforces actual-state-only reporting, zero vendor hardcoding, and fail-closed
 //! active-batch / busy / remote-backend safety rules.
 use crate::prefs::UiPrefs;
+use modelrelay_bench::{
+    BenchMode, BenchPlan, BenchSpec, CompareReport, EngineMode, EnvironmentDiscovery,
+    PreflightReport, PromoteAdvisory, PromoteOptions, RankGoal, RunIndexEntry, RunProgress,
+    RunSummary, WorkloadSuite,
+    agentic::{AgenticDriver, AgenticProgress, AgenticRunOptions},
+};
 use modelrelay_core::{
     Error,
     control::{self, Diagnostics as DiagOp, Status},
@@ -46,6 +52,7 @@ pub enum Tab {
     Overview,
     Projects,
     Settings,
+    Benchmarks,
     Diagnostics,
 }
 
@@ -55,7 +62,118 @@ impl Tab {
             Self::Overview => "Overview",
             Self::Projects => "Projects",
             Self::Settings => "Settings",
+            Self::Benchmarks => "Benchmarks",
             Self::Diagnostics => "Diagnostics",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BenchmarksSectionTab {
+    #[default]
+    RunSweep,
+    HistoryCompare,
+    Agentic,
+}
+
+impl BenchmarksSectionTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RunSweep => "Run & Sweep",
+            Self::HistoryCompare => "History & Compare",
+            Self::Agentic => "Agentic",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BenchmarkPreviewState {
+    pub spec: BenchSpec,
+    pub plan: BenchPlan,
+    pub preflight: PreflightReport,
+}
+
+#[derive(Clone, Debug)]
+pub struct BenchmarkPromotePreviewState {
+    pub candidate_label: String,
+    pub target_profile: String,
+    pub diff_summary: Vec<String>,
+    pub advisories: Vec<PromoteAdvisory>,
+    pub is_noop: bool,
+    pub options: PromoteOptions,
+}
+
+#[derive(Clone, Debug)]
+pub struct BenchmarksState {
+    pub section: BenchmarksSectionTab,
+    pub loading: bool,
+    pub running: bool,
+    pub discovery: Option<EnvironmentDiscovery>,
+    pub runs: Vec<RunIndexEntry>,
+    pub mode: BenchMode,
+    pub engine: EngineMode,
+    pub suite: WorkloadSuite,
+    pub rank_goal: RankGoal,
+    pub profiles_text: String,
+    pub contexts_text: String,
+    pub slots_text: String,
+    pub axes_text: String,
+    pub rounds: u32,
+    pub output_tokens: u32,
+    pub preview: Option<BenchmarkPreviewState>,
+    pub live_progress: Option<RunProgress>,
+    pub selected_run_id: Option<String>,
+    pub selected_summary: Option<RunSummary>,
+    pub compare_baseline: String,
+    pub compare_candidate: String,
+    pub compare_report: Option<CompareReport>,
+    pub promote_target_profile: String,
+    pub promote_candidate_id: Option<String>,
+    pub promote_input_limit: String,
+    pub promote_output_cap: String,
+    pub promote_preview: Option<BenchmarkPromotePreviewState>,
+    pub agentic_suite_path: String,
+    pub agentic_driver: AgenticDriver,
+    pub agentic_keep_workspace: bool,
+    pub agentic_progress: Option<AgenticProgress>,
+    pub notice: Option<(bool, String)>,
+}
+
+impl Default for BenchmarksState {
+    fn default() -> Self {
+        Self {
+            section: BenchmarksSectionTab::RunSweep,
+            loading: false,
+            running: false,
+            discovery: None,
+            runs: Vec::new(),
+            mode: BenchMode::Verify,
+            engine: EngineMode::BackendLifecycle,
+            suite: WorkloadSuite::Quick,
+            rank_goal: RankGoal::Balanced,
+            profiles_text: String::new(),
+            contexts_text: String::new(),
+            slots_text: String::new(),
+            axes_text: String::new(),
+            rounds: 1,
+            output_tokens: 256,
+            preview: None,
+            live_progress: None,
+            selected_run_id: None,
+            selected_summary: None,
+            compare_baseline: String::new(),
+            compare_candidate: String::new(),
+            compare_report: None,
+            promote_target_profile: String::new(),
+            promote_candidate_id: None,
+            promote_input_limit: String::new(),
+            promote_output_cap: String::new(),
+            promote_preview: None,
+            agentic_suite_path: String::new(),
+            agentic_driver: AgenticDriver::Guided,
+            agentic_keep_workspace: false,
+            agentic_progress: None,
+            notice: None,
         }
     }
 }
@@ -1191,6 +1309,36 @@ pub enum WorkerCommand {
     LoadStarterPresets {
         plugin_id: String,
     },
+    // Benchmarks tab (non-blocking dedicated runner)
+    LoadBenchmarksData,
+    PreviewBenchmark {
+        spec: BenchSpec,
+    },
+    StartBenchmark {
+        spec: BenchSpec,
+        goal: RankGoal,
+    },
+    CancelBenchmark,
+    LoadBenchmarkSummary {
+        path: PathBuf,
+    },
+    CompareBenchmarks {
+        baseline: String,
+        candidate: String,
+        tolerance_pct: Option<f64>,
+    },
+    PlanBenchmarkPromote {
+        run_ref: String,
+        options: PromoteOptions,
+    },
+    ApplyBenchmarkPromote {
+        run_ref: String,
+        options: PromoteOptions,
+    },
+    StartAgenticBenchmark {
+        options: AgenticRunOptions,
+    },
+    FinishGuidedAgentic,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1305,6 +1453,20 @@ pub enum WorkerEvent {
     LogsLoaded(Result<LogInspectResult, String>),
     ModelsDiscovered(Result<Vec<DiscoveredModel>, String>),
     StarterPresetsLoaded(Result<Vec<StarterPreset>, String>),
+    // Benchmarks events
+    BenchmarksDataLoaded {
+        discovery: Result<EnvironmentDiscovery, String>,
+        runs: Result<Vec<RunIndexEntry>, String>,
+    },
+    BenchmarkPlanned(Result<BenchmarkPreviewState, String>),
+    BenchmarkProgress(RunProgress),
+    BenchmarkFinished(Result<(PathBuf, RunSummary), String>),
+    BenchmarkSummaryLoaded(Result<RunSummary, String>),
+    BenchmarkCompared(Result<CompareReport, String>),
+    BenchmarkPromotePlanned(Result<BenchmarkPromotePreviewState, String>),
+    BenchmarkPromoteApplied(Result<String, String>),
+    AgenticProgressUpdate(AgenticProgress),
+    AgenticFinished(Result<(PathBuf, RunSummary), String>),
 }
 
 /// Intents produced by UI widgets and handled deterministically by `AppState`.
@@ -1344,6 +1506,7 @@ pub struct AppState {
     pub quit_requested: bool,
     pub projects: ProjectsState,
     pub settings: SettingsState,
+    pub benchmarks: BenchmarksState,
     pub diagnostics: DiagnosticsState,
     pub setup: SetupWizardState,
     pub login_start: Option<LoginStartConfig>,
@@ -1375,6 +1538,7 @@ impl AppState {
             quit_requested: false,
             projects: ProjectsState::default(),
             settings,
+            benchmarks: BenchmarksState::default(),
             diagnostics: DiagnosticsState::default(),
             setup: SetupWizardState::default(),
             login_start: None,
@@ -1591,6 +1755,7 @@ impl AppState {
                 WorkerCommand::LoadSettingsData,
                 WorkerCommand::LoadAutostartStatus,
             ],
+            Tab::Benchmarks => vec![WorkerCommand::LoadBenchmarksData],
             Tab::Diagnostics => vec![
                 WorkerCommand::LoadDiagnosticsReport {
                     path: self.diagnostics.report_path.clone(),
@@ -1736,6 +1901,14 @@ impl AppState {
                     }
                     WorkerCommand::LoadAutostartStatus => {
                         self.settings.autostart.loading = true;
+                    }
+                    WorkerCommand::LoadBenchmarksData => {
+                        self.benchmarks.loading = true;
+                    }
+                    WorkerCommand::StartBenchmark { .. }
+                    | WorkerCommand::StartAgenticBenchmark { .. } => {
+                        self.benchmarks.running = true;
+                        self.benchmarks.notice = None;
                     }
                     _ => {}
                 }
@@ -2384,6 +2557,137 @@ impl AppState {
                     self.setup.step2_msg = Some((false, e));
                 }
             },
+            WorkerEvent::BenchmarksDataLoaded { discovery, runs } => {
+                self.benchmarks.loading = false;
+                match discovery {
+                    Ok(d) => {
+                        if self.benchmarks.promote_target_profile.is_empty()
+                            && let Some(first) = d.configured_profiles.first()
+                        {
+                            self.benchmarks.promote_target_profile = first.clone();
+                        }
+                        self.benchmarks.discovery = Some(d);
+                    }
+                    Err(e) => {
+                        self.benchmarks.notice = Some((false, e));
+                    }
+                }
+                if let Ok(list) = runs {
+                    self.benchmarks.runs = list;
+                }
+            }
+            WorkerEvent::BenchmarkPlanned(res) => match res {
+                Ok(prev) => {
+                    self.benchmarks.preview = Some(prev);
+                    self.benchmarks.notice = None;
+                }
+                Err(e) => {
+                    self.benchmarks.preview = None;
+                    self.benchmarks.notice = Some((false, e));
+                }
+            },
+            WorkerEvent::BenchmarkProgress(prog) => {
+                self.benchmarks.running = true;
+                self.benchmarks.live_progress = Some(prog);
+            }
+            WorkerEvent::BenchmarkFinished(res) => {
+                self.benchmarks.running = false;
+                self.benchmarks.live_progress = None;
+                match res {
+                    Ok((dir, summary)) => {
+                        let msg = if summary.cancelled {
+                            format!(
+                                "Benchmark `{}` cancelled; partial results saved to {}",
+                                summary.run_id,
+                                dir.display()
+                            )
+                        } else {
+                            format!(
+                                "Benchmark `{}` finished in {:.1}s ({} candidate(s)).",
+                                summary.run_id,
+                                summary.duration_s,
+                                summary.candidates.len()
+                            )
+                        };
+                        self.benchmarks.selected_run_id = Some(summary.run_id.clone());
+                        self.benchmarks.selected_summary = Some(summary);
+                        self.benchmarks.notice = Some((true, msg));
+                        self.benchmarks.section = BenchmarksSectionTab::HistoryCompare;
+                        followup.push(WorkerCommand::LoadBenchmarksData);
+                    }
+                    Err(e) => {
+                        self.benchmarks.notice = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::BenchmarkSummaryLoaded(res) => match res {
+                Ok(summary) => {
+                    self.benchmarks.selected_summary = Some(summary);
+                    self.benchmarks.promote_preview = None;
+                }
+                Err(e) => {
+                    self.benchmarks.notice = Some((false, e));
+                }
+            },
+            WorkerEvent::BenchmarkCompared(res) => match res {
+                Ok(report) => {
+                    self.benchmarks.compare_report = Some(report);
+                    self.benchmarks.notice = None;
+                }
+                Err(e) => {
+                    self.benchmarks.compare_report = None;
+                    self.benchmarks.notice = Some((false, e));
+                }
+            },
+            WorkerEvent::BenchmarkPromotePlanned(res) => match res {
+                Ok(prev) => {
+                    self.benchmarks.promote_preview = Some(prev);
+                    self.benchmarks.notice = None;
+                }
+                Err(e) => {
+                    self.benchmarks.promote_preview = None;
+                    self.benchmarks.notice = Some((false, e));
+                }
+            },
+            WorkerEvent::BenchmarkPromoteApplied(res) => {
+                self.benchmarks.promote_preview = None;
+                match res {
+                    Ok(msg) => {
+                        self.benchmarks.notice = Some((true, msg));
+                        followup.push(WorkerCommand::LoadSettingsData);
+                    }
+                    Err(e) => {
+                        self.benchmarks.notice = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::AgenticProgressUpdate(prog) => {
+                self.benchmarks.running = true;
+                self.benchmarks.agentic_progress = Some(prog);
+            }
+            WorkerEvent::AgenticFinished(res) => {
+                self.benchmarks.running = false;
+                self.benchmarks.agentic_progress = None;
+                match res {
+                    Ok((dir, summary)) => {
+                        let passed = summary.agentic.as_ref().is_some_and(|a| a.passed);
+                        self.benchmarks.selected_run_id = Some(summary.run_id.clone());
+                        self.benchmarks.selected_summary = Some(summary);
+                        self.benchmarks.notice = Some((
+                            passed,
+                            format!(
+                                "Agentic benchmark {} — saved to {}",
+                                if passed { "PASSED" } else { "FAILED" },
+                                dir.display()
+                            ),
+                        ));
+                        followup.push(WorkerCommand::LoadBenchmarksData);
+                    }
+                    Err(e) => {
+                        self.benchmarks.notice = Some((false, e));
+                    }
+                }
+            }
         }
         followup
     }

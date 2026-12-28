@@ -9,6 +9,7 @@ mod native {
     pub(crate) mod lifecycle;
     #[cfg(test)]
     mod peer;
+    pub(crate) mod raw_engine;
     pub(crate) mod wire;
 }
 fn main() {

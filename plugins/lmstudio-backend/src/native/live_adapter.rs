@@ -1,140 +1,235 @@
 //! Linked only into the primary supervised LM Studio lifecycle executable (`lmstudio-backend`).
 use super::lifecycle::detail;
+use super::raw_engine::RawEngineManager;
 use crate::Profile;
 use modelrelay_plugin_sdk::{
-    backend::{BeginReply, OperatorBeginParams, QualifyBeginParams},
+    backend::{BeginReply, CAP_RAW_ENGINE_BENCHMARK, OperatorBeginParams, QualifyBeginParams},
     manifest::HelloReply,
 };
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
+    io::Write,
     net::SocketAddr,
     time::{Duration, Instant},
 };
 
-fn is_nommproj_override(val: &Value) -> bool {
-    let Some(obj) = val.as_object() else {
-        return false;
-    };
-    if obj.len() != 4
-        || obj.get("enabled") != Some(&Value::Bool(true))
-        || obj.get("excludeAllConfig") != Some(&Value::Bool(false))
-    {
-        return false;
-    }
-    let disabled_ok = obj
-        .get("disabledParameters")
-        .and_then(Value::as_array)
-        .is_some_and(|a| a.len() == 1 && a[0].as_str() == Some("--mmproj"));
-    let overrides_ok = obj
-        .get("overrideParameters")
-        .and_then(Value::as_array)
-        .is_some_and(|a| {
-            a.len() == 2
-                && a[0].as_object().is_some_and(|o| {
-                    o.len() == 2
-                        && o.get("key").and_then(Value::as_str) == Some("-ot")
-                        && o.get("value").and_then(Value::as_str)
-                            == Some("per_layer_token_embd=CPU")
-                })
-                && a[1].as_object().is_some_and(|o| {
-                    o.len() == 2
-                        && o.get("key").and_then(Value::as_str) == Some("--no-mmproj")
-                        && o.get("value").and_then(Value::as_str) == Some("")
-                })
-        });
-    disabled_ok && overrides_ok
+const VALID_KV_CACHE_QUANTS: &[&str] = &[
+    "f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1",
+];
+
+const FORBIDDEN_OVERRIDE_FLAGS: &[&str] = &[
+    "--host",
+    "--port",
+    "--api-key",
+    "--api-key-file",
+    "--model",
+    "-m",
+    "--webui",
+    "--log-file",
+    "--ssl-key-file",
+    "--ssl-cert-file",
+];
+
+fn is_safe_flag_token(s: &str, max_len: usize) -> bool {
+    !s.is_empty()
+        && s.len() <= max_len
+        && s.bytes().all(|b| {
+            b.is_ascii_graphic() && !matches!(b, b';' | b'|' | b'&' | b'`' | b'$' | b'>' | b'<')
+        })
 }
 
-// The operator pins the model and all nine prediction values in relay.json.
-// Match the reviewed SDK-derived load maps independently before connecting.
-fn reviewed(profile: &Profile) -> bool {
+fn validate_arguments_override(val: &Value) -> Result<(), &'static str> {
+    let Some(obj) = val.as_object() else {
+        return Err("argumentsOverride must be an object");
+    };
+    for key in obj.keys() {
+        if !matches!(
+            key.as_str(),
+            "enabled" | "excludeAllConfig" | "disabledParameters" | "overrideParameters"
+        ) {
+            return Err("unknown key in argumentsOverride");
+        }
+    }
+    if obj.get("enabled").is_some_and(|v| !v.is_boolean())
+        || obj.get("excludeAllConfig").is_some_and(|v| !v.is_boolean())
+    {
+        return Err("invalid boolean in argumentsOverride");
+    }
+    if let Some(disabled) = obj.get("disabledParameters") {
+        let Some(arr) = disabled.as_array() else {
+            return Err("disabledParameters must be an array");
+        };
+        if arr.len() > 32 {
+            return Err("too many disabledParameters entries");
+        }
+        for item in arr {
+            let Some(s) = item.as_str() else {
+                return Err("disabledParameters entry must be a string");
+            };
+            if !s.starts_with('-') || !is_safe_flag_token(s, 64) {
+                return Err("invalid disabledParameters flag");
+            }
+        }
+    }
+    if let Some(overrides) = obj.get("overrideParameters") {
+        let Some(arr) = overrides.as_array() else {
+            return Err("overrideParameters must be an array");
+        };
+        if arr.len() > 32 {
+            return Err("too many overrideParameters entries");
+        }
+        for item in arr {
+            let Some(o) = item.as_object() else {
+                return Err("overrideParameters item must be an object");
+            };
+            if o.len() != 2 {
+                return Err("overrideParameters item must have key and value");
+            }
+            let Some(k) = o.get("key").and_then(Value::as_str) else {
+                return Err("overrideParameters key must be a string");
+            };
+            let Some(v) = o.get("value").and_then(Value::as_str) else {
+                return Err("overrideParameters value must be a string");
+            };
+            if !k.starts_with('-')
+                || !is_safe_flag_token(k, 64)
+                || FORBIDDEN_OVERRIDE_FLAGS
+                    .iter()
+                    .any(|f| k.eq_ignore_ascii_case(f))
+            {
+                return Err("disallowed flag in overrideParameters");
+            }
+            if !v.is_empty() && (!is_safe_flag_token(v, 160) || v.contains("..")) {
+                return Err("invalid value in overrideParameters");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Model-agnostic structural & range validation for LM Studio load and prediction profiles.
+/// Exact field-by-field live drift verification remains enforced in `lifecycle.rs`.
+pub(super) fn validate_structural(profile: &Profile) -> Result<(), &'static str> {
+    if profile.model.trim().is_empty() {
+        return Err("profile model key is empty");
+    }
+    if profile.load.is_empty() || profile.prediction.is_empty() {
+        return Err("load and prediction settings must be non-empty");
+    }
     let Some(context) = profile
         .load
         .get("llm.load.contextLength")
         .and_then(Value::as_u64)
     else {
-        return false;
+        return Err("missing integer llm.load.contextLength");
     };
-    let native = match context {
-        393216 | 524288 => include_str!("../../fixtures/architect-sdk-native.json"),
-        65536 | 131072 | 196608 | 262144 => {
-            include_str!("../../fixtures/developer-sdk-native.json")
+    if !(512..=2_097_152).contains(&context) {
+        return Err("contextLength out of supported range (512..=2097152)");
+    }
+
+    let parallel = match profile.load.get("llm.load.numParallelSessions") {
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=4).contains(n))
+            .ok_or("numParallelSessions must be in 1..=4")?,
+        None => 1,
+    };
+    let unified = match profile.load.get("llm.load.useUnifiedKvCache") {
+        Some(v) => v.as_bool().ok_or("useUnifiedKvCache must be boolean")?,
+        None => false,
+    };
+    if parallel > 1 && !unified {
+        return Err("useUnifiedKvCache must be true when numParallelSessions > 1");
+    }
+
+    let try_mmap = match profile.load.get("llm.load.llama.tryMmap") {
+        Some(v) => Some(v.as_bool().ok_or("tryMmap must be boolean")?),
+        None => None,
+    };
+    let keep_in_memory = match profile.load.get("llm.load.llama.keepModelInMemory") {
+        Some(v) => Some(v.as_bool().ok_or("keepModelInMemory must be boolean")?),
+        None => None,
+    };
+    if try_mmap == Some(false) && keep_in_memory == Some(true) {
+        return Err("keepModelInMemory cannot be true when tryMmap is false");
+    }
+
+    if let Some(ratio_val) = profile.load.get("llm.load.numCpuExpertLayersRatio") {
+        let Some(ratio) = ratio_val.as_f64() else {
+            return Err("numCpuExpertLayersRatio must be numeric");
+        };
+        if !ratio.is_finite() || !(0.0..=1.0).contains(&ratio) {
+            return Err("numCpuExpertLayersRatio must be in 0.0..=1.0");
         }
-        _ => return false,
-    };
-    let Ok(load) = serde_json::from_str::<Value>(native) else {
-        return false;
-    };
-    let load_mode_none = profile.load.get("llm.load.llama.tryMmap") == Some(&Value::from(false))
-        && profile.load.get("llm.load.llama.keepModelInMemory") == Some(&Value::from(false));
-    let mtp_enabled =
-        profile.load.get("llm.load.speculativeDecoding.draftMtp") == Some(&Value::from(true));
-    let extra_dspark_false = mtp_enabled
-        && matches!(context, 131072 | 196608 | 262144 | 393216 | 524288)
-        && profile.load.get("llm.load.speculativeDecoding.draftDspark")
-            == Some(&Value::from(false));
-    let expected_load_len = if extra_dspark_false { 41 } else { 40 };
-    profile.prediction.len() == 9
-        && profile.load.len() == expected_load_len
-        && profile.load.get("llm.load.llama.cpuThreadPoolSize") == Some(&Value::from(8))
-        && load["fields"].as_array().is_some_and(|fields| {
-            fields.len() == 39
-                && fields.iter().all(|f| {
-                    let Some(key) = f["key"].as_str() else {
-                        return false;
-                    };
-                    // Only benchmarked, reviewed Architect/Developer context/layer/flag profiles are eligible.
-                    match (context, key) {
-                        (131072 | 196608 | 262144 | 393216, "llm.load.contextLength") => {
-                            profile.load.get(key) == Some(&Value::from(context))
-                        }
-                        (131072 | 196608 | 262144, "llm.load.numParallelSessions") => {
-                            profile.load.get(key) == Some(&Value::from(2))
-                        }
-                        (131072, "llm.load.numCpuExpertLayersRatio") => {
-                            let ratio = profile.load.get(key);
-                            ratio == Some(&f["value"])
-                                || ratio == Some(&Value::from(19.0_f64 / 41.0))
-                        }
-                        (196608, "llm.load.numCpuExpertLayersRatio") => {
-                            let ratio = profile.load.get(key);
-                            ratio == Some(&Value::from(19.0_f64 / 41.0))
-                                || ratio == Some(&Value::from(21.0_f64 / 41.0))
-                        }
-                        (262144, "llm.load.numCpuExpertLayersRatio") => {
-                            let ratio = profile.load.get(key);
-                            ratio == Some(&Value::from(21.0_f64 / 41.0))
-                                || ratio == Some(&Value::from(23.0_f64 / 41.0))
-                        }
-                        (393216, "llm.load.numCpuExpertLayersRatio") => {
-                            let ratio = profile.load.get(key);
-                            ratio == Some(&f["value"])
-                                || ratio == Some(&Value::from(27.0_f64 / 41.0))
-                        }
-                        (524288, "llm.load.numCpuExpertLayersRatio") => {
-                            let ratio = profile.load.get(key);
-                            ratio == Some(&f["value"])
-                                || ratio == Some(&Value::from(33.0_f64 / 41.0))
-                        }
-                        (
-                            131072 | 196608 | 262144 | 393216 | 524288,
-                            "llm.load.llama.tryMmap" | "llm.load.llama.keepModelInMemory",
-                        ) => profile.load.get(key) == Some(&f["value"]) || load_mode_none,
-                        (
-                            131072 | 196608 | 262144 | 393216 | 524288,
-                            "llm.load.speculativeDecoding.draftMtp",
-                        ) => {
-                            profile.load.get(key) == Some(&Value::from(false))
-                                || profile.load.get(key) == Some(&Value::from(true))
-                        }
-                        (131072 | 196608 | 262144, "llm.load.llama.argumentsOverride") => {
-                            profile.load.get(key) == Some(&f["value"])
-                                || profile.load.get(key).is_some_and(is_nommproj_override)
-                        }
-                        _ => profile.load.get(key) == Some(&f["value"]),
-                    }
-                })
-        })
+    }
+
+    if let Some(threads_val) = profile.load.get("llm.load.llama.cpuThreadPoolSize") {
+        let Some(threads) = threads_val.as_u64() else {
+            return Err("cpuThreadPoolSize must be integer");
+        };
+        if !(1..=256).contains(&threads) {
+            return Err("cpuThreadPoolSize must be in 1..=256");
+        }
+    }
+
+    if let Some(mtp) = profile.load.get("llm.load.speculativeDecoding.draftMtp")
+        && !mtp.is_boolean()
+    {
+        return Err("draftMtp must be boolean");
+    }
+    if let Some(dspark) = profile.load.get("llm.load.speculativeDecoding.draftDspark")
+        && dspark != &Value::Bool(false)
+    {
+        return Err("draftDspark must be false");
+    }
+
+    for quant_key in [
+        "llm.load.llama.kCacheQuantizationType",
+        "llm.load.llama.vCacheQuantizationType",
+    ] {
+        if let Some(qval) = profile.load.get(quant_key) {
+            let qstr = if let Some(s) = qval.as_str() {
+                Some(s)
+            } else if let Some(obj) = qval.as_object() {
+                let checked = obj
+                    .get("checked")
+                    .and_then(Value::as_bool)
+                    .ok_or("KV cache quantization checked flag must be boolean")?;
+                if !checked {
+                    None
+                } else {
+                    Some(
+                        obj.get("value")
+                            .and_then(Value::as_str)
+                            .ok_or("KV cache quantization value must be string")?,
+                    )
+                }
+            } else {
+                return Err("KV cache quantization type must be string or checked object");
+            };
+            if let Some(s) = qstr
+                && !VALID_KV_CACHE_QUANTS.contains(&s)
+            {
+                return Err("unsupported KV cache quantization type");
+            }
+        }
+    }
+
+    if let Some(ov) = profile.load.get("llm.load.llama.argumentsOverride") {
+        validate_arguments_override(ov)?;
+    }
+
+    if let Some(temp) = profile.prediction.get("llm.prediction.temperature") {
+        let Some(t) = temp.as_f64() else {
+            return Err("prediction temperature must be numeric");
+        };
+        if !t.is_finite() || !(0.0..=10.0).contains(&t) {
+            return Err("prediction temperature out of range");
+        }
+    }
+
+    Ok(())
 }
 
 // Listener availability can precede indexing on cold startup. Poll only
@@ -205,6 +300,7 @@ pub(super) struct Adapter {
     run: String,
     limits: Option<(Instant, u64)>,
     next: u64,
+    raw: RawEngineManager,
 }
 impl Adapter {
     pub(super) fn new() -> Self {
@@ -212,6 +308,7 @@ impl Adapter {
             run: super::wire::random_hex(),
             limits: Some((Instant::now(), 0)),
             next: 1,
+            raw: RawEngineManager::default(),
         }
     }
     pub(super) fn hello() -> HelloReply {
@@ -226,8 +323,18 @@ impl Adapter {
                 "discover_models".into(),
                 "starter_presets".into(),
                 "http_cancel".into(),
+                CAP_RAW_ENGINE_BENCHMARK.into(),
             ],
         }
+    }
+    pub(super) fn raw_engine(
+        &mut self,
+        method: &str,
+        raw: &str,
+        req_id: u64,
+        output: &mut impl Write,
+    ) -> Option<Result<Value, Option<String>>> {
+        self.raw.handle(method, raw, req_id, output)
     }
     pub(super) fn setup(
         &mut self,
@@ -263,25 +370,24 @@ impl Adapter {
             }
             _ => return Err(None),
         };
-        let [a, d] = profiles else { return Err(None) };
-        if !b.exclusive_use
+        if profiles.is_empty()
+            || !b.exclusive_use
             || !b.identifier_unload_race
             || !b.experimental_idle
             || !super::lifecycle::bridge::metadata::allowed(b.endpoint, b.allow_remote_backend)
-            || a.model != d.model
-            || a.load == d.load
-            || !reviewed(a)
-            || !reviewed(d)
         {
             return Err(None);
         }
-        // Stay inside the host's 15-second begin deadline.
+        for profile in profiles {
+            validate_structural(profile).map_err(detail)?;
+        }
+        // Stay inside the host's 15-second begin deadline and verify every distinct configured model.
         let until = Instant::now() + Duration::from_secs(12);
-        wait_for_model(
-            b.endpoint,
-            &d.model,
-            limits.map_or(until, |(end, _)| end.min(until)),
-        )?;
+        let effective_until = limits.map_or(until, |(end, _)| end.min(until));
+        let distinct_models: BTreeSet<&str> = profiles.iter().map(|p| p.model.as_str()).collect();
+        for model_key in distinct_models {
+            wait_for_model(b.endpoint, model_key, effective_until)?;
+        }
         self.limits = limits;
         let reply = serde_json::to_value(BeginReply {
             endpoint: b.endpoint,
@@ -357,11 +463,11 @@ mod metadata_tests {
     }
 
     #[test]
-    fn starter_profiles_pass_review() {
+    fn starter_profiles_pass_structural_validation() {
         let profiles = profiles();
         assert_eq!(profiles.len(), 2);
         for p in profiles {
-            assert!(reviewed(&p));
+            assert_eq!(validate_structural(&p), Ok(()));
             assert_eq!(
                 p.prediction["llm.prediction.promptTemplate"]["jinjaPromptTemplate"],
                 p.load["llm.load.promptTemplate"]["jinjaPromptTemplate"]
@@ -370,138 +476,76 @@ mod metadata_tests {
     }
 
     #[test]
-    fn reviewed_admits_combo_b_and_rejects_unreviewed_combinations() {
-        let make_combo_b = || {
-            let mut dev = profiles().remove(1);
-            dev.load
-                .insert("llm.load.contextLength".into(), json!(262_144));
-            dev.load.insert(
-                "llm.load.numCpuExpertLayersRatio".into(),
-                json!(21.0_f64 / 41.0),
-            );
-            dev.load
-                .insert("llm.load.llama.tryMmap".into(), json!(false));
-            dev.load
-                .insert("llm.load.llama.keepModelInMemory".into(), json!(false));
-            dev.load
-                .insert("llm.load.speculativeDecoding.draftMtp".into(), json!(true));
-            dev.load.insert(
-                "llm.load.speculativeDecoding.draftDspark".into(),
-                json!(false),
-            );
-            dev.load.insert(
-                "llm.load.llama.argumentsOverride".into(),
-                json!({
-                    "disabledParameters": ["--mmproj"],
-                    "enabled": true,
-                    "excludeAllConfig": false,
-                    "overrideParameters": [
-                        {"key": "-ot", "value": "per_layer_token_embd=CPU"},
-                        {"key": "--no-mmproj", "value": ""}
-                    ]
-                }),
-            );
-            dev
-        };
-        assert!(reviewed(&make_combo_b()));
+    fn structural_validation_is_model_agnostic_and_enforces_invariants() {
+        let arbitrary = Profile::parse(
+            &json!({
+                "model": "vendor/arbitrary-70b-gguf",
+                "context": 98304,
+                "max_parallel": 2,
+                "unified_kv_cache": true,
+                "settings": {
+                    "load": {"fields": [
+                        {"key": "llm.load.contextLength", "value": 98304},
+                        {"key": "llm.load.numParallelSessions", "value": 2},
+                        {"key": "llm.load.useUnifiedKvCache", "value": true},
+                        {"key": "llm.load.numCpuExpertLayersRatio", "value": 0.45},
+                        {"key": "llm.load.llama.cpuThreadPoolSize", "value": 12},
+                        {"key": "llm.load.llama.tryMmap", "value": false},
+                        {"key": "llm.load.llama.keepModelInMemory", "value": false},
+                        {"key": "llm.load.speculativeDecoding.draftMtp", "value": true},
+                        {"key": "llm.load.speculativeDecoding.draftDspark", "value": false},
+                        {"key": "llm.load.llama.kCacheQuantizationType", "value": "q8_0"},
+                        {"key": "llm.load.llama.vCacheQuantizationType", "value": "q8_0"}
+                    ]},
+                    "prediction": {"fields": [{"key": "llm.prediction.temperature", "value": 0.7}]}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(validate_structural(&arbitrary), Ok(()));
 
-        // Mismatched tryMmap=false + keepModelInMemory=true is rejected.
-        let mut mismatched_load = make_combo_b();
-        mismatched_load
+        // Mismatched tryMmap=false + keepModelInMemory=true is rejected fail-closed.
+        let mut mismatched = arbitrary.clone();
+        mismatched
             .load
             .insert("llm.load.llama.keepModelInMemory".into(), json!(true));
-        assert!(!reviewed(&mismatched_load));
-
-        // Unreviewed 256K + 19/41 split is rejected fail-closed.
-        let mut bad_split = make_combo_b();
-        bad_split.load.insert(
-            "llm.load.numCpuExpertLayersRatio".into(),
-            json!(19.0_f64 / 41.0),
-        );
-        assert!(!reviewed(&bad_split));
+        assert!(validate_structural(&mismatched).is_err());
 
         // Enabling draftDspark is rejected fail-closed.
-        let mut bad_dspark = make_combo_b();
+        let mut bad_dspark = arbitrary.clone();
         bad_dspark.load.insert(
             "llm.load.speculativeDecoding.draftDspark".into(),
             json!(true),
         );
-        assert!(!reviewed(&bad_dspark));
+        assert!(validate_structural(&bad_dspark).is_err());
 
-        // Unknown argumentsOverride flag is rejected fail-closed.
-        let mut bad_override = make_combo_b();
+        // Forbidden server-control flag in argumentsOverride is rejected fail-closed.
+        let mut bad_override = arbitrary.clone();
         bad_override.load.insert(
             "llm.load.llama.argumentsOverride".into(),
             json!({
-                "disabledParameters": ["--other"],
+                "disabledParameters": [],
                 "enabled": true,
                 "excludeAllConfig": false,
-                "overrideParameters": []
+                "overrideParameters": [{"key": "--host", "value": "0.0.0.0"}]
             }),
         );
-        assert!(!reviewed(&bad_override));
-    }
+        assert!(validate_structural(&bad_override).is_err());
 
-    #[test]
-    fn reviewed_admits_benchmarked_architect_profiles_and_preserves_mmproj() {
-        let make_opt_arch = || {
-            let mut arch = profiles().remove(0);
-            arch.load
-                .insert("llm.load.llama.tryMmap".into(), json!(false));
-            arch.load
-                .insert("llm.load.llama.keepModelInMemory".into(), json!(false));
-            arch.load
-                .insert("llm.load.speculativeDecoding.draftMtp".into(), json!(true));
-            arch.load.insert(
-                "llm.load.speculativeDecoding.draftDspark".into(),
-                json!(false),
-            );
-            arch
-        };
-        assert!(reviewed(&make_opt_arch()));
-
-        // High-headroom 512K cpu33 fallback is admitted.
-        let mut arch_cpu33 = make_opt_arch();
-        arch_cpu33.load.insert(
-            "llm.load.numCpuExpertLayersRatio".into(),
-            json!(33.0_f64 / 41.0),
-        );
-        assert!(reviewed(&arch_cpu33));
-
-        // Benchmarked 384K cpu27 profile is admitted.
-        let mut arch_384k = make_opt_arch();
-        arch_384k
+        // Out-of-range expert ratio is rejected fail-closed.
+        let mut bad_ratio = arbitrary.clone();
+        bad_ratio
             .load
-            .insert("llm.load.contextLength".into(), json!(393_216));
-        arch_384k.load.insert(
-            "llm.load.numCpuExpertLayersRatio".into(),
-            json!(27.0_f64 / 41.0),
-        );
-        assert!(reviewed(&arch_384k));
+            .insert("llm.load.numCpuExpertLayersRatio".into(), json!(1.5));
+        assert!(validate_structural(&bad_ratio).is_err());
 
-        // 512K cpu29 (WDDM spill cliff) is rejected fail-closed.
-        let mut arch_spill = make_opt_arch();
-        arch_spill.load.insert(
-            "llm.load.numCpuExpertLayersRatio".into(),
-            json!(29.0_f64 / 41.0),
-        );
-        assert!(!reviewed(&arch_spill));
-
-        // Architect must preserve mmproj (image viewing); --no-mmproj is rejected.
-        let mut arch_nommproj = make_opt_arch();
-        arch_nommproj.load.insert(
-            "llm.load.llama.argumentsOverride".into(),
-            json!({
-                "disabledParameters": ["--mmproj"],
-                "enabled": true,
-                "excludeAllConfig": false,
-                "overrideParameters": [
-                    {"key": "-ot", "value": "per_layer_token_embd=CPU"},
-                    {"key": "--no-mmproj", "value": ""}
-                ]
-            }),
-        );
-        assert!(!reviewed(&arch_nommproj));
+        // Out-of-range context length is rejected fail-closed.
+        let mut bad_ctx = arbitrary;
+        bad_ctx
+            .load
+            .insert("llm.load.contextLength".into(), json!(128));
+        assert!(validate_structural(&bad_ctx).is_err());
     }
 
     #[test]

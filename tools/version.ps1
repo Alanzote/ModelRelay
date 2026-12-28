@@ -57,7 +57,10 @@ $Plugins = [ordered]@{
     }
     'mock-backend' = @{
         Cargo = 'tests/fixtures/mock-backend/Cargo.toml'
-        Manifests = @('tests/fixtures/mock-backend/plugin.json')
+        Manifests = @(
+            'tests/fixtures/mock-backend/plugin.json',
+            'tests/fixtures/mock-backend/bench-plugin.json'
+        )
     }
 }
 

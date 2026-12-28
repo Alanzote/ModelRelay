@@ -1,25 +1,64 @@
-# Engine Benchmarks
+# ModelRelay Benchmarks (`modelrelay benchmark`)
 
-The [`benchmarks/`](../benchmarks/) directory holds standalone local `llama-server.exe` benchmark harnesses used to evaluate hardware parameter combinations directly on the GPU (outside ModelRelay's relay path):
+ModelRelay includes a hardware-agnostic, vendor-neutral benchmark module (`crates/modelrelay-bench`) exposed through both **`modelrelay benchmark`** CLI subcommands (zero GUI dependencies) and the 5th **Benchmarks** tab in `modelrelay-tray` (`modelrelay-ui`).
 
-- [`benchmarks/prefill.py`](../benchmarks/prefill.py) — Compares cold and warm prompt evaluation across installed LM Studio `llama.cpp` CUDA runtime builds (`--profile developer|architect`, `--rounds N`, preview by default, `--run` for live execution).
-- [`benchmarks/parallel_compare.py`](../benchmarks/parallel_compare.py) — Sweeps context sizes (`64K`–`512K`), prediction slots (`--slots 1 2`), CPU MoE layer splits (`--layers`), loading modes (`--load-modes mmap+mlock none ...`), CPU thread counts (`--threads`), multimodal projector toggle (`--mmproj on off`), native MTP speculative decoding (`--mtp off on --draft-max N`), runtime version (`--runtime VERSION:CUDA`), and synthetic workloads (`--suite quick|full|pilot project|single`), saving paired CSV and JSON summaries (including `load_s` and `peak_vram_mib`) under ignored `local/parallel/`.
-- [`benchmarks/taskboard/`](../benchmarks/taskboard/README.md) — Reusable end-to-end agentic benchmark project template (`template/`) and setup/verification guide for comparing live T3 Code + OpenCode + ModelRelay multi-thread runs across versions (`v3.3` baseline recorded).
+## Execution Modes
 
-## Relationship to `modelrelay diagnostics`
+1. **Backend-plugin lifecycle mode (default, universal):** Drives any pinned backend plugin's standard lifecycle (`operator_begin`, `snapshot`, `qualify_load`, `qualify_unload`) and sends deterministic synthetic traffic over loopback `/v1/chat/completions` (`stream: true`, `include_usage: true`). Fails closed if the relay daemon is running or if any foreign model is already resident (never evicts unrelated models).
+2. **Raw-engine mode (optional, capability-gated `raw_engine_benchmark`):** Backend plugins advertising `"raw_engine_benchmark"` (such as `lmstudio-backend`, excluded from `lmstudio-observer`) discover installed local engine runtimes and GGUF models dynamically (read-only settings/folders or explicit `--runtime-dir` / `--model-path`, never private DBs), translate canonical backend `settings` JSON into isolated engine CLI flags, verify loaded CUDA DLLs on Windows, and return an ephemeral loopback URL plus optional `exact_token_eval` (`/tokenize` + `/completion`) support. Requires an exclusive idle GPU window (no active relay or conflicting local GPU engine processes).
+3. **Agentic end-to-end suite mode (`agentic`):** Runs declarative `benchmark-suite.json` (`schema: 1`) manifests (starting with [`benchmarks/taskboard/benchmark-suite.json`](../benchmarks/taskboard/benchmark-suite.json)) inside an isolated disposable Git workspace with project-local skills/MCP, live relay diagnostics capture, independent check verification, clean-Git/zero-permit/zero-worktree assertions, and automatic cleanup. Supports **Guided Host Session** (`--driver guided`, watching `batches/<hash>/current.json` with zero private T3 APIs) and **Unattended Agent CLI** (`--driver cli`).
 
-- Use **`modelrelay diagnostics`** ([`docs/diagnostics.md`](diagnostics.md)) to measure **live relay workloads** (queueing, profile switching, TTFT, generation stalls, and GPU/PCIe/VRAM samples on real agent traffic).
-- Use **`benchmarks/`** only during an exclusive GPU window (with ModelRelay and LM Studio stopped) to evaluate raw engine flags or runtime upgrades.
+## CLI Quick Reference
 
-## Offline tests
+All live benchmark commands preview the plan and preflight checks by default; pass `--run` to execute.
 
 ```powershell
-./tools/test.ps1 -Benchmarks -SkipBuild
-# or directly:
-python -B benchmarks/tests/prefill_offline.py -v
-python -B benchmarks/tests/parallel_compare_offline.py -v
+# Discover host/GPU sensors, backend capabilities, installed runtimes, and local models
+modelrelay benchmark discover
+
+# Benchmark configured profiles in config/relay.json via the pinned backend plugin
+modelrelay benchmark verify --suite quick --run
+
+# Compare cold/warm prompt prefill across installed raw-engine runtimes
+modelrelay benchmark prefill --run
+
+# Sweep contexts, parallel slots, and arbitrary backend settings (CLI flags or --spec file.json)
+modelrelay benchmark sweep --engine raw --profile developer --context 131072,196608 --slots 2 --set llm.load.speculativeDecoding.draftMtp=false,true --run
+
+# Measure unload/load transition latency between configured profiles
+modelrelay benchmark switch --profiles architect,developer --run
+
+# Run a declarative agentic end-to-end suite against the live relay
+modelrelay benchmark agentic --suite benchmarks/taskboard --driver guided --run
+
+# Inspect saved runs, manage named baselines, and compare with optional regression gating
+modelrelay benchmark list
+modelrelay benchmark report <run-id> --goal balanced
+modelrelay benchmark baseline set main-base <run-id>
+modelrelay benchmark compare main-base <candidate-run-id> --fail-on-regression 5
+
+# Promote a passing winner into config/relay.json + config/pins.json transactionally
+modelrelay benchmark promote <run-id> --profile developer
 ```
 
-## Notes & future direction
+## Artifacts, Guardrails & Promotion
 
-The current Python scripts are machine-specific references (targeting local RTX 4090 / Qwen4 GGUF paths). Historical benchmark design notes and recorded runs are archived in [`docs/history/v2-v3-alpha/prefill.md`](history/v2-v3-alpha/prefill.md) and [`docs/history/v2-v3-alpha/parallel-comparison.md`](history/v2-v3-alpha/parallel-comparison.md). A future hardware-agnostic `modelrelay benchmark` module is planned to replace hardcoded paths and model names.
+- **Content-free run bundles (`<install_dir>/benchmarks/<run-id>/`, outside Git):** Each run writes `plan.json` (`schema: 1`), incrementally appends `trials.jsonl` (preserving partial results on `Ctrl+C` or UI Cancel), and emits `summary.json` + `summary.csv`.
+- **VRAM / WDDM spill guardrail:** Uses `modelrelay-monitor` (native NVML + CPU/RAM on Windows with zero `nvidia-smi` subprocesses; degrades cleanly on non-NVIDIA/headless hosts). Candidates falling below configurable free VRAM headroom (default `>= 1,024 MiB` or `5%` total VRAM) or exhibiting sustained PCIe RX traffic alongside a decode cliff are tagged `spill_risk` and excluded from automatic promotion recommendations.
+- **Transactional promotion (`promote`):** Routes updates through `modelrelay-ops::config_mgr` (backend `validate` RPC, unified diff preview, linked route `input_limit`/`output_cap` validation, stopped-relay guard, explicit `APPLY` / 2-click UI confirmation, timestamped backup, and 1-step rollback), surfacing a non-destructive advisory if managed provider configs (e.g., `opencode`) should be refreshed with `modelrelay provider update`.
+
+## Relationship to `modelrelay diagnostics` & Legacy Harnesses
+
+- Use **`modelrelay diagnostics`** ([`docs/diagnostics.md`](diagnostics.md)) to observe real agent traffic on a running relay.
+- Use **`modelrelay benchmark`** to tune hardware profiles, compare engine runtimes, verify switches, or run repeatable agentic suites.
+- Legacy machine-specific Python harnesses ([`benchmarks/prefill.py`](../benchmarks/prefill.py), [`benchmarks/parallel_compare.py`](../benchmarks/parallel_compare.py)) remain intact until Phase 5 live GPU parity validation passes under separate explicit approval.
+
+## Offline Verification
+
+```powershell
+# Full workspace + plugin + offline acceptance suite (includes tests/offline/benchmark_cli.py)
+./tools/test.ps1
+
+# Legacy Python harness offline tests (preserved until Phase 5 retirement)
+./tools/test.ps1 -Benchmarks -SkipBuild
+```

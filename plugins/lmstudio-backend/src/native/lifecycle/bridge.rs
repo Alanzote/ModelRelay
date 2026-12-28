@@ -156,6 +156,18 @@ pub(crate) fn serve() -> io::Result<()> {
             {
                 metadata::query(method, raw)
             }
+            method
+                if previous > 0
+                    && matches!(
+                        method,
+                        "raw_engine_discover" | "raw_engine_start" | "raw_engine_stop"
+                    ) =>
+            {
+                match adapter.raw_engine(method, raw, req.id, &mut output) {
+                    Some(res) => res,
+                    None => Err(None),
+                }
+            }
             "validate" if previous > 0 && profiles.len() < 128 => Profile::parse(raw)
                 .and_then(|p| {
                     profiles.push(p);

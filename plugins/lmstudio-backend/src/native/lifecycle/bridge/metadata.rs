@@ -142,14 +142,15 @@ fn schema() -> SettingsSchemaReply {
                 id: "load".into(),
                 title: "Model loading".into(),
                 description: Some(
-                    "Operator sessions require a reviewed combination of load settings.".into(),
+                    "Hardware and engine load settings validated structurally and verified live."
+                        .into(),
                 ),
                 fields: vec![
                     field(
                         "llm.load.contextLength",
                         "Context length",
                         "Tokens available for input and output.",
-                        integer(Some(524288)),
+                        integer(Some(2_097_152)),
                         false,
                         Some(modelrelay_plugin_sdk::settings::ProfileFieldBinding::Context),
                     ),
@@ -180,8 +181,32 @@ fn schema() -> SettingsSchemaReply {
                     field(
                         "llm.load.llama.cpuThreadPoolSize",
                         "CPU threads",
-                        "Reviewed profiles use eight load threads.",
-                        integer(None),
+                        "Number of CPU threads allocated to the inference engine.",
+                        integer(Some(256)),
+                        true,
+                        None,
+                    ),
+                    field(
+                        "llm.load.llama.tryMmap",
+                        "Use mmap",
+                        "Memory-map model weights on load (disable with keepModelInMemory for load-mode none).",
+                        FieldKind::Boolean,
+                        true,
+                        None,
+                    ),
+                    field(
+                        "llm.load.llama.keepModelInMemory",
+                        "Keep model in memory (mlock)",
+                        "Lock mapped weights in RAM (requires tryMmap=true).",
+                        FieldKind::Boolean,
+                        true,
+                        None,
+                    ),
+                    field(
+                        "llm.load.speculativeDecoding.draftMtp",
+                        "MTP speculative decoding",
+                        "Enable native multi-token prediction when supported by the model.",
+                        FieldKind::Boolean,
                         true,
                         None,
                     ),

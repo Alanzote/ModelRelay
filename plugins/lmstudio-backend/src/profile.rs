@@ -47,7 +47,7 @@ impl Fields {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Profile {
     pub model: String,
     pub load: Values,

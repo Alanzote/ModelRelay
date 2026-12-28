@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "taskboard",
+  "name": "Taskboard End-to-End Agentic Benchmark",
+  "template_dir": "template",
+  "prompt_file": "prompt.md",
+  "skill_binding": "t3-code",
+  "install_local_opencode_mcp": true,
+  "batch_id": "B1",
+  "checks": [
+    {
+      "name": "unittest",
+      "program": "python",
+      "args": ["-B", "-m", "unittest", "discover", "-s", "tests", "-v"]
+    }
+  ],
+  "assertions": {
+    "require_clean_git": true,
+    "require_batch_accepted": true,
+    "require_zero_permits": true,
+    "require_zero_worktrees": true,
+    "min_commits_added": 1
+  }
+}

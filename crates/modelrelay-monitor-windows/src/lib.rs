@@ -1,5 +1,5 @@
 //! Built-in Windows monitor. All driver symbols are optional. No subprocess or PATH lookup.
-use modelrelay_monitor::{Monitor, Sample};
+use modelrelay_monitor::{HostInfo, Monitor, Sample};
 use std::{ffi::c_void, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::{FILETIME, FreeLibrary, HMODULE},
@@ -11,14 +11,42 @@ use windows_sys::Win32::{
 };
 
 pub fn open() -> impl Monitor {
+    open_gpu(0)
+}
+
+pub fn open_gpu(gpu_index: u32) -> impl Monitor {
+    let gpu = Gpu::open(gpu_index);
+    let info = collect_host_info(gpu.as_ref());
     Windows {
-        gpu: Gpu::open(),
+        gpu,
         previous: None,
+        info,
     }
 }
+
 struct Windows {
     gpu: Option<Gpu>,
     previous: Option<(u64, u64)>,
+    info: HostInfo,
+}
+
+fn collect_host_info(gpu: Option<&Gpu>) -> HostInfo {
+    let mut info = HostInfo::basic();
+    let mut memory = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Length matches the writable structure.
+    if unsafe { GlobalMemoryStatusEx(&mut memory) } != 0 {
+        info.ram_total_bytes = Some(memory.ullTotalPhys);
+    }
+    if let Some(gpu) = gpu {
+        info.gpu_index = Some(gpu.index);
+        info.gpu_name = gpu.name.clone();
+        info.gpu_driver = gpu.driver.clone();
+        info.gpu_vram_total_bytes = gpu.vram_total_bytes;
+    }
+    info
 }
 fn cpu(previous: &mut Option<(u64, u64)>, idle: u64, total: u64) -> Option<f64> {
     let (old_idle, old_total) = previous.replace((idle, total))?;
@@ -47,9 +75,13 @@ impl Monitor for Windows {
             s.ram_available_bytes = Some(memory.ullAvailPhys);
         }
         if let Some(gpu) = &self.gpu {
-            gpu.sensors.read(gpu.device, &mut s);
+            gpu.sensors.read(gpu.index, gpu.device, &mut s);
         }
         s
+    }
+
+    fn host_info(&self) -> HostInfo {
+        self.info.clone()
     }
 }
 
@@ -58,6 +90,8 @@ type Lifecycle = unsafe extern "C" fn() -> i32;
 type Lookup = unsafe extern "C" fn(u32, *mut Device) -> i32;
 type Read<T> = unsafe extern "C" fn(Device, *mut T) -> i32;
 type Indexed = unsafe extern "C" fn(Device, u32, *mut u32) -> i32;
+type ReadDeviceString = unsafe extern "C" fn(Device, *mut u8, u32) -> i32;
+type ReadSystemString = unsafe extern "C" fn(*mut u8, u32) -> i32;
 #[derive(Default)]
 #[repr(C)]
 struct Util {
@@ -82,14 +116,14 @@ struct Sensors {
     clock: Option<Indexed>,
 }
 impl Sensors {
-    fn read(&self, device: Device, s: &mut Sample) {
+    fn read(&self, gpu_index: u32, device: Device, s: &mut Sample) {
         // SAFETY: Sensor table and device belong to the same initialized
         // library. Only read outputs from successful NVML calls.
         unsafe {
             let mut util = Util::default();
             let mut mem = Memory::default();
             let mut power = 0;
-            s.gpu_index = Some(0);
+            s.gpu_index = Some(gpu_index);
             if self.utilization.is_some_and(|f| f(device, &mut util) == 0) {
                 s.gpu_pct = Some(util.gpu);
                 s.gpu_memory_busy_pct = Some(util.memory);
@@ -125,8 +159,12 @@ impl Drop for Library {
 struct Gpu {
     _lib: Library,
     shutdown: Lifecycle,
+    index: u32,
     device: Device,
     sensors: Sensors,
+    name: Option<String>,
+    driver: Option<String>,
+    vram_total_bytes: Option<u64>,
 }
 impl Drop for Gpu {
     fn drop(&mut self) {
@@ -136,8 +174,13 @@ impl Drop for Gpu {
         }
     }
 }
+fn parse_c_ascii(buf: &[u8]) -> Option<String> {
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let text = std::str::from_utf8(&buf[..len]).ok()?.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
 impl Gpu {
-    fn open() -> Option<Self> {
+    fn open(index: u32) -> Option<Self> {
         // SAFETY: NUL-terminated literal, System32-only search. Each symbol
         // below is paired with its NVML C ABI, including legacy memory v1.
         unsafe {
@@ -166,6 +209,7 @@ impl Gpu {
             let mut gpu = Self {
                 _lib: lib,
                 shutdown,
+                index,
                 device: null_mut(),
                 sensors: Sensors {
                     utilization: symbol!(c"nvmlDeviceGetUtilizationRates", Read<Util>),
@@ -175,9 +219,30 @@ impl Gpu {
                     temperature: symbol!(c"nvmlDeviceGetTemperature", Indexed),
                     clock: symbol!(c"nvmlDeviceGetClockInfo", Indexed),
                 },
+                name: None,
+                driver: None,
+                vram_total_bytes: None,
             };
-            if lookup(0, &mut gpu.device) != 0 || gpu.device.is_null() {
+            if lookup(index, &mut gpu.device) != 0 || gpu.device.is_null() {
                 return None;
+            }
+            if let Some(get_name) = symbol!(c"nvmlDeviceGetName", ReadDeviceString) {
+                let mut buf = [0u8; 96];
+                if get_name(gpu.device, buf.as_mut_ptr(), buf.len() as u32) == 0 {
+                    gpu.name = parse_c_ascii(&buf);
+                }
+            }
+            if let Some(get_driver) = symbol!(c"nvmlSystemGetDriverVersion", ReadSystemString) {
+                let mut buf = [0u8; 96];
+                if get_driver(buf.as_mut_ptr(), buf.len() as u32) == 0 {
+                    gpu.driver = parse_c_ascii(&buf);
+                }
+            }
+            if let Some(get_mem) = gpu.sensors.memory {
+                let mut mem = Memory::default();
+                if get_mem(gpu.device, &mut mem) == 0 && mem.total > 0 {
+                    gpu.vram_total_bytes = Some(mem.total);
+                }
             }
             Some(gpu)
         }
@@ -205,15 +270,20 @@ mod tests {
             if direction == 1 { 0 } else { 1 }
         }
         let mut s = Sample::default();
-        Sensors::default().read(null_mut(), &mut s);
+        Sensors::default().read(0, null_mut(), &mut s);
         assert!(!s.available());
         Sensors {
             pcie: Some(traffic),
             ..Default::default()
         }
-        .read(null_mut(), &mut s);
+        .read(0, null_mut(), &mut s);
         assert_eq!(s.pcie_rx_kb_s, Some(123));
         assert_eq!(s.pcie_tx_kb_s, None);
         assert!(s.available());
+    }
+    #[test]
+    fn parse_c_ascii_trims_nul_and_spaces() {
+        assert_eq!(parse_c_ascii(b"RTX 4090 \0junk"), Some("RTX 4090".into()));
+        assert_eq!(parse_c_ascii(b"\0"), None);
     }
 }
