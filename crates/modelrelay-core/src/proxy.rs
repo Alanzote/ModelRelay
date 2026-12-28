@@ -283,6 +283,7 @@ type Tracking = Arc<
             Option<Arc<Mutex<Completion>>>,
             Capture,
             Arc<AtomicBool>,
+            Arc<AtomicBool>,
         )>,
     >,
 >;
@@ -928,7 +929,7 @@ async fn serve_one(
         .serve_connection(TokioIo::new(downstream), service)
         .await;
     let exchange = tracking.lock().unwrap().take();
-    if let Some((mut lease, driver, completion, trace, aborted)) = exchange {
+    if let Some((mut lease, driver, completion, trace, aborted, seen_progress)) = exchange {
         let was_aborted = aborted.load(Ordering::Acquire)
             || delivery.as_ref().is_some_and(|d| {
                 let g = d.lock().unwrap();
@@ -956,14 +957,20 @@ async fn serve_one(
                         t.lock().unwrap().finish(true);
                     }
                 } else {
+                    // Backends like LM Studio emit HTTP 200 SSE headers before
+                    // prompt prefill completes. If no response progress arrived
+                    // yet, enforce the prefill settle budget and dwell check.
+                    let stage = if seen_progress.load(Ordering::Acquire) {
+                        AbortStage::Streaming
+                    } else {
+                        AbortStage::BeforeHeaders
+                    };
                     crate::live::diagnostic("upstream_abort_sent");
                     arm_cancel_deadline(&delivery);
-                    if let Ok(settle_us) = lease.finish_aborted(AbortStage::Streaming).await
+                    if let Ok(settle_us) = lease.finish_aborted(stage).await
                         && let Some(t) = trace
                     {
-                        t.lock()
-                            .unwrap()
-                            .finish_aborted(AbortStage::Streaming.label(), settle_us);
+                        t.lock().unwrap().finish_aborted(stage.label(), settle_us);
                     }
                 }
             }
@@ -1531,12 +1538,14 @@ async fn handle(
     }
     let slot_id = lease.id;
     let aborted = Arc::new(AtomicBool::new(false));
+    let seen_progress = Arc::new(AtomicBool::new(false));
     *tracking.lock().unwrap() = Some((
         lease,
         driver,
         completion.clone(),
         trace.clone(),
         aborted.clone(),
+        seen_progress.clone(),
     ));
     let scheduler_for_frame = s.clone();
     let mut generating = false;
@@ -1563,6 +1572,7 @@ async fn handle(
                 if progress {
                     if !generating {
                         generating = true;
+                        seen_progress.store(true, Ordering::Release);
                         scheduler_for_frame.phase(slot_id, crate::control::Phase::Generating);
                     }
                     scheduler_for_frame.add_generating_chunks(chunks);
@@ -1579,6 +1589,7 @@ async fn handle(
             } else if !bytes.is_empty() {
                 if !generating {
                     generating = true;
+                    seen_progress.store(true, Ordering::Release);
                     scheduler_for_frame.phase(slot_id, crate::control::Phase::Generating);
                 }
                 scheduler_for_frame.add_generating_chunks(1);

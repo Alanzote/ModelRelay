@@ -13,7 +13,7 @@ Historical pre-reset milestone specifications (`M1`–`M4`, `R01`–`R04`, `v2.x
 
 | Area | Open work / acceptance gate |
 | --- | --- |
-| **Native HTTP cancellation (Phase 2 & 3)** | Phase 1 offline implementation (`http_cancel` + `wait_idle` + `CancelMode::Abort`) is complete and verified (`c5dab43`); `cancel_mode` stays `"drain"` by default. Remaining gates require separate explicit approval: (1) Phase 2 bounded live qualification on LM Studio `0.4.31+1` (mid-generation abort, mid-prefill abort, immediate post-send pre-start race, and `p=2` dual-slot abort), and (2) Phase 3 `local/operator/` rollout and enabling `cancel_mode: "abort"` after Phase 2 PASS. |
+| **Native HTTP cancellation (Phase 3 rollout)** | Phase 1 offline implementation (`c5dab43`) and Phase 2 bounded live qualification on LM Studio `0.4.31+1` **PASSED** (6/6 live scenarios: mid-gen `125 ms`, mid-prefill `31–141 ms`, 15 ms pre-start race `110 ms`, non-stream pre-headers `375 ms`, `p=2` dual-slot barrier clean; median settle `62.4 ms`, `0` reloads/failures). Remaining gate: Phase 3 `local/operator/` release deployment and enabling `cancel_mode: "abort"` upon explicit approval. |
 | **Generic benchmark module** | Replace the machine-specific Python harnesses in [`benchmarks/`](../benchmarks/) with a hardware-agnostic `modelrelay benchmark` workflow (no hardcoded GPU/model paths). |
 | **Optional Windows login companion (`D03`)** | Deferred reversible Windows login startup companion with explicit consent and clean uninstall. |
 | **Release packaging (`W02`)** | Reproducible clean-machine setup, documented supported versions, release artifact hashes, SemVer Git tags (`v0.1.0` / `plugin/<id>/v0.1.0`), and full desktop/tray/OpenCode sign-off. |

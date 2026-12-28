@@ -116,6 +116,35 @@ fn serve(socket: &mut TcpStream, shared: &Shared) -> io::Result<()> {
         socket.write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
         )?;
+        if mode.trim() == "abort-headers-only" {
+            socket.set_read_timeout(Some(Duration::from_millis(25)))?;
+            let mut probe = [0u8; 1];
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if fault()?.trim() != "abort-headers-only" {
+                    break;
+                }
+                match socket.read(&mut probe) {
+                    Ok(0) => {
+                        record("upstream_aborted_headers_only")?;
+                        shared.lock().unwrap().predictions -= 1;
+                        return Ok(());
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(_) => {
+                        record("upstream_aborted_headers_only")?;
+                        shared.lock().unwrap().predictions -= 1;
+                        return Ok(());
+                    }
+                    Ok(_) => {}
+                }
+            }
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let id = body["fixture_id"].as_u64().filter(|n| (1..=99).contains(n));
         if let Some(id) = id {
             socket.write_all(format!("data: {{\"reasoning\":\"r{id}\"}}\n\n").as_bytes())?;

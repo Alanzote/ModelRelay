@@ -383,6 +383,40 @@ fn prefill_disconnect_before_headers_aborts_upstream_and_settles() {
 }
 
 #[test]
+fn streaming_headers_only_before_first_token_uses_prefill_dwell_policy() {
+    let sb = Sandbox::new(
+        1,
+        &["inspect", "validate", "probe", "simulation", "http_cancel"],
+    );
+    let sim = spawn_sim(&sb, CancelMode::Abort);
+    let addr = sim.addr;
+
+    sb.set_fault("abort-headers-only");
+    let mut client = http_post_open(addr, &json!({"model": "fast", "stream": true}));
+    let _ = read_until_substring(&mut client, b"\r\n\r\n");
+    let t_disc = Instant::now();
+    drop(client);
+
+    let settled = wait_status(addr, |st| {
+        st["active"] == 0 && st["aborted_active"] == 1 && st["canceled_active"] == 1
+    });
+    // Pre-progress streaming disconnect must enforce BeforeHeaders 250ms confirmation dwell.
+    assert!(
+        t_disc.elapsed() >= Duration::from_millis(200),
+        "expected >=200ms prefill dwell, got {:?}",
+        t_disc.elapsed()
+    );
+    assert_eq!(settled["blocked"], false);
+    assert_eq!(settled["failed"], 0);
+    let calls = sb.calls();
+    assert!(
+        calls.iter().any(|c| c == "upstream_aborted_headers_only"),
+        "{calls:?}"
+    );
+    assert!(calls.iter().any(|c| c == "wait_idle"), "{calls:?}");
+}
+
+#[test]
 fn dual_slot_abort_holds_barrier_until_sibling_completes_then_admits_waiter() {
     let sb = Sandbox::new(
         2,
