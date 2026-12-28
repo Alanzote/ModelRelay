@@ -12,9 +12,10 @@ pub mod widgets;
 pub mod window;
 pub mod worker;
 
+pub use modelrelay_ops::autostart::MAX_DELAY_SECS as MAX_LOGIN_DELAY_SECS;
 pub use prefs::{ThemePreference, UiPrefs};
 pub use state::{
-    AppState, DiagnosticsSectionTab, LifecycleOp, ProjectsBadge, RelaySnapshot, Tab, TraySummary,
-    UiAction, WorkerCommand, WorkerEvent,
+    AppState, DiagnosticsSectionTab, LifecycleOp, LoginStartConfig, ProjectsBadge, RelaySnapshot,
+    Tab, TraySummary, UiAction, WorkerCommand, WorkerEvent,
 };
 pub use worker::WorkerHandle;

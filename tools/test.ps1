@@ -104,6 +104,7 @@ try {
         'tests/offline/cold_catalog.py',
         'tests/offline/diagnostics.py',
         'tests/offline/skills_cli.py',
+        'tests/offline/autostart_cli.py',
         'tests/offline/mcp_contract.py',
         'tests/offline/provider_and_mcp_acceptance.py',
         'tests/offline/worktree_acceptance.py',

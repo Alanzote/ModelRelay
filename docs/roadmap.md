@@ -14,5 +14,5 @@ Historical pre-reset milestone specifications (`M1`–`M4`, `R01`–`R04`, `v2.x
 | Area | Open work / acceptance gate |
 | --- | --- |
 | **Generic benchmark module** | Replace the machine-specific Python harnesses in [`benchmarks/`](../benchmarks/) with a hardware-agnostic `modelrelay benchmark` workflow (no hardcoded GPU/model paths). |
-| **Optional Windows login companion (`D03`)** | Deferred reversible Windows login startup companion with explicit consent and clean uninstall. |
+| **Optional Windows login companion (`D03`)** | Platform-agnostic `modelrelay-ops::autostart` engine, Windows `HKCU\...\Run` + read-only `StartupApproved` adapter, `--login` tray resilience/auto-start, `modelrelay autostart` CLI, `doctor` summary, and Settings UI implemented and verified offline + via isolated Windows Registry tests. Remaining gate: opt-in live `HKCU\...\Run` sign-in test & `local/operator/` deployment upon explicit approval. |
 | **Release packaging (`W02`)** | Reproducible clean-machine setup, documented supported versions, release artifact hashes, SemVer Git tags (`v0.1.0` / `plugin/<id>/v0.1.0`), and full desktop/tray/OpenCode sign-off. |

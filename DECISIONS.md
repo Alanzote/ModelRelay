@@ -1,5 +1,14 @@
 # Architecture decisions
 
+## Optional Platform-Agnostic Login Companion & Windows Adapter (`D03`) | 2026-12-28
+
+Implemented optional, reversible per-user login startup (`D03`) with a platform-agnostic transactional engine and a Windows Registry adapter:
+
+- **Platform-agnostic engine behind `AutostartBackend` (`crates/modelrelay-ops/src/autostart/`):** Centralized `prepare`/`commit`, ownership receipts (`autostart-state/receipt.json`, `schema: 1`), `pending.json` crash lock, `backups/tx-<N>-before.json`, conflict detection, and 1-step rollback inside `modelrelay-ops` so both headless `modelrelay.exe` (zero GUI deps) and `modelrelay-tray.exe` share identical semantics. OS adapters serialize to canonical UTF-8 text; Windows implements `WindowsAutostartBackend` (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ModelRelay`, zero admin elevation, plus read-only `StartupApproved\Run` inspection without mutating Microsoft's binary blob), while non-Windows returns `UnsupportedPlatform` cleanly until macOS `LaunchAgents` / Linux XDG `.desktop` adapters plug into the same trait.
+- **Tray-by-default with explicit opt-in `--start-relay` encoded in the OS command line:** Registers `"<abs-tray-exe>" --login [--start-relay] [--port N] [--delay S]` (omitting `--port` defaults to `config/ui.json` / `1236`), making the exact mode auditable in Task Manager and covered by plan/diff/receipt/rollback. On `--login`, `modelrelay-tray.exe` retries `NIM_ADD` for up to `30 s` while Explorer initializes; when `--start-relay` is enabled, it triggers one normal `Start` (reusing existing fail-closed recovery on `Stopped` or `RecoveryRequired`), never retry-loops, never pops blocking modal dialogs for relay errors, and never auto-loads a model.
+- **Entry-hash ownership without binary SHA-256 pinning:** Receipts hash the serialized OS registration payload (`Document`) and verify the registered companion executable is a regular non-symlink file, avoiding spurious drift on in-place binary upgrades while strictly failing closed on external OS entry edits (`ConflictExternal`) or external deletions (`RemovedExternally`, cleared cleanly via `uninstall`).
+- **Operator surfaces:** Top-level `modelrelay autostart` (alias `startup`) with `plan | status [--json] | install | update | uninstall | rollback` (`APPLY` consent), **Login Companion** card + 2-click preview/confirm modal under Settings → *Backend & Desktop* (keeping Initial Setup Wizard free of autostart mutations), and a strictly read-only `Login companion` summary line in `modelrelay doctor`.
+
 ## Capability-Gated Native HTTP Cancellation (`http_cancel` + `wait_idle`) | 2026-12-28
 
 Chose **Option 1 (Capability-Gated HTTP Upstream Abort + Bounded Verified-Quiescence Barrier)** over rewriting `/v1/chat/completions` onto LM Studio's undocumented WebSocket `predict` channel:

@@ -11,6 +11,7 @@ use modelrelay_core::{
     logging::LogLevel,
 };
 use modelrelay_ops::{
+    autostart::{Action as AutostartAction, AutostartPreview, Options as AutostartOptions},
     config_mgr::{
         BackendDoc, ClosePolicyDoc, ConfigPlan, DesktopPolicyDoc, LoadedOperatorConfig, ModelDoc,
         ProfileDoc, RelayConfigDoc, RoleDoc, RouteDoc, ServicePolicyDoc,
@@ -395,6 +396,77 @@ pub struct PendingIntegrationConfirm {
 }
 
 #[derive(Clone, Debug)]
+pub struct PendingAutostartConfirm {
+    pub action: AutostartAction,
+    pub options: AutostartOptions,
+    pub preview: AutostartPreview,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AutostartUiState {
+    pub preview: Option<AutostartPreview>,
+    pub loading: bool,
+    pub draft_start_relay: bool,
+    pub draft_custom_port: bool,
+    pub draft_port_text: String,
+    pub draft_delay_secs: u16,
+    pub synced_from_os: bool,
+    pub pending_confirm: Option<PendingAutostartConfirm>,
+    pub msg: Option<(bool, String)>,
+}
+
+impl AutostartUiState {
+    pub fn apply_status(&mut self, preview: AutostartPreview) {
+        self.loading = false;
+        if !self.synced_from_os {
+            if let Some(ref spec) = preview.current_spec {
+                self.draft_start_relay = spec.start_relay;
+                self.draft_custom_port = spec.port.is_some();
+                self.draft_port_text = spec.port.map(|p| p.to_string()).unwrap_or_default();
+                self.draft_delay_secs = spec.delay_secs;
+            } else {
+                self.draft_start_relay = false;
+                self.draft_custom_port = false;
+                self.draft_port_text.clear();
+                self.draft_delay_secs = 0;
+            }
+            self.synced_from_os = true;
+        }
+        self.preview = Some(preview);
+    }
+
+    pub fn build_options(&self) -> Result<AutostartOptions, String> {
+        let port = if self.draft_custom_port {
+            let trimmed = self.draft_port_text.trim();
+            let parsed = trimmed
+                .parse::<u16>()
+                .map_err(|_| "custom login port must be a number from 0 to 65535".to_owned())?;
+            Some(parsed)
+        } else {
+            None
+        };
+        let delay_secs = if self.draft_start_relay {
+            self.draft_delay_secs
+        } else {
+            0
+        };
+        Ok(AutostartOptions {
+            start_relay: self.draft_start_relay,
+            port,
+            delay_secs,
+            installation_dir: None,
+            companion_exe: None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoginStartConfig {
+    pub delay_secs: u16,
+    pub triggered: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct SettingsState {
     pub section: SettingsSectionTab,
     pub loaded: Option<LoadedOperatorConfig>,
@@ -453,6 +525,8 @@ pub struct SettingsState {
     pub discovered_plugins: Vec<DiscoveredPlugin>,
     pub pending_pin_confirm: Option<(String, bool)>,
     pub plugins_msg: Option<(bool, String)>,
+    // Login Companion (D03, Section 2)
+    pub autostart: AutostartUiState,
 }
 
 impl Default for SettingsState {
@@ -509,6 +583,7 @@ impl Default for SettingsState {
             discovered_plugins: Vec::new(),
             pending_pin_confirm: None,
             plugins_msg: None,
+            autostart: AutostartUiState::default(),
         }
     }
 }
@@ -990,6 +1065,10 @@ pub enum WorkerCommand {
     Start {
         port: u16,
     },
+    StartAfterDelay {
+        port: u16,
+        delay_secs: u16,
+    },
     Stop {
         run_id: String,
     },
@@ -1084,6 +1163,17 @@ pub enum WorkerCommand {
     PinPlugin {
         plugin_id: String,
         pin: bool,
+    },
+    // Login Companion (D03)
+    LoadAutostartStatus,
+    PrepareAutostart {
+        action: AutostartAction,
+        options: AutostartOptions,
+        for_confirm: bool,
+    },
+    CommitAutostart {
+        action: AutostartAction,
+        options: AutostartOptions,
     },
     // Diagnostics & Logs
     LoadDiagnosticsReport {
@@ -1197,6 +1287,17 @@ pub enum WorkerEvent {
         result: Result<String, String>,
         plugins: Result<Vec<DiscoveredPlugin>, String>,
     },
+    AutostartStatusLoaded(Result<AutostartPreview, String>),
+    AutostartPrepared {
+        action: AutostartAction,
+        options: AutostartOptions,
+        for_confirm: bool,
+        result: Result<AutostartPreview, String>,
+    },
+    AutostartCommitted {
+        result: Result<String, String>,
+        status: Result<AutostartPreview, String>,
+    },
     DiagnosticsReportLoaded {
         path: Option<PathBuf>,
         result: Result<Option<Report>, String>,
@@ -1245,6 +1346,7 @@ pub struct AppState {
     pub settings: SettingsState,
     pub diagnostics: DiagnosticsState,
     pub setup: SetupWizardState,
+    pub login_start: Option<LoginStartConfig>,
 }
 
 impl AppState {
@@ -1275,7 +1377,18 @@ impl AppState {
             settings,
             diagnostics: DiagnosticsState::default(),
             setup: SetupWizardState::default(),
+            login_start: None,
         }
+    }
+
+    /// Arm one-shot login companion auto-start (`--login --start-relay`).
+    /// Fires at most once after initial `Inspect` if relay is `Stopped` or `RecoveryRequired`.
+    pub fn with_login_start(mut self, delay_secs: u16) -> Self {
+        self.login_start = Some(LoginStartConfig {
+            delay_secs,
+            triggered: false,
+        });
+        self
     }
 
     pub fn is_mutating(&self) -> bool {
@@ -1474,7 +1587,10 @@ impl AppState {
         match tab {
             Tab::Overview => vec![WorkerCommand::LoadSettingsData],
             Tab::Projects => vec![WorkerCommand::LoadProjects, WorkerCommand::LoadSettingsData],
-            Tab::Settings => vec![WorkerCommand::LoadSettingsData],
+            Tab::Settings => vec![
+                WorkerCommand::LoadSettingsData,
+                WorkerCommand::LoadAutostartStatus,
+            ],
             Tab::Diagnostics => vec![
                 WorkerCommand::LoadDiagnosticsReport {
                     path: self.diagnostics.report_path.clone(),
@@ -1618,6 +1734,9 @@ impl AppState {
                     WorkerCommand::LoadProjects => {
                         self.projects.loading = true;
                     }
+                    WorkerCommand::LoadAutostartStatus => {
+                        self.settings.autostart.loading = true;
+                    }
                     _ => {}
                 }
                 vec![cmd]
@@ -1647,6 +1766,26 @@ impl AppState {
                     self.last_notice = notice;
                 }
                 self.last_error = error;
+                if finished_op == Some(LifecycleOp::Refresh)
+                    && let Some(ref mut cfg) = self.login_start
+                    && !cfg.triggered
+                {
+                    cfg.triggered = true;
+                    if self.pending.is_none()
+                        && matches!(
+                            self.snapshot,
+                            RelaySnapshot::Stopped | RelaySnapshot::RecoveryRequired
+                        )
+                    {
+                        self.last_error = None;
+                        self.last_notice = None;
+                        self.pending = Some(LifecycleOp::Start);
+                        followup.push(WorkerCommand::StartAfterDelay {
+                            port: self.port,
+                            delay_secs: cfg.delay_secs,
+                        });
+                    }
+                }
             }
             WorkerEvent::ProjectsBadge(badge) => {
                 self.projects_badge = badge;
@@ -2138,6 +2277,61 @@ impl AppState {
                         }
                         followup.push(WorkerCommand::LoadBackendSchema { plugin_id: id });
                     }
+                }
+            }
+            WorkerEvent::AutostartStatusLoaded(res) => {
+                self.settings.autostart.loading = false;
+                match res {
+                    Ok(preview) => {
+                        self.settings.autostart.apply_status(preview);
+                    }
+                    Err(e) => {
+                        self.settings.autostart.msg = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::AutostartPrepared {
+                action,
+                options,
+                for_confirm,
+                result,
+            } => {
+                self.settings.autostart.loading = false;
+                match result {
+                    Ok(preview) => {
+                        if for_confirm {
+                            self.settings.autostart.pending_confirm =
+                                Some(PendingAutostartConfirm {
+                                    action,
+                                    options,
+                                    preview,
+                                });
+                        } else {
+                            self.settings.autostart.pending_confirm = None;
+                            self.settings.autostart.apply_status(preview);
+                        }
+                        self.settings.autostart.msg = None;
+                    }
+                    Err(e) => {
+                        self.settings.autostart.pending_confirm = None;
+                        self.settings.autostart.msg = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::AutostartCommitted { result, status } => {
+                self.settings.autostart.loading = false;
+                self.settings.autostart.pending_confirm = None;
+                match result {
+                    Ok(msg) => {
+                        self.settings.autostart.msg = Some((true, msg));
+                        self.settings.autostart.synced_from_os = false;
+                    }
+                    Err(e) => {
+                        self.settings.autostart.msg = Some((false, e));
+                    }
+                }
+                if let Ok(preview) = status {
+                    self.settings.autostart.apply_status(preview);
                 }
             }
             WorkerEvent::DiagnosticsReportLoaded { path, result } => {

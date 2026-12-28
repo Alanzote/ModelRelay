@@ -1,3 +1,4 @@
+mod autostart;
 mod cli;
 mod project;
 mod provider;
@@ -344,6 +345,12 @@ fn run(command: Command) -> Result<(), Error> {
                 Error::Cancelled
             });
         }
+        Command::Autostart { action } => {
+            return autostart::run(action).map_err(|error| {
+                eprintln!("Autostart blocked: {error}");
+                Error::Cancelled
+            });
+        }
         Command::Tray { port } => {
             #[cfg(windows)]
             {
@@ -372,7 +379,16 @@ fn run(command: Command) -> Result<(), Error> {
             return runtime()?.block_on(modelrelay_core::live::background(&parent));
         }
         Command::Doctor { port } => {
-            return runtime()?.block_on(modelrelay_core::live::run(port, true));
+            runtime()?.block_on(modelrelay_core::live::run(port, true))?;
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(dir) = exe.parent()
+            {
+                println!(
+                    "Login companion  {}",
+                    modelrelay_ops::autostart::doctor_summary(dir)
+                );
+            }
+            return Ok(());
         }
         Command::Start {
             directory: None,

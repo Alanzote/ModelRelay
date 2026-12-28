@@ -14,6 +14,10 @@ use crate::{
 };
 use egui::{Align, CornerRadius, Frame, Grid, Layout, Margin, RichText, Stroke, Ui};
 use modelrelay_ops::{
+    autostart::{
+        Action as AutostartAction, AutostartStatusKind, MAX_DELAY_SECS,
+        Options as AutostartOptions, OsApprovalState,
+    },
     config_mgr::{ModelDoc, RoleDoc, RouteDoc},
     fs_safe::strip_verbatim,
     plugins::PluginPinStatus,
@@ -87,7 +91,9 @@ pub fn render_settings(
                         .clicked()
                     {
                         state.settings.dirty = false;
+                        state.settings.autostart.synced_from_os = false;
                         actions.push(UiAction::Enqueue(WorkerCommand::LoadSettingsData));
+                        actions.push(UiAction::Enqueue(WorkerCommand::LoadAutostartStatus));
                     }
                     if widgets::action_button(
                         ui,
@@ -214,6 +220,7 @@ pub fn render_settings(
     render_rollback_modal(ctx, state, pal, actions);
     render_integration_modal(ctx, state, pal, actions);
     render_pin_confirm_modal(ctx, state, pal, actions);
+    render_autostart_modal(ctx, state, pal, actions);
 
     out
 }
@@ -1689,6 +1696,359 @@ fn render_backend_desktop(
                     }
                 });
         }
+    });
+
+    ui.add_space(12.0);
+    render_login_companion_card(ui, state, pal, actions);
+}
+
+fn render_login_companion_card(
+    ui: &mut Ui,
+    state: &mut AppState,
+    pal: &Palette,
+    actions: &mut Vec<UiAction>,
+) {
+    widgets::card(ui, pal, |ui| {
+        let preview_opt = state.settings.autostart.preview.clone();
+        let (pill_label, pill_color) = match preview_opt.as_ref() {
+            None if state.settings.autostart.loading => ("Checking…", pal.pending),
+            None => ("Unchecked", pal.text_muted),
+            Some(p) => match p.status {
+                AutostartStatusKind::NotInstalled => ("Not installed", pal.text_muted),
+                AutostartStatusKind::Installed if p.approval == OsApprovalState::DisabledByOs => {
+                    ("Disabled in Startup Apps", pal.pending)
+                }
+                AutostartStatusKind::Installed if !p.target_exe_exists => {
+                    ("Executable missing", pal.error)
+                }
+                AutostartStatusKind::Installed => ("Enabled at login", pal.running),
+                AutostartStatusKind::RemovedExternally => ("Removed externally", pal.pending),
+                AutostartStatusKind::ConflictExternal => ("Conflict", pal.error),
+                AutostartStatusKind::UnsupportedPlatform => ("Unsupported OS", pal.text_muted),
+            },
+        };
+
+        widgets::header_row(ui, |ui| {
+            ui.label(
+                RichText::new("Login Companion")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(14.5),
+            );
+            ui.add_space(6.0);
+            widgets::status_pill(ui, pill_label, pill_color, false, pal);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::icon_button(
+                    ui,
+                    Icon::Refresh,
+                    "Refresh live OS login startup status",
+                    !state.settings.autostart.loading,
+                    26.0,
+                    pal,
+                )
+                .clicked()
+                {
+                    state.settings.autostart.synced_from_os = false;
+                    actions.push(UiAction::Enqueue(WorkerCommand::LoadAutostartStatus));
+                }
+            });
+        });
+        ui.label(
+            RichText::new(
+                "Optionally launch the sleeping tray companion when you sign in (per-user, reversible, zero admin elevation, never auto-loads a model).",
+            )
+            .color(pal.text_muted)
+            .size(12.0),
+        );
+
+        if let Some((ok, ref msg)) = state.settings.autostart.msg {
+            ui.add_space(8.0);
+            let tone_color = if ok { pal.running } else { pal.error };
+            Frame::new()
+                .fill(pal.tint(tone_color, 14))
+                .stroke(Stroke::new(1.0, tone_color))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(msg).color(tone_color).size(12.0));
+                });
+        }
+
+        let Some(preview) = preview_opt else {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("Inspecting live OS login startup status…")
+                    .color(pal.text_muted)
+                    .size(12.0),
+            );
+            return;
+        };
+
+        if let Some(ref adv) = preview.advisory {
+            ui.add_space(8.0);
+            let adv_color = match preview.status {
+                AutostartStatusKind::ConflictExternal => pal.error,
+                AutostartStatusKind::Installed if !preview.target_exe_exists => pal.error,
+                _ => pal.pending,
+            };
+            Frame::new()
+                .fill(pal.tint(adv_color, 14))
+                .stroke(Stroke::new(1.0, adv_color))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(adv).color(adv_color).size(12.0));
+                });
+        }
+
+        ui.add_space(10.0);
+        Frame::new()
+            .fill(pal.bg_canvas)
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                widgets::field_label(ui, "TARGET REGISTRATION", pal);
+                ui.label(
+                    RichText::new(format!("{} ({})", preview.target, preview.platform))
+                        .monospace()
+                        .color(pal.text_primary)
+                        .size(11.5),
+                );
+                if let Some(ref entry) = preview.current_entry {
+                    ui.add_space(6.0);
+                    widgets::field_label(ui, "CURRENT OS ENTRY", pal);
+                    ui.label(
+                        RichText::new(entry)
+                            .monospace()
+                            .color(pal.text_secondary)
+                            .size(11.5),
+                    );
+                }
+                if preview.transaction > 0 {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Receipt transaction #{} · 1-step rollback {}",
+                            preview.transaction,
+                            if preview.reversible {
+                                "available"
+                            } else {
+                                "unavailable"
+                            }
+                        ))
+                        .color(pal.text_muted)
+                        .size(11.0),
+                    );
+                }
+            });
+
+        if preview.status == AutostartStatusKind::UnsupportedPlatform {
+            return;
+        }
+
+        let can_edit = matches!(
+            preview.status,
+            AutostartStatusKind::NotInstalled | AutostartStatusKind::Installed
+        );
+        if can_edit {
+            ui.add_space(10.0);
+            widgets::field_label(ui, "SIGN-IN BEHAVIOR", pal);
+            ui.horizontal(|ui| {
+                ui.radio_value(
+                    &mut state.settings.autostart.draft_start_relay,
+                    false,
+                    "Tray companion only (default)",
+                );
+                ui.add_space(12.0);
+                ui.radio_value(
+                    &mut state.settings.autostart.draft_start_relay,
+                    true,
+                    "Tray + start relay daemon on sign-in",
+                );
+            });
+            if state.settings.autostart.draft_start_relay {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Starts the background relay once at sign-in when Stopped or recoverable (never loads a model automatically; requires a valid operator configuration).",
+                    )
+                    .color(pal.text_muted)
+                    .size(11.5),
+                );
+            }
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut state.settings.autostart.draft_custom_port,
+                    "Pin explicit listener port",
+                );
+                if state.settings.autostart.draft_custom_port {
+                    ui.add_sized(
+                        [90.0, 26.0],
+                        egui::TextEdit::singleline(&mut state.settings.autostart.draft_port_text)
+                            .font(egui::TextStyle::Monospace)
+                            .vertical_align(Align::Center)
+                            .hint_text("1236"),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(format!("(uses default port {})", state.port))
+                            .color(pal.text_muted)
+                            .size(11.5),
+                    );
+                }
+            });
+
+            if state.settings.autostart.draft_start_relay {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Optional start delay (seconds):")
+                            .color(pal.text_secondary)
+                            .size(12.0),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut state.settings.autostart.draft_delay_secs)
+                            .range(0..=MAX_DELAY_SECS)
+                            .suffix(" s"),
+                    );
+                });
+            }
+        }
+
+        ui.add_space(12.0);
+        ui.horizontal_wrapped(|ui| {
+            let busy = state.settings.autostart.loading;
+            match preview.status {
+                AutostartStatusKind::NotInstalled => {
+                    if widgets::action_button(
+                        ui,
+                        Icon::Check,
+                        "Install…",
+                        ButtonTone::Primary,
+                        !busy,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        match state.settings.autostart.build_options() {
+                            Ok(options) => {
+                                state.settings.autostart.loading = true;
+                                actions.push(UiAction::Enqueue(WorkerCommand::PrepareAutostart {
+                                    action: AutostartAction::Install,
+                                    options,
+                                    for_confirm: true,
+                                }));
+                            }
+                            Err(err) => state.settings.autostart.msg = Some((false, err)),
+                        }
+                    }
+                    if preview.reversible
+                        && widgets::action_button(
+                            ui,
+                            Icon::Rollback,
+                            "Rollback…",
+                            ButtonTone::Default,
+                            !busy,
+                            pal,
+                        )
+                        .clicked()
+                    {
+                        state.settings.autostart.loading = true;
+                        actions.push(UiAction::Enqueue(WorkerCommand::PrepareAutostart {
+                            action: AutostartAction::Rollback,
+                            options: AutostartOptions::default(),
+                            for_confirm: true,
+                        }));
+                    }
+                }
+                AutostartStatusKind::Installed => {
+                    if widgets::action_button(
+                        ui,
+                        Icon::Update,
+                        "Update…",
+                        ButtonTone::Primary,
+                        !busy,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        match state.settings.autostart.build_options() {
+                            Ok(options) => {
+                                state.settings.autostart.loading = true;
+                                actions.push(UiAction::Enqueue(WorkerCommand::PrepareAutostart {
+                                    action: AutostartAction::Update,
+                                    options,
+                                    for_confirm: true,
+                                }));
+                            }
+                            Err(err) => state.settings.autostart.msg = Some((false, err)),
+                        }
+                    }
+                    if widgets::action_button(
+                        ui,
+                        Icon::Trash,
+                        "Uninstall…",
+                        ButtonTone::Danger,
+                        !busy,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        state.settings.autostart.loading = true;
+                        actions.push(UiAction::Enqueue(WorkerCommand::PrepareAutostart {
+                            action: AutostartAction::Uninstall,
+                            options: AutostartOptions::default(),
+                            for_confirm: true,
+                        }));
+                    }
+                    if preview.reversible
+                        && widgets::action_button(
+                            ui,
+                            Icon::Rollback,
+                            "Rollback…",
+                            ButtonTone::Default,
+                            !busy,
+                            pal,
+                        )
+                        .clicked()
+                    {
+                        state.settings.autostart.loading = true;
+                        actions.push(UiAction::Enqueue(WorkerCommand::PrepareAutostart {
+                            action: AutostartAction::Rollback,
+                            options: AutostartOptions::default(),
+                            for_confirm: true,
+                        }));
+                    }
+                }
+                AutostartStatusKind::RemovedExternally => {
+                    if widgets::action_button(
+                        ui,
+                        Icon::Trash,
+                        "Clear Stale Receipt…",
+                        ButtonTone::Danger,
+                        !busy,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        state.settings.autostart.loading = true;
+                        actions.push(UiAction::Enqueue(WorkerCommand::PrepareAutostart {
+                            action: AutostartAction::Uninstall,
+                            options: AutostartOptions::default(),
+                            for_confirm: true,
+                        }));
+                    }
+                }
+                AutostartStatusKind::ConflictExternal
+                | AutostartStatusKind::UnsupportedPlatform => {}
+            }
+        });
     });
 }
 
@@ -3227,6 +3587,178 @@ fn render_pin_confirm_modal(
 
     if should_close {
         state.settings.pending_pin_confirm = None;
+    }
+}
+
+fn render_autostart_modal(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    pal: &Palette,
+    actions: &mut Vec<UiAction>,
+) {
+    let Some(confirm) = state.settings.autostart.pending_confirm.clone() else {
+        return;
+    };
+    let preview = &confirm.preview;
+    let (title, tone, btn_label, btn_icon, btn_tone) = match confirm.action {
+        AutostartAction::Install => (
+            "Confirm Login Companion Install",
+            ModalTone::Warning,
+            "Confirm & Install",
+            Icon::Check,
+            ButtonTone::Primary,
+        ),
+        AutostartAction::Update => (
+            "Confirm Login Companion Update",
+            ModalTone::Warning,
+            "Confirm & Update",
+            Icon::Update,
+            ButtonTone::Primary,
+        ),
+        AutostartAction::Uninstall => (
+            if preview.status == AutostartStatusKind::RemovedExternally {
+                "Clear Stale Login Companion Receipt"
+            } else {
+                "Confirm Login Companion Uninstall"
+            },
+            ModalTone::Danger,
+            if preview.status == AutostartStatusKind::RemovedExternally {
+                "Confirm Clear Receipt"
+            } else {
+                "Confirm Uninstall"
+            },
+            Icon::Trash,
+            ButtonTone::Danger,
+        ),
+        AutostartAction::Rollback => (
+            "Confirm Login Companion Rollback",
+            ModalTone::Warning,
+            "Confirm Rollback",
+            Icon::Rollback,
+            ButtonTone::Primary,
+        ),
+        AutostartAction::Plan | AutostartAction::Status => return,
+    };
+
+    let should_close = widgets::modal_dialog(
+        ctx,
+        "settings_autostart_modal",
+        ModalSize::Medium,
+        tone,
+        pal,
+        |ui, layout, close| {
+            widgets::modal_header(ui, title, tone, pal, close, |ui| {
+                ui.add_space(6.0);
+                widgets::status_pill(ui, &preview.platform, pal.accent, false, pal);
+            });
+            ui.add_space(6.0);
+
+            let body_h = layout.scroll_height(240.0, 140.0, 380.0);
+            widgets::modal_scroll_body(ui, "settings_autostart_modal_scroll", body_h, |ui| {
+                widgets::field_label(ui, "TARGET REGISTRATION", pal);
+                ui.label(
+                    RichText::new(&preview.target)
+                        .monospace()
+                        .color(pal.text_primary)
+                        .strong()
+                        .size(12.0),
+                );
+                ui.add_space(10.0);
+
+                widgets::field_label(ui, "CURRENT ENTRY", pal);
+                ui.label(
+                    RichText::new(preview.current_entry.as_deref().unwrap_or("<none>"))
+                        .monospace()
+                        .color(pal.text_secondary)
+                        .size(11.5),
+                );
+                if let Some(ref sha) = preview.current_sha256 {
+                    ui.label(
+                        RichText::new(format!("SHA-256: {sha}"))
+                            .monospace()
+                            .color(pal.text_muted)
+                            .size(10.5),
+                    );
+                }
+
+                ui.add_space(10.0);
+                widgets::field_label(ui, "PROPOSED ENTRY", pal);
+                ui.label(
+                    RichText::new(preview.proposed_entry.as_deref().unwrap_or("<remove>"))
+                        .monospace()
+                        .color(pal.text_primary)
+                        .size(11.5),
+                );
+                if let Some(ref sha) = preview.proposed_sha256 {
+                    ui.label(
+                        RichText::new(format!("SHA-256: {sha}"))
+                            .monospace()
+                            .color(pal.text_muted)
+                            .size(10.5),
+                    );
+                }
+
+                if let Some(ref adv) = preview.advisory {
+                    ui.add_space(10.0);
+                    Frame::new()
+                        .fill(pal.tint(pal.pending, 14))
+                        .stroke(Stroke::new(1.0, pal.pending))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(adv).color(pal.pending).size(11.5));
+                        });
+                }
+            });
+
+            widgets::modal_footer(
+                ui,
+                |ui| {
+                    if preview.is_noop {
+                        ui.label(
+                            RichText::new("No changes are needed.")
+                                .color(pal.text_muted)
+                                .size(12.0),
+                        );
+                    }
+                },
+                |ui| {
+                    if widgets::action_button(
+                        ui,
+                        btn_icon,
+                        btn_label,
+                        btn_tone,
+                        !preview.is_noop,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        state.settings.autostart.loading = true;
+                        actions.push(UiAction::Enqueue(WorkerCommand::CommitAutostart {
+                            action: confirm.action,
+                            options: confirm.options.clone(),
+                        }));
+                    }
+                    if widgets::action_button(
+                        ui,
+                        Icon::Close,
+                        "Cancel",
+                        ButtonTone::Default,
+                        true,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        *close = true;
+                    }
+                },
+            );
+        },
+    );
+
+    if should_close {
+        state.settings.autostart.pending_confirm = None;
     }
 }
 

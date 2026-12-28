@@ -1,5 +1,24 @@
 # ModelRelay status
 
+## Optional Platform-Agnostic Login Companion & Windows Adapter (`D03`) — Offline & Isolated-Registry Verified | 2026-12-28
+
+Implemented optional, reversible per-user login startup (`D03`) behind a platform-agnostic transactional engine (`modelrelay-ops::autostart`) with a Windows `HKCU\...\Run` + read-only `StartupApproved\Run` adapter, `--login` tray startup resilience, `modelrelay autostart` CLI (alias `startup`), `modelrelay doctor` summary, and Settings → *Backend & Desktop* UI controls (zero new Cargo crates, zero admin elevation, zero GUI dependencies on `modelrelay.exe`):
+
+- **Platform-agnostic engine & Windows adapter ([`crates/modelrelay-ops/src/autostart/mod.rs`](crates/modelrelay-ops/src/autostart/mod.rs), [`crates/modelrelay-ops/src/autostart/windows.rs`](crates/modelrelay-ops/src/autostart/windows.rs)):**
+  - Added `AutostartBackend` trait + transactional `prepare`/`commit` engine (`autostart-state/receipt.json` `schema: 1`, `pending.json` crash lock, `backups/tx-<N>-before.json`, serialized entry SHA-256 ownership without binary SHA-256 pinning, fail-closed `ConflictExternal` / `RemovedExternally`, and 1-step `Rollback`).
+  - Implemented `WindowsAutostartBackend` targeting `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ModelRelay` (`REG_SZ`, fail-closed on non-string types) and strictly read-only `StartupApproved\Run\ModelRelay` inspection (`Enabled` / `DisabledByOs` / `Unknown`), plus clean `UnsupportedPlatform` stub for non-Windows hosts ready for future macOS/Linux adapters.
+- **Tray login resilience & one-shot relay auto-start ([`crates/modelrelay-tray-windows/src/lib.rs`](crates/modelrelay-tray-windows/src/lib.rs), [`crates/modelrelay-tray/src/lib.rs`](crates/modelrelay-tray/src/lib.rs), [`crates/modelrelay-ui/src/{state,worker,views/settings}.rs`](crates/modelrelay-ui/src/)):**
+  - Added `WindowsTray::start_with_retry` (`30 s` `NIM_ADD` backoff on `--login`), unified `TrayLaunchArgs` (`--login`, `--start-relay`, `--port`, `--delay`, `--no-relaunch`) preserved across job-breakaway relaunch, and one-shot `LoginStartConfig` / `WorkerCommand::StartAfterDelay` firing once when `Stopped` or `RecoveryRequired` (reusing existing fail-closed recovery, never retry-looping or auto-loading models).
+  - Added **Login Companion** card and 2-click preview/confirm modal under Settings → *Backend & Desktop* (Initial Setup Wizard left free of autostart mutations).
+- **CLI & `doctor` ([`crates/modelrelay-cli/src/{autostart,cli,main}.rs`](crates/modelrelay-cli/src/)):**
+  - Added `modelrelay autostart` (alias `startup`) with `plan | status [--json] | install | update | uninstall | rollback` (`APPLY` consent) and a read-only `Login companion` summary line in `modelrelay doctor`.
+- **Directly measured offline & isolated-registry verification (`./tools/test.ps1` + `git diff --check`):**
+  - `cargo fmt --check`, strict `cargo clippy --locked --offline --all-targets -- -D warnings` (0 warnings), zero-GUI `modelrelay-cli` dependency check, `./tools/version.ps1 -Check`, `./tests/offline/windows_resources.ps1`, and `git diff --check` all passed.
+  - All Rust tests passed across all 5 Cargo manifests, including `modelrelay-ops` (`13/13` unit incl. `3/3` cross-platform `autostart` + `2/2` live isolated-scratch-subkey `autostart::windows` + `2/2` integration), `modelrelay-cli` (`3/3` unit + `9/9` acceptance), `modelrelay-tray` (`1/1` unit + `tray_harness` + `tray_win32_e2e`), `modelrelay-ui` (`13/13` unit incl. zero vendor hardcoding + `5/5` `headless_ui` incl. 2 new D03 tests), `modelrelay-core` (`25/25` unit + `7/7` `http_cancel_acceptance`), `modelrelay-mcp` (`13/13`), and all 4 standalone plugin/fixture manifests.
+  - All **13** offline Python acceptance suites passed, including new [`tests/offline/autostart_cli.py`](tests/offline/autostart_cli.py) (`2/2`, strictly read-only against real `HKCU\...\Run`).
+- **NOT RUN (gated on separate explicit approval):**
+  - Live registration against the user's real `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ModelRelay` key, real Windows sign-in observation, and `local/operator/` release deployment.
+
 ## Native HTTP Cancellation — Phases 1–3 Complete, Live-Qualified & Deployed (`c5dab43`, `e584353`) | 2026-12-28
 
 Implemented capability-gated Native HTTP Cancellation (Option 1: HTTP upstream abort + bounded `wait_idle` verified-quiescence barrier, preserving 100% raw HTTP/SSE, tool ID, reasoning, and multimodal `image_url` passthrough with zero new Cargo crates), **PASSED Phase 2 bounded live qualification** (`6/6` scenarios on LM Studio `0.4.31+1`), tightened pre-progress streaming abort handling (`!seen_progress` → `AbortStage::BeforeHeaders`, `e584353`), and **deployed Phase 3 to `local/operator/` with `cancel_mode: "abort"`**:

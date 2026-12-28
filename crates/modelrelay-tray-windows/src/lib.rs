@@ -429,6 +429,22 @@ mod imp {
             initial_tooltip: String,
             wake: Arc<dyn Fn() + Send + Sync>,
         ) -> Result<Self> {
+            Self::start_with_retry(
+                initial_icon,
+                initial_tooltip,
+                wake,
+                std::time::Duration::ZERO,
+            )
+        }
+
+        /// Start the notification-area icon host, retrying `NIM_ADD` every 500 ms up to
+        /// `retry_budget` (used on Windows sign-in while Explorer finishes initializing).
+        pub fn start_with_retry(
+            initial_icon: TrayIconState,
+            initial_tooltip: String,
+            wake: Arc<dyn Fn() + Send + Sync>,
+            retry_budget: std::time::Duration,
+        ) -> Result<Self> {
             let (ev_tx, ev_rx) = mpsc::channel();
             let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<usize>>(1);
             let slot = SHARED.get_or_init(|| Mutex::new(None));
@@ -483,9 +499,14 @@ mod imp {
                         let _ = ready_tx.send(Err(Error::Launch));
                         return;
                     }
-                    if !apply_notify_icon(hwnd, NIM_ADD, initial_icon, &initial_tooltip)
-                        || SetWindowTextW(hwnd, wide(TRAY_WINDOW_TITLE).as_ptr()) == 0
-                    {
+                    let deadline = std::time::Instant::now() + retry_budget;
+                    let mut added =
+                        apply_notify_icon(hwnd, NIM_ADD, initial_icon, &initial_tooltip);
+                    while !added && std::time::Instant::now() < deadline {
+                        thread::sleep(std::time::Duration::from_millis(500));
+                        added = apply_notify_icon(hwnd, NIM_ADD, initial_icon, &initial_tooltip);
+                    }
+                    if !added || SetWindowTextW(hwnd, wide(TRAY_WINDOW_TITLE).as_ptr()) == 0 {
                         let data = NOTIFYICONDATAW {
                             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
                             hWnd: hwnd,
@@ -615,6 +636,15 @@ mod imp {
             _initial_icon: TrayIconState,
             _initial_tooltip: String,
             _wake: Arc<dyn Fn() + Send + Sync>,
+        ) -> Result<Self> {
+            Err(Error::Unsupported)
+        }
+
+        pub fn start_with_retry(
+            _initial_icon: TrayIconState,
+            _initial_tooltip: String,
+            _wake: Arc<dyn Fn() + Send + Sync>,
+            _retry_budget: std::time::Duration,
         ) -> Result<Self> {
             Err(Error::Unsupported)
         }

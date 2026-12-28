@@ -25,7 +25,7 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
-fn parse_port(value: &str) -> Result<u16, &'static str> {
+pub(crate) fn parse_port(value: &str) -> Result<u16, &'static str> {
     if value.bytes().all(|b| b.is_ascii_digit())
         && let Ok(port) = value.parse()
     {
@@ -142,6 +142,24 @@ pub enum Command {
     Provider {
         #[command(subcommand)]
         action: crate::provider::Action,
+    },
+    /// Manage optional per-user login companion startup (reversible, no admin elevation)
+    #[command(
+        alias = "startup",
+        after_long_help = r"Examples:
+  modelrelay autostart status
+  modelrelay autostart plan
+  modelrelay autostart install
+  modelrelay autostart update --start-relay --delay 5
+  modelrelay autostart rollback
+  modelrelay autostart uninstall
+
+By default, login startup opens only the sleeping tray companion (zero windows, zero VRAM, no automatic model load).
+Review the preview and type APPLY to confirm changes."
+    )]
+    Autostart {
+        #[command(subcommand)]
+        action: crate::autostart::Action,
     },
     /// Open the Windows notification icon without starting a relay
     #[command(
@@ -318,5 +336,38 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn autostart_and_startup_alias_parse_and_bound_delay() {
+        let ok = Cli::try_parse_from([
+            "modelrelay",
+            "startup",
+            "install",
+            "--start-relay",
+            "--port",
+            "1238",
+            "--delay",
+            "15",
+        ])
+        .unwrap();
+        assert!(matches!(
+            ok.command,
+            Some(Command::Autostart {
+                action: crate::autostart::Action::Install(ref s)
+            }) if s.start_relay && s.port == Some(1238) && s.delay == 15
+        ));
+
+        let st = Cli::try_parse_from(["modelrelay", "autostart", "status", "--json"]).unwrap();
+        assert!(matches!(
+            st.command,
+            Some(Command::Autostart {
+                action: crate::autostart::Action::Status { json: true }
+            })
+        ));
+
+        assert!(
+            Cli::try_parse_from(["modelrelay", "autostart", "install", "--delay", "301"]).is_err()
+        );
     }
 }

@@ -13,7 +13,7 @@ use modelrelay_core::{
     plugin_host::PluginClient,
 };
 use modelrelay_ops::{
-    config_mgr, diagnostics_report, logs, plugins, project_settings, provider, skills,
+    autostart, config_mgr, diagnostics_report, logs, plugins, project_settings, provider, skills,
 };
 use modelrelay_plugin_sdk::{
     EmptyParams,
@@ -161,6 +161,28 @@ async fn handle_command(install_dir: &Path, cmd: WorkerCommand) -> WorkerEvent {
                 snapshot,
                 finished_op: Some(LifecycleOp::Start),
                 notice: error.is_none().then(|| "Relay started.".into()),
+                error,
+            }
+        }
+        WorkerCommand::StartAfterDelay { port, delay_secs } => {
+            if delay_secs > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(u64::from(delay_secs))).await;
+            }
+            let res = async {
+                require_empty_runs()?;
+                live::run_guarded(port, false, require_empty_runs).await
+            }
+            .await;
+            let detail = live::take_last_startup_detail();
+            let snapshot = inspect_snapshot(install_dir).await;
+            let error = match res {
+                Ok(()) => None,
+                Err(e) => Some(format_op_error("Login start", e, detail.as_deref())),
+            };
+            WorkerEvent::Snapshot {
+                snapshot,
+                finished_op: Some(LifecycleOp::Start),
+                notice: error.is_none().then(|| "Relay started at login.".into()),
                 error,
             }
         }
@@ -507,6 +529,49 @@ async fn handle_command(install_dir: &Path, cmd: WorkerCommand) -> WorkerEvent {
                 result,
                 plugins: scanned,
             }
+        }
+        WorkerCommand::LoadAutostartStatus => {
+            let opts = autostart::Options {
+                installation_dir: Some(install_dir.to_path_buf()),
+                ..autostart::Options::default()
+            };
+            let res = autostart::prepare(autostart::Action::Status, &opts).map(|p| p.preview);
+            WorkerEvent::AutostartStatusLoaded(res)
+        }
+        WorkerCommand::PrepareAutostart {
+            action,
+            mut options,
+            for_confirm,
+        } => {
+            options.installation_dir = Some(install_dir.to_path_buf());
+            let result = autostart::prepare(action, &options).map(|p| p.preview);
+            WorkerEvent::AutostartPrepared {
+                action,
+                options,
+                for_confirm,
+                result,
+            }
+        }
+        WorkerCommand::CommitAutostart {
+            action,
+            mut options,
+        } => {
+            options.installation_dir = Some(install_dir.to_path_buf());
+            let result = autostart::prepare(action, &options)
+                .and_then(autostart::commit)
+                .map(|r| {
+                    format!(
+                        "Login companion transaction #{} committed ({:?} on {}).",
+                        r.transaction, r.status, r.target
+                    )
+                });
+            let status_opts = autostart::Options {
+                installation_dir: Some(install_dir.to_path_buf()),
+                ..autostart::Options::default()
+            };
+            let status =
+                autostart::prepare(autostart::Action::Status, &status_opts).map(|p| p.preview);
+            WorkerEvent::AutostartCommitted { result, status }
         }
         WorkerCommand::LoadDiagnosticsReport { path } => {
             let target = path.or_else(|| find_latest_diagnostics_file(install_dir));

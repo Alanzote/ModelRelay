@@ -45,6 +45,31 @@ Use a configured portable package with matching `modelrelay.exe` and `modelrelay
 - **Stop / Restart** drain the selected run and check ownership and idle state before unloading. An attached backend stays open. **Quit tray (leaves relay running)** removes the icon and leaves the operator running; it is disabled while a lifecycle mutation is in flight.
 - **Structured Operator Logs (`modelrelay logs`):** Operator lifecycle and blocked events are written as content-free JSONL (`schema: 1`, UTC ISO-8601 `ts`) to `logs/operator-<ts>-<pid>.jsonl` with `4 MiB` rotation (up to 4 rotations/run) and `<= 16` file retention. Inspect them via `modelrelay logs [--tail N] [--level debug|info|warn|error] [--component NAME] [--run ID] [--file PATH] [--json]` or in the `Diagnostics` tab.
 
+### Optional Windows login companion (`modelrelay autostart`)
+
+ModelRelay never registers login startup automatically. To optionally launch the sleeping tray companion when you sign into Windows (per-user, zero admin elevation, zero automatic model load), use `modelrelay autostart` (alias `modelrelay startup`) or the **Login Companion** card under **Settings → Backend & Desktop**:
+
+```powershell
+# Inspect live OS registration, Windows Startup Apps approval, and receipt ownership
+.\modelrelay.exe autostart status
+.\modelrelay.exe autostart status --json
+
+# Preview and install tray-only login startup (default: 0 windows, 0 VRAM, no relay start)
+.\modelrelay.exe autostart plan
+.\modelrelay.exe autostart install
+
+# Opt in to also starting the background relay daemon on sign-in (requires valid config/)
+.\modelrelay.exe autostart update --start-relay --delay 5
+
+# Undo the latest transaction or remove completely
+.\modelrelay.exe autostart rollback
+.\modelrelay.exe autostart uninstall
+```
+
+- **Windows registration:** Manages a single per-user `REG_SZ` value at `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ModelRelay` (`"<abs-path-to-modelrelay-tray.exe>" --login [--start-relay] [--port N] [--delay S]`) and performs strictly read-only inspection of `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\ModelRelay` so disabling ModelRelay in Task Manager / Windows Settings → Apps → Startup is surfaced accurately without mutating Windows' binary approval blob.
+- **Sign-in resilience:** Under `--login`, `modelrelay-tray.exe` retries notification-icon registration (`NIM_ADD`) for up to `30 s` while Explorer initializes. When `--start-relay` is enabled, it triggers one normal `Start` (including existing fail-closed recovery when `Stopped` or `RecoveryRequired`) after initial inspection and optional `--delay`, surfaces any error in the tray icon/banner without blocking modal dialogs, and never loads a model automatically.
+- **Safety & receipts:** Ownership receipts, serialized entry SHA-256 hashes, crash locks (`pending.json`), and pre-transaction backups live in `<install-dir>/autostart-state/`. External or modified entries fail closed (`ConflictExternal`) rather than being silently overwritten; externally deleted entries report `RemovedExternally` and can be cleared cleanly via `autostart uninstall`. `modelrelay doctor` prints a read-only `Login companion` summary line.
+
 If status is unknown, run `modelrelay status` from the original executable. Multiple runs, simulations and unverifiable operators disable tray control. Resolve ambiguity before retrying. Use `modelrelay doctor` with the relay stopped to check the package and port.
 
 ## Find a command

@@ -151,26 +151,75 @@ pub fn bring_to_foreground(window: &Window, _restore: bool) {
     window.focus_window();
 }
 
-fn parse_cli_port() -> Option<u16> {
-    let mut args = env::args().skip(1);
-    while let Some(arg) = args.next() {
-        if arg == "--port"
-            && let Some(val) = args.next()
-            && let Ok(port) = val.parse::<u16>()
-        {
-            return Some(port);
-        }
-        if let Some(val) = arg.strip_prefix("--port=")
-            && let Ok(port) = val.parse::<u16>()
-        {
-            return Some(port);
-        }
-    }
-    None
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrayLaunchArgs {
+    pub port: Option<u16>,
+    pub no_relaunch: bool,
+    pub login: bool,
+    pub start_relay: bool,
+    pub delay_secs: u16,
 }
 
-fn has_no_relaunch_flag() -> bool {
-    env::args().skip(1).any(|arg| arg == "--no-relaunch")
+impl TrayLaunchArgs {
+    pub fn from_env() -> Self {
+        Self::parse_from(env::args().skip(1))
+    }
+
+    pub fn parse_from<I, S>(iter: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut parsed = Self::default();
+        let mut args = iter.into_iter();
+        while let Some(raw) = args.next() {
+            let arg = raw.as_ref();
+            if arg == "--port"
+                && let Some(val) = args.next()
+                && let Ok(port) = val.as_ref().parse::<u16>()
+            {
+                parsed.port = Some(port);
+            } else if let Some(val) = arg.strip_prefix("--port=")
+                && let Ok(port) = val.parse::<u16>()
+            {
+                parsed.port = Some(port);
+            } else if arg == "--delay"
+                && let Some(val) = args.next()
+                && let Ok(secs) = val.as_ref().parse::<u16>()
+            {
+                parsed.delay_secs = secs.min(modelrelay_ui::MAX_LOGIN_DELAY_SECS);
+            } else if let Some(val) = arg.strip_prefix("--delay=")
+                && let Ok(secs) = val.parse::<u16>()
+            {
+                parsed.delay_secs = secs.min(modelrelay_ui::MAX_LOGIN_DELAY_SECS);
+            } else if arg == "--no-relaunch" {
+                parsed.no_relaunch = true;
+            } else if arg == "--login" {
+                parsed.login = true;
+            } else if arg == "--start-relay" {
+                parsed.start_relay = true;
+            }
+        }
+        parsed
+    }
+
+    pub fn to_relaunch_args(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(port) = self.port {
+            parts.push(format!("--port {port}"));
+        }
+        if self.login {
+            parts.push("--login".to_owned());
+        }
+        if self.start_relay {
+            parts.push("--start-relay".to_owned());
+        }
+        if self.delay_secs > 0 {
+            parts.push(format!("--delay {}", self.delay_secs));
+        }
+        parts.push("--no-relaunch".to_owned());
+        parts.join(" ")
+    }
 }
 
 fn install_dir() -> Result<PathBuf, &'static str> {
@@ -931,18 +980,15 @@ fn actions_empty_or_changed(
 }
 
 fn run() -> Result<(), String> {
-    let cli_port = parse_cli_port();
+    let args = TrayLaunchArgs::from_env();
     let lifetime_err = || {
         "ModelRelay tray must run outside a transient launcher job. Open ModelRelay directly from File Explorer."
             .to_owned()
     };
-    if has_no_relaunch_flag() {
+    if args.no_relaunch {
         WindowsHostLifetime::verify_independent_host().map_err(|_| lifetime_err())?;
     } else {
-        let relaunch_args = match cli_port {
-            Some(port) => format!("--port {port} --no-relaunch"),
-            None => "--no-relaunch".to_owned(),
-        };
+        let relaunch_args = args.to_relaunch_args();
         if WindowsHostLifetime::ensure_independent_host(&relaunch_args)
             .map_err(|_| lifetime_err())?
             == IndependentHostOutcome::RelaunchedIndependent
@@ -961,7 +1007,10 @@ fn run() -> Result<(), String> {
     let dir = install_dir().map_err(str::to_owned)?;
     let prefs = UiPrefs::load(&dir);
     let os_dark = WindowsOsTheme::is_dark_mode();
-    let state = AppState::new(dir.clone(), cli_port, prefs, os_dark);
+    let mut state = AppState::new(dir.clone(), args.port, prefs, os_dark);
+    if args.login && args.start_relay {
+        state = state.with_login_start(args.delay_secs);
+    }
     let initial_summary = state.tray_summary();
 
     let event_loop = EventLoop::<AppEvent>::with_user_event()
@@ -974,8 +1023,18 @@ fn run() -> Result<(), String> {
         let _ = wake_proxy.send_event(AppEvent::Wake);
     });
 
-    let tray = WindowsTray::start(initial_summary.icon, initial_summary.tooltip, wake.clone())
-        .map_err(|_| "Could not create the Windows notification area icon.".to_owned())?;
+    let retry_budget = if args.login {
+        Duration::from_secs(30)
+    } else {
+        Duration::ZERO
+    };
+    let tray = WindowsTray::start_with_retry(
+        initial_summary.icon,
+        initial_summary.tooltip,
+        wake.clone(),
+        retry_budget,
+    )
+    .map_err(|_| "Could not create the Windows notification area icon.".to_owned())?;
     let worker = WorkerHandle::spawn(dir, wake)
         .map_err(|_| "Could not start the ModelRelay background worker.".to_owned())?;
     let _ = worker.send(WorkerCommand::Inspect);
@@ -1008,4 +1067,39 @@ pub fn run_main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_launch_args_parse_and_preserve_relaunch_flags() {
+        let parsed = TrayLaunchArgs::parse_from([
+            "--login",
+            "--start-relay",
+            "--port",
+            "1238",
+            "--delay=15",
+        ]);
+        assert_eq!(
+            parsed,
+            TrayLaunchArgs {
+                port: Some(1238),
+                no_relaunch: false,
+                login: true,
+                start_relay: true,
+                delay_secs: 15,
+            }
+        );
+        assert_eq!(
+            parsed.to_relaunch_args(),
+            "--port 1238 --login --start-relay --delay 15 --no-relaunch"
+        );
+
+        let clamped = TrayLaunchArgs::parse_from(["--login", "--delay", "999", "--no-relaunch"]);
+        assert_eq!(clamped.delay_secs, modelrelay_ui::MAX_LOGIN_DELAY_SECS);
+        assert!(clamped.no_relaunch);
+        assert!(!clamped.start_relay);
+    }
 }

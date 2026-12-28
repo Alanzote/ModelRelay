@@ -711,3 +711,190 @@ fn all_modals_render_cleanly_across_min_large_and_constrained_viewports() {
         run_at_viewport(&mut state, w, h);
     }
 }
+
+#[test]
+fn login_companion_auto_start_triggers_once_only_when_stopped_or_recoverable() {
+    use modelrelay_ui::{LifecycleOp, UiPrefs, WorkerCommand};
+
+    // 1. Stopped -> triggers StartAfterDelay once, and does not retry on failure.
+    let mut stopped_state =
+        AppState::new(PathBuf::from("."), Some(1238), UiPrefs::default(), true).with_login_start(7);
+    let cmds = stopped_state.apply_worker_event(WorkerEvent::Snapshot {
+        snapshot: RelaySnapshot::Stopped,
+        finished_op: Some(LifecycleOp::Refresh),
+        notice: None,
+        error: None,
+    });
+    assert_eq!(cmds.len(), 1);
+    assert!(matches!(
+        cmds[0],
+        WorkerCommand::StartAfterDelay {
+            port: 1238,
+            delay_secs: 7
+        }
+    ));
+    assert_eq!(stopped_state.pending, Some(LifecycleOp::Start));
+
+    // Subsequent start failure surfaces error and never retries on later Refresh ticks.
+    let after_fail = stopped_state.apply_worker_event(WorkerEvent::Snapshot {
+        snapshot: RelaySnapshot::Stopped,
+        finished_op: Some(LifecycleOp::Start),
+        notice: None,
+        error: Some("Login start failed: port busy".into()),
+    });
+    assert!(after_fail.is_empty());
+    assert!(stopped_state.last_error.is_some());
+    let after_refresh = stopped_state.apply_worker_event(WorkerEvent::Snapshot {
+        snapshot: RelaySnapshot::Stopped,
+        finished_op: Some(LifecycleOp::Refresh),
+        notice: None,
+        error: None,
+    });
+    assert!(after_refresh.is_empty());
+
+    // 2. RecoveryRequired -> triggers StartAfterDelay once (uses existing fail-closed recovery).
+    let mut rec_state =
+        AppState::new(PathBuf::from("."), None, UiPrefs::default(), true).with_login_start(0);
+    let rec_cmds = rec_state.apply_worker_event(WorkerEvent::Snapshot {
+        snapshot: RelaySnapshot::RecoveryRequired,
+        finished_op: Some(LifecycleOp::Refresh),
+        notice: None,
+        error: None,
+    });
+    assert_eq!(rec_cmds.len(), 1);
+    assert!(matches!(
+        rec_cmds[0],
+        WorkerCommand::StartAfterDelay {
+            port: 1236,
+            delay_secs: 0
+        }
+    ));
+
+    // 3. Running / Unconfigured / Unknown -> does NOT auto-start.
+    for snap in [
+        RelaySnapshot::Running(Box::new(sample_running_status(false))),
+        RelaySnapshot::Unconfigured,
+        RelaySnapshot::Unknown(modelrelay_core::Error::Busy),
+    ] {
+        let mut s =
+            AppState::new(PathBuf::from("."), None, UiPrefs::default(), true).with_login_start(0);
+        let c = s.apply_worker_event(WorkerEvent::Snapshot {
+            snapshot: snap,
+            finished_op: Some(LifecycleOp::Refresh),
+            notice: None,
+            error: None,
+        });
+        assert!(c.is_empty());
+        assert!(s.pending.is_none());
+    }
+}
+
+#[test]
+fn login_companion_settings_card_and_modal_render_across_states() {
+    use modelrelay_ops::autostart::{
+        Action as AutostartAction, AutostartPreview, AutostartSpec, AutostartStatusKind,
+        Options as AutostartOptions, OsApprovalState,
+    };
+    use modelrelay_ui::UiPrefs;
+
+    let mut state = AppState::new(PathBuf::from("."), None, UiPrefs::default(), true);
+    state.active_tab = Tab::Settings;
+    state.settings.section = SettingsSectionTab::BackendDesktop;
+    state.main_visible = true;
+
+    let ctx = egui::Context::default();
+    let sample_spec = AutostartSpec {
+        exe: PathBuf::from(r"C:\ModelRelay\modelrelay-tray.exe"),
+        start_relay: true,
+        port: Some(1238),
+        delay_secs: 5,
+    };
+
+    for (status, approval, advisory) in [
+        (
+            AutostartStatusKind::NotInstalled,
+            OsApprovalState::Enabled,
+            None,
+        ),
+        (
+            AutostartStatusKind::Installed,
+            OsApprovalState::Enabled,
+            None,
+        ),
+        (
+            AutostartStatusKind::Installed,
+            OsApprovalState::DisabledByOs,
+            Some("Disabled in Windows Startup Apps.".to_owned()),
+        ),
+        (
+            AutostartStatusKind::RemovedExternally,
+            OsApprovalState::Enabled,
+            Some("Removed externally.".to_owned()),
+        ),
+        (
+            AutostartStatusKind::ConflictExternal,
+            OsApprovalState::Enabled,
+            Some("External entry conflict.".to_owned()),
+        ),
+        (
+            AutostartStatusKind::UnsupportedPlatform,
+            OsApprovalState::Unknown,
+            Some("Unsupported OS.".to_owned()),
+        ),
+    ] {
+        state.settings.autostart.synced_from_os = false;
+        state.apply_worker_event(WorkerEvent::AutostartStatusLoaded(Ok(AutostartPreview {
+            platform: "windows-run-key".into(),
+            target: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ModelRelay".into(),
+            status,
+            approval,
+            owned: matches!(
+                status,
+                AutostartStatusKind::Installed | AutostartStatusKind::RemovedExternally
+            ),
+            transaction: 2,
+            reversible: true,
+            target_exe_exists: true,
+            current_spec: (status == AutostartStatusKind::Installed).then(|| sample_spec.clone()),
+            proposed_spec: None,
+            current_entry: (status == AutostartStatusKind::Installed)
+                .then(|| r#""C:\ModelRelay\modelrelay-tray.exe" --login --start-relay"#.into()),
+            proposed_entry: None,
+            current_sha256: (status == AutostartStatusKind::Installed).then(|| "a".repeat(64)),
+            proposed_sha256: None,
+            is_noop: true,
+            advisory,
+        })));
+        run_headless_frame(&ctx, &mut state);
+    }
+
+    // Confirm modal across constrained and large viewports.
+    state.apply_worker_event(WorkerEvent::AutostartPrepared {
+        action: AutostartAction::Install,
+        options: AutostartOptions::default(),
+        for_confirm: true,
+        result: Ok(AutostartPreview {
+            platform: "windows-run-key".into(),
+            target: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ModelRelay".into(),
+            status: AutostartStatusKind::NotInstalled,
+            approval: OsApprovalState::Enabled,
+            owned: false,
+            transaction: 0,
+            reversible: false,
+            target_exe_exists: true,
+            current_spec: None,
+            proposed_spec: Some(sample_spec),
+            current_entry: None,
+            proposed_entry: Some(
+                r#""C:\ModelRelay\modelrelay-tray.exe" --login --start-relay --port 1238 --delay 5"#
+                    .into(),
+            ),
+            current_sha256: None,
+            proposed_sha256: Some("b".repeat(64)),
+            is_noop: false,
+            advisory: None,
+        }),
+    });
+    assert!(state.settings.autostart.pending_confirm.is_some());
+    run_headless_frame(&ctx, &mut state);
+}
