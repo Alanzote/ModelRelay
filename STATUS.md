@@ -1,8 +1,8 @@
 # ModelRelay status
 
-## Hardware-Agnostic Benchmark Module (`modelrelay benchmark`) — Phases 1–5 Complete, Live GPU Parity Verified & Legacy Harnesses Retired (`f5c9323`+) | 2026-12-28
+## Hardware-Agnostic Benchmark Module (`modelrelay benchmark`) — Phases 1–5 Complete, Live GPU Parity Verified, Legacy Retired & Deployed (`f5c9323`, `95fd6f8`) | 2026-12-28
 
-Implemented and live-qualified the hardware-agnostic, vendor-neutral **`modelrelay benchmark`** module (zero new Cargo crates, zero GUI dependencies on `modelrelay.exe`, zero production `local/operator/` mutations):
+Implemented, live-qualified, and deployed to `local/operator/` the hardware-agnostic, vendor-neutral **`modelrelay benchmark`** module (zero new Cargo crates, zero GUI dependencies on `modelrelay.exe`):
 
 - **SDK contracts, hardware metadata & plugin host ([`crates/modelrelay-plugin-sdk/src/backend.rs`](crates/modelrelay-plugin-sdk/src/backend.rs), [`crates/modelrelay-monitor/src/lib.rs`](crates/modelrelay-monitor/src/lib.rs), [`crates/modelrelay-monitor-windows/src/lib.rs`](crates/modelrelay-monitor-windows/src/lib.rs), [`crates/modelrelay-core/src/plugin_host.rs`](crates/modelrelay-core/src/plugin_host.rs)):**
   - Added typed `raw_engine_benchmark` RPC contracts (`RawEngineDiscoverParams/Reply`, `RawEngineStartParams/Reply`, `RawEngineStopParams`, `exact_token_eval`), `HostInfo` static host/GPU metadata (selectable `--gpu-index`, optional NVML name/driver/VRAM via `System32\nvml.dll`, degrading cleanly on non-NVIDIA/headless hosts with zero `nvidia-smi` subprocesses), and `PluginClient::call_typed_with_timeout`, `call_typed_with_progress`, and `start_backend_in_dir` (isolated per-run plugin working directories).
@@ -23,8 +23,11 @@ Implemented and live-qualified the hardware-agnostic, vendor-neutral **`modelrel
 - **Directly measured final offline verification (`./tools/test.ps1` + `git diff --check`):**
   - `cargo fmt --check`, strict `cargo clippy --locked --offline --all-targets -- -D warnings` (0 warnings), and `cargo test --locked --offline` passed across all 5 Cargo manifests (`modelrelay-bench` `6/6`, `modelrelay-cli` `3/3` + `9/9` acceptance, `modelrelay-core` `25/25` + `7/7` `http_cancel_acceptance`, `modelrelay-ui` `13/13` + `6/6` headless, `modelrelay-monitor-windows` `3/3`, `modelrelay-plugin-sdk` `8/8`, `lmstudio-backend` `24/24`, `mock-backend`, `opencode-provider`, `t3-code`).
   - Zero-GUI `modelrelay-cli` dependency check, `./tools/version.ps1 -Check` (`workspace=0.1.0, sdk=0.1.0, plugins=4 verified, 0 legacy identifiers`), `./tests/offline/windows_resources.ps1`, `git diff --check`, and all **14** offline Python suites (including [`tests/offline/benchmark_cli.py`](tests/offline/benchmark_cli.py) `3/3`) passed.
-- **NOT RUN (requires separate explicit approval):**
-  - Production `local/operator/` binary/plugin deployment and interactive Windows desktop Tray UI walkthrough (`./tools/test.ps1 -Desktop -Tray -Lifetime`).
+- **Directly measured live production deployment (`2026-12-28`, `0.1.0+g95fd6f8`):**
+  - Backed up replaced live files to ignored `local/backup-before-95fd6f8-20261228/`, deployed locked release `modelrelay.exe` (`433B8D33...`), `modelrelay-tray.exe` (`BF617E23...`), `plugins/lmstudio/lmstudio-backend.exe` (`48E9D5F2...`), and `plugins/lmstudio/plugin.json` (`1d5069d0...`), and updated `plugins/pins.json`, `config/relay.json` `backends[0].sha256`, and `config/pins.json` `relay_sha256` (`3aaa1ebe...`) while preserving all profiles/routes/roles/limits/desktop/`cancel_mode` settings verbatim.
+  - Verified `./tests/offline/windows_resources.ps1 -Directory local/operator` (2 binaries + 3 first-party plugin executables), `.\local\operator\modelrelay.exe --version` (`modelrelay 0.1.0+g95fd6f8`), `.\local\operator\modelrelay.exe doctor` (exit `0`), `.\local\operator\modelrelay.exe benchmark discover` (RTX 4090 `24,564 MiB`, `17` runtimes, `3` local GGUF models, `raw_engine=true`), and `.\local\operator\modelrelay.exe provider status opencode` (`State: managed`, `Tx: 4`, exit `0`).
+- **NOT RUN:**
+  - Interactive Windows desktop Tray UI walkthrough (`./tools/test.ps1 -Desktop -Tray -Lifetime`); start `local/operator/modelrelay-tray.exe` from your desktop session to use the new **Benchmarks** tab and relay controls.
 
 ## Optional Platform-Agnostic Login Companion & Windows Adapter (`D03`) — Verified, Live-Tested & Deployed (`cb9743c`) | 2026-12-28
 
