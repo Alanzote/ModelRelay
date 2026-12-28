@@ -4,9 +4,9 @@
 
 ## Executables, manifests & authority separation
 
-- **Primary lifecycle binary (`lmstudio-backend.exe`, manifest [`plugin.json`](../plugins/lmstudio-backend/plugin.json)):** `id: "lmstudio"`, capabilities `["validate", "inspect", "lifecycle"]`. Performs verified `inspect`, `load` (streaming `0–100%` IPC progress), and `unload` against LM Studio under explicit operator/qualification rules. Staged by the host under `plugins/<plugin-id>/` (e.g., `plugins/lmstudio/`).
-- **Read-only observer (`lmstudio-observer.exe`, manifest [`observer.json`](../plugins/lmstudio-backend/observer.json)):** `id: "lmstudio-observer"`, capabilities `["validate", "inspect", "observation"]`. Lifecycle mutation code is compiled out; rejects all load/unload/mutation calls.
-- **Offline test stub (`--example lmstudio-fixture`, manifest [`fixture.json`](../plugins/lmstudio-backend/fixture.json)):** `id: "lmstudio-fixture"`, capabilities `["validate", "inspect", "simulation"]`. Embedded synthetic WebSocket + HTTP peer for offline routing tests.
+- **Primary lifecycle binary (`lmstudio-backend.exe`, manifest [`plugin.json`](../plugins/lmstudio-backend/plugin.json)):** `id: "lmstudio"`, capabilities `["validate", "inspect", "lifecycle", "settings_schema", "discover_models", "starter_presets", "http_cancel"]`. Performs verified `inspect`, `load` (streaming `0–100%` IPC progress), `unload`, and bounded post-abort `wait_idle` against LM Studio under explicit operator/qualification rules. Staged by the host under `plugins/<plugin-id>/` (e.g., `plugins/lmstudio/`).
+- **Read-only observer (`lmstudio-observer.exe`, manifest [`observer.json`](../plugins/lmstudio-backend/observer.json)):** `id: "lmstudio-observer"`, capabilities `["validate", "inspect", "observation"]` (explicitly excludes `http_cancel`). Lifecycle mutation code is compiled out; rejects all load/unload/mutation calls.
+- **Offline test stub (`--example lmstudio-fixture`, manifest [`fixture.json`](../plugins/lmstudio-backend/fixture.json)):** `id: "lmstudio-fixture"`, capabilities `["validate", "inspect", "simulation", "http_cancel"]`. Embedded synthetic WebSocket + HTTP peer for offline routing tests.
 
 ## Reviewed hardware profiles
 
@@ -27,7 +27,7 @@ The adapter validates all 40 native load fields (39 SDK-derived fields + `llm.lo
 ## Cold startup & safety limits
 
 - **Cold catalog readiness:** Before opening a lifecycle session, `lmstudio-backend` polls the read-only local model catalog every 250 ms (up to 12 s) until a unique exact local LLM match appears, preventing cold-start missing-model failures immediately after launching LM Studio.
-- **Exclusive use & fail-closed ownership:** LM Studio's native API does not provide a server-wide exclusive lease, an atomic unload-by-instance-reference, or HTTP-request-to-native-cancel correlation. ModelRelay therefore requires exclusive local access, verifies identity and idle state (`status == "idle"`, `queued == 0`) on `0 ↔ 1` active transitions, drains disconnected HTTP streams rather than assuming abort, and permanently blocks on any ambiguity.
+- **Exclusive use & fail-closed ownership:** LM Studio's native API does not provide a server-wide exclusive lease, an atomic unload-by-instance-reference, or HTTP-request-to-native-cancel correlation. ModelRelay therefore requires exclusive local access, verifies identity and idle state (`status == "idle"`, `queued == 0`) on `0 ↔ 1` active transitions, defaults to draining disconnected HTTP streams (`cancel_mode: "drain"`), gates upstream HTTP abort behind opt-in `cancel_mode: "abort"` + bounded `wait_idle` verification (Phase 2 live qualification pending), and permanently blocks on any ambiguity.
 - **Desktop/service lifecycle:** Owned startup and graceful shutdown (GUI `WM_CLOSE` or `--run-as-service` + `lms server stop`) only apply to processes/listeners launched by the current operator run; pre-existing external LM Studio instances are never stopped.
 
 For original R01–R04 feasibility findings and M1/M3/v3.1 live evidence, see [`docs/history/phase0-r04/`](history/phase0-r04/) and [`docs/history/v2-v3-alpha/v31-live.md`](history/v2-v3-alpha/v31-live.md).

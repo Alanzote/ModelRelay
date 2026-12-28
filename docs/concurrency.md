@@ -127,9 +127,7 @@ The implementation thread must pass all of the following **offline** without mod
    - Diagnostics records exact per-request lifecycle, timings, `active_slots`, `reserved_kv_tokens`, and `queue_reason` with zero race and zero content leakage.
    - `modelrelay-agent` multi-active activation enforces `max_concurrent_writers == 1`, blocks concurrent writers, rejects disk edits from a `readOnly` parallel task, fails closed to capacity `1` when relay is unreachable, preserves `v3-alpha6` snapshot compatibility, and passes `roles/v3.1` upgrade + exact rollback tests.
 
-## 5. Deferred live qualification (separate approval required)
+## 5. Live qualification status
 
-NOT RUN during offline implementation:
-- Optional `128K / 2` VRAM comparison (`17` vs. `19` CPU expert layers) on physical RTX 4090.
-- Disposable live qualification window verifying concurrent Developer SSE, independent cancellation, 3rd-request queueing, Architect drain barrier, and `switch_grace_ms` against real LM Studio `2.89.0`.
-- Explicit operator binary deployment, OpenCode provider update (`131072`), and pilot project `v3.1` skill rollout between closed batches.
+- **Completed (`v3.1` -> `0.1.0`):** `128K / 2` (`19/41` CPU expert layers) live qualification and subsequent `196K / 2` Combo C (`21/41`, `mmproj` ON, `draftMtp`) production rollouts passed and are recorded in [`docs/history/v2-v3-alpha/v31-live.md`](history/v2-v3-alpha/v31-live.md) and [`STATUS.md`](../STATUS.md).
+- **Open (separate approval required):** Phase 2 live qualification of opt-in Native HTTP Cancellation (`cancel_mode: "abort"` / `http_cancel` + `wait_idle`) on real LM Studio `0.4.31+1`, including `p=2` dual-slot abort barrier verification (see [`docs/roadmap.md`](roadmap.md)).
