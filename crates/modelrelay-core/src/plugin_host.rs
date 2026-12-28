@@ -108,6 +108,10 @@ pub struct PinnedPluginInfo {
     pub manifest_sha256: String,
     pub executable_sha256: String,
     pub capabilities: Vec<String>,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub author: Option<String>,
+    pub homepage: Option<String>,
 }
 
 fn read_verified_manifest(
@@ -135,6 +139,7 @@ fn read_verified_manifest(
             .capabilities
             .iter()
             .all(|c| valid_id(c) && seen.insert(c.as_str()))
+        || !manifest.has_valid_metadata()
     {
         return Err(Error::Manifest);
     }
@@ -163,6 +168,10 @@ pub fn list_pinned_plugins(plugins_dir: &Path) -> Result<Vec<PinnedPluginInfo>> 
             manifest_sha256: pin.manifest_sha256.clone(),
             executable_sha256: pin.executable_sha256.clone(),
             capabilities: manifest.capabilities,
+            display_name: manifest.display_name,
+            description: manifest.description,
+            author: manifest.author,
+            homepage: manifest.homepage,
         });
     }
     Ok(out)
@@ -541,7 +550,7 @@ mod tests {
             plugins.join("pins.json"),
             serde_json::to_vec(&PinsFile {
                 schema: 1,
-                plugins: map,
+                plugins: map.clone(),
             })
             .unwrap(),
         )
@@ -549,6 +558,7 @@ mod tests {
 
         let listed = list_pinned_plugins(&plugins).unwrap();
         assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].display_name, None);
         assert_eq!(
             sole_plugin_with_capability(&plugins, "skill_binding").unwrap(),
             "t3-code"
@@ -567,6 +577,52 @@ mod tests {
             PluginClient::start_integration(&plugins, "lmstudio", &["settings_schema"]),
             Err(Error::Unsupported)
         ));
+
+        // Optional metadata fields round-trip when valid and fail closed when malformed.
+        fs::write(
+            &t3_manifest,
+            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code.exe","min":1,"max":1,"capabilities":["skill_binding","mcp_config"],"display_name":"Sample Host","description":"Integrates host tooling.","author":"Example","homepage":"https://example.org/host"}"#,
+        )
+        .unwrap();
+        map.get_mut("t3-code").unwrap().manifest_sha256 = executable_hash(&t3_manifest).unwrap();
+        fs::write(
+            plugins.join("pins.json"),
+            serde_json::to_vec(&PinsFile {
+                schema: 1,
+                plugins: map.clone(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let listed = list_pinned_plugins(&plugins).unwrap();
+        let host_entry = listed.iter().find(|p| p.id == "t3-code").unwrap();
+        assert_eq!(host_entry.display_name.as_deref(), Some("Sample Host"));
+        assert_eq!(
+            host_entry.description.as_deref(),
+            Some("Integrates host tooling.")
+        );
+        assert_eq!(host_entry.author.as_deref(), Some("Example"));
+        assert_eq!(
+            host_entry.homepage.as_deref(),
+            Some("https://example.org/host")
+        );
+
+        fs::write(
+            &t3_manifest,
+            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code.exe","min":1,"max":1,"capabilities":["skill_binding","mcp_config"],"homepage":"file:///C:/bad.exe"}"#,
+        )
+        .unwrap();
+        map.get_mut("t3-code").unwrap().manifest_sha256 = executable_hash(&t3_manifest).unwrap();
+        fs::write(
+            plugins.join("pins.json"),
+            serde_json::to_vec(&PinsFile {
+                schema: 1,
+                plugins: map,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(list_pinned_plugins(&plugins), Err(Error::Manifest));
 
         let _ = fs::remove_dir_all(&root);
     }

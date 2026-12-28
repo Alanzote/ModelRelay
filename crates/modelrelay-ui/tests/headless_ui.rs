@@ -270,10 +270,19 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
     state.settings.discovered_plugins = vec![
         DiscoveredPlugin {
             id: "mock-backend".into(),
+            display_name: Some("Mock Backend".into()),
+            description: Some("Synthetic local inference backend for headless UI tests.".into()),
+            author: Some("Example".into()),
+            homepage: Some("https://example.org/mock-backend".into()),
             version: Some("0.1.0".into()),
             kind: Some("backend".into()),
             executable: Some("mock-backend.exe".into()),
-            capabilities: vec!["inspect".into(), "validate".into(), "lifecycle".into()],
+            capabilities: vec![
+                "inspect".into(),
+                "validate".into(),
+                "lifecycle".into(),
+                "http_cancel".into(),
+            ],
             manifest_sha256: Some("1".repeat(64)),
             executable_sha256: Some("2".repeat(64)),
             pinned_kind: Some("backend".into()),
@@ -284,6 +293,10 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
         },
         DiscoveredPlugin {
             id: "host-platform".into(),
+            display_name: None,
+            description: None,
+            author: None,
+            homepage: None,
             version: Some("0.1.0".into()),
             kind: Some("platform".into()),
             executable: Some("host-platform.exe".into()),
@@ -666,22 +679,51 @@ fn all_modals_render_cleanly_across_min_large_and_constrained_viewports() {
     }
     state.settings.pending_integration_confirm = None;
 
-    // 7. Settings — Plugin Pin Approve & Revoke confirmation modals.
+    // 7. Settings — Plugin Pin Approve & Revoke confirmation modals (rich metadata + fallback).
     state.settings.section = SettingsSectionTab::PluginsPins;
-    state.settings.discovered_plugins = vec![DiscoveredPlugin {
-        id: "mock-backend".into(),
-        version: Some("0.1.0".into()),
-        kind: Some("backend".into()),
-        executable: Some("mock-backend.exe".into()),
-        capabilities: vec!["inspect".into(), "validate".into()],
-        manifest_sha256: Some("1".repeat(64)),
-        executable_sha256: Some("2".repeat(64)),
-        pinned_kind: None,
-        pinned_manifest_sha256: None,
-        pinned_executable_sha256: None,
-        status: PluginPinStatus::Unpinned,
-        detail: None,
-    }];
+    state.settings.discovered_plugins = vec![
+        DiscoveredPlugin {
+            id: "mock-backend".into(),
+            display_name: Some("Mock Backend".into()),
+            description: Some("Local synthetic engine for verification.".into()),
+            author: Some("ModelRelay".into()),
+            homepage: Some("https://example.org/mock-backend".into()),
+            version: Some("0.1.0".into()),
+            kind: Some("backend".into()),
+            executable: Some("mock-backend.exe".into()),
+            capabilities: vec![
+                "inspect".into(),
+                "validate".into(),
+                "lifecycle".into(),
+                "http_cancel".into(),
+            ],
+            manifest_sha256: Some("1".repeat(64)),
+            executable_sha256: Some("2".repeat(64)),
+            pinned_kind: None,
+            pinned_manifest_sha256: None,
+            pinned_executable_sha256: None,
+            status: PluginPinStatus::Unpinned,
+            detail: None,
+        },
+        DiscoveredPlugin {
+            id: "legacy-plugin".into(),
+            display_name: None,
+            description: None,
+            author: None,
+            homepage: None,
+            version: Some("0.1.0".into()),
+            kind: Some("provider".into()),
+            executable: Some("legacy.exe".into()),
+            capabilities: vec!["provider".into(), "custom_ext".into()],
+            manifest_sha256: Some("5".repeat(64)),
+            executable_sha256: Some("6".repeat(64)),
+            pinned_kind: Some("provider".into()),
+            pinned_manifest_sha256: Some("5".repeat(64)),
+            pinned_executable_sha256: Some("6".repeat(64)),
+            status: PluginPinStatus::PinnedAndVerified,
+            detail: None,
+        },
+    ];
     for is_pin in [true, false] {
         state.settings.pending_pin_confirm = Some(("mock-backend".into(), is_pin));
         for (w, h) in viewports {
@@ -962,6 +1004,10 @@ fn benchmarks_tab_renders_all_subtabs_live_progress_and_promote_preview() {
             configured_profiles: vec!["developer".into(), "reviewer".into()],
             backends: vec![BackendDiscovery {
                 id: "mock-backend".into(),
+                display_name: Some("Mock Backend".into()),
+                description: Some("Synthetic benchmark backend.".into()),
+                author: Some("ModelRelay".into()),
+                homepage: None,
                 version: "0.1.0".into(),
                 capabilities: vec!["lifecycle".into(), "raw_engine_benchmark".into()],
                 supports_raw_engine: true,

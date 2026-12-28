@@ -172,6 +172,12 @@ fn discovery_is_inert_and_rejects_duplicates_and_unsafe_manifests() {
         ("schema", json!(99)),
         ("kind", json!("unknown")),
         ("capabilities", json!(["inspect", "inspect"])),
+        ("display_name", json!("")),
+        ("display_name", json!(" bad leading")),
+        ("description", json!("line1\nline2")),
+        ("author", json!("")),
+        ("homepage", json!("file:///C:/Windows/cmd.exe")),
+        ("homepage", json!("javascript:alert(1)")),
     ] {
         s.manifest = original.clone();
         s.manifest[field] = bad;
@@ -307,4 +313,110 @@ fn failed_mutation_is_never_replayed_even_across_restart() {
         assert_eq!(fresh.probe(), Err(Error::Blocked));
         assert_eq!(s.calls().lines().filter(|m| *m == "probe").count(), 2);
     }
+}
+
+#[test]
+fn plugins_cli_lists_approves_and_revokes_inertly() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let s = Sandbox::new();
+    let plugins_dir = s.root.join("plugins");
+    // Stage under plugins/mock so directory name matches manifest.id ("mock");
+    // keep Sandbox's plugins/fixture to verify directory/id mismatch fails closed.
+    let mock_dir = plugins_dir.join("mock");
+    fs::create_dir(&mock_dir).unwrap();
+    for file in ["plugin.json", "mock-backend.exe"] {
+        fs::copy(s.dir.join(file), mock_dir.join(file)).unwrap();
+    }
+
+    // 1. Default JSON list reports metadata and Unpinned status without executing binary.
+    let list_out = Command::new(env!("CARGO_BIN_EXE_modelrelay"))
+        .args(["plugins", "--json", "--plugins-dir"])
+        .arg(&plugins_dir)
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let listed: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    let items = listed.as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let fixture_item = items.iter().find(|v| v["id"] == "fixture").unwrap();
+    assert_eq!(fixture_item["status"], "invalid_manifest");
+    let mock_item = items.iter().find(|v| v["id"] == "mock").unwrap();
+    assert_eq!(mock_item["display_name"], "Mock Backend");
+    assert_eq!(mock_item["author"], "ModelRelay");
+    assert_eq!(mock_item["status"], "unpinned");
+    assert!(!mock_dir.join("calls.txt").exists());
+
+    // 2. Human-readable list displays friendly labels and description.
+    let text_out = Command::new(env!("CARGO_BIN_EXE_modelrelay"))
+        .args(["plugins", "list", "--plugins-dir"])
+        .arg(&plugins_dir)
+        .output()
+        .unwrap();
+    assert!(text_out.status.success());
+    let stdout = String::from_utf8_lossy(&text_out.stdout);
+    assert!(stdout.contains("Mock Backend (mock) v0.1.0  [Model Backend]  [Not approved]"));
+    assert!(stdout.contains("Fast Abort (http_cancel)"));
+    assert!(!mock_dir.join("calls.txt").exists());
+
+    // 3. Declined approval leaves pins.json untouched.
+    let mut declined = Command::new(env!("CARGO_BIN_EXE_modelrelay"))
+        .args(["plugins", "approve", "mock", "--plugins-dir"])
+        .arg(&plugins_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    declined.stdin.take().unwrap().write_all(b"NO\n").unwrap();
+    assert!(!declined.wait_with_output().unwrap().status.success());
+    assert!(!plugins_dir.join("pins.json").exists());
+
+    // 4. APPLY approves and pins the plugin cleanly.
+    let mut approved = Command::new(env!("CARGO_BIN_EXE_modelrelay"))
+        .args(["plugins", "approve", "mock", "--plugins-dir"])
+        .arg(&plugins_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    approved
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"APPLY\n")
+        .unwrap();
+    let app_out = approved.wait_with_output().unwrap();
+    assert!(
+        app_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&app_out.stderr)
+    );
+    assert!(plugins_dir.join("pins.json").is_file());
+    assert!(!s.dir.join("calls.txt").exists());
+
+    // 5. Re-approving an already verified plugin is a clean no-op without stdin.
+    let noop_out = Command::new(env!("CARGO_BIN_EXE_modelrelay"))
+        .args(["plugins", "approve", "mock", "--plugins-dir"])
+        .arg(&plugins_dir)
+        .output()
+        .unwrap();
+    assert!(noop_out.status.success());
+    assert!(String::from_utf8_lossy(&noop_out.stdout).contains("already approved"));
+
+    // 6. APPLY revokes approval while leaving plugin files on disk intact.
+    let mut revoked = Command::new(env!("CARGO_BIN_EXE_modelrelay"))
+        .args(["plugins", "revoke", "mock", "--plugins-dir"])
+        .arg(&plugins_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    revoked.stdin.take().unwrap().write_all(b"APPLY\n").unwrap();
+    assert!(revoked.wait_with_output().unwrap().status.success());
+    assert!(s.dir.join("plugin.json").is_file());
+    assert!(!s.dir.join("calls.txt").exists());
 }

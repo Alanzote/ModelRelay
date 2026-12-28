@@ -389,13 +389,29 @@ pub fn run(action: Action) -> Result<(), String> {
                     disc.configured_profiles.join(", ")
                 );
                 for b in &disc.backends {
+                    let heading = match b.display_name.as_deref() {
+                        Some(name) if name != b.id => format!("{name} (`{}`)", b.id),
+                        _ => format!("`{}`", b.id),
+                    };
                     println!(
-                        "Backend `{}` v{} | raw_engine={} | caps: {}",
-                        b.id,
-                        b.version,
-                        b.supports_raw_engine,
-                        b.capabilities.join(", ")
+                        "Backend {heading} v{} | raw_engine={}",
+                        b.version, b.supports_raw_engine
                     );
+                    if let Some(ref desc) = b.description {
+                        println!("  {desc}");
+                    }
+                    let friendly_caps: Vec<String> =
+                        modelrelay_plugin_sdk::manifest::sort_capabilities_for_display(
+                            &b.capabilities,
+                        )
+                        .into_iter()
+                        .map(|c| {
+                            modelrelay_plugin_sdk::manifest::describe_capability(c)
+                                .label
+                                .into_owned()
+                        })
+                        .collect();
+                    println!("  Capabilities: {}", friendly_caps.join(", "));
                     if let Some(raw) = &b.raw_engine {
                         println!(
                             "  Runtimes ({}): {}",

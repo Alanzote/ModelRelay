@@ -114,23 +114,37 @@ fn render_step1(
                     .fill(pal.bg_inset)
                     .stroke(Stroke::new(1.0, pal.border_soft))
                     .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::symmetric(10, 7))
+                    .inner_margin(Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&p.id).monospace().strong().size(12.5));
+                        widgets::header_row(ui, |ui| {
                             ui.label(
-                                RichText::new(format!(
-                                    "({} · {})",
-                                    p.kind.as_deref().unwrap_or("plugin"),
-                                    p.capabilities.join(", ")
-                                ))
-                                .color(pal.text_muted)
-                                .size(12.0),
+                                RichText::new(p.display_title())
+                                    .color(pal.text_primary)
+                                    .strong()
+                                    .size(13.0),
                             );
+                            if let Some(kind) = p.kind.as_deref().or(p.pinned_kind.as_deref()) {
+                                widgets::plugin_kind_pill(ui, kind, pal);
+                            }
+                            let mut meta = Vec::new();
+                            if p.display_name.as_deref().is_some_and(|n| n != p.id) {
+                                meta.push(p.id.clone());
+                            }
+                            if let Some(ref ver) = p.version {
+                                meta.push(format!("v{ver}"));
+                            }
+                            if !meta.is_empty() {
+                                ui.label(
+                                    RichText::new(meta.join(" · "))
+                                        .monospace()
+                                        .color(pal.text_muted)
+                                        .size(11.0),
+                                );
+                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if p.status == PluginPinStatus::PinnedAndVerified {
-                                    widgets::status_pill(ui, "Approved", pal.running, false, pal);
+                                    widgets::status_pill(ui, "Approved", pal.running, true, pal);
                                 } else if matches!(
                                     p.status,
                                     PluginPinStatus::Unpinned | PluginPinStatus::HashMismatch
@@ -151,38 +165,55 @@ fn render_step1(
                                 }
                             });
                         });
+                        if let Some(ref desc) = p.description {
+                            ui.add_space(3.0);
+                            ui.label(RichText::new(desc).color(pal.text_secondary).size(11.5));
+                        }
+                        if !p.capabilities.is_empty() {
+                            ui.add_space(5.0);
+                            widgets::capability_chip_strip(ui, &p.capabilities, pal);
+                        }
                     });
-                ui.add_space(4.0);
+                ui.add_space(6.0);
             }
         }
 
         ui.add_space(8.0);
-        let pinned_backends: Vec<String> = plugins
+        let pinned_backends: Vec<_> = plugins
             .iter()
             .filter(|p| {
                 p.kind.as_deref() == Some("backend")
                     && p.status == PluginPinStatus::PinnedAndVerified
             })
-            .map(|p| p.id.clone())
+            .cloned()
             .collect();
         if state.setup.backend_plugin.is_empty()
             && let Some(first) = pinned_backends.first()
         {
-            state.setup.backend_plugin = first.clone();
+            state.setup.backend_plugin = first.id.clone();
         }
 
         let mut selected_backend = state.setup.backend_plugin.clone();
+        let selected_backend_label = if selected_backend.is_empty() {
+            "(approve a backend above)".to_owned()
+        } else {
+            pinned_backends
+                .iter()
+                .find(|p| p.id == selected_backend)
+                .map(|p| p.display_label_with_id())
+                .unwrap_or_else(|| selected_backend.clone())
+        };
         ui.horizontal(|ui| {
             ui.label("Backend plugin:");
             egui::ComboBox::from_id_salt("setup_backend_plugin")
-                .selected_text(if selected_backend.is_empty() {
-                    "(approve a backend above)"
-                } else {
-                    selected_backend.as_str()
-                })
+                .selected_text(selected_backend_label)
                 .show_ui(ui, |ui| {
-                    for id in &pinned_backends {
-                        ui.selectable_value(&mut selected_backend, id.clone(), id);
+                    for bp in &pinned_backends {
+                        ui.selectable_value(
+                            &mut selected_backend,
+                            bp.id.clone(),
+                            bp.display_label_with_id(),
+                        );
                     }
                 });
         });
@@ -583,11 +614,14 @@ fn render_step3(
         ui.horizontal(|ui| {
             ui.selectable_value(&mut state.setup.selected_provider, None, "Skip");
             for p in &provider_plugins {
-                ui.selectable_value(
+                let resp = ui.selectable_value(
                     &mut state.setup.selected_provider,
                     Some(p.id.clone()),
-                    &p.id,
+                    p.display_title(),
                 );
+                if let Some(ref desc) = p.description {
+                    resp.on_hover_text(desc);
+                }
             }
         });
 
@@ -607,19 +641,30 @@ fn render_step3(
                 McpOwnerChoice::StandaloneProvider(p.id.clone())
             };
             let label = if is_platform {
-                format!("{} (shared host — avoids duplicate MCP entries)", p.id)
+                format!(
+                    "{} (shared host — avoids duplicate MCP entries)",
+                    p.display_title()
+                )
             } else {
-                format!("{} (provider + MCP)", p.id)
+                format!("{} (provider + MCP)", p.display_title())
             };
-            ui.radio_value(&mut state.setup.mcp_owner, choice, label);
+            let resp = ui.radio_value(&mut state.setup.mcp_owner, choice, label);
+            if let Some(ref desc) = p.description {
+                resp.on_hover_text(desc);
+            }
         }
 
         if let McpOwnerChoice::SharedPlatform(ref host_id) = state.setup.mcp_owner {
+            let host_title = mcp_plugins
+                .iter()
+                .find(|p| p.id == *host_id)
+                .map(|p| p.display_title())
+                .unwrap_or(host_id.as_str());
             ui.add_space(6.0);
             if widgets::action_button(
                 ui,
                 Icon::Eye,
-                &format!("View {host_id} setup steps"),
+                &format!("View {host_title} setup steps"),
                 ButtonTone::Default,
                 true,
                 pal,

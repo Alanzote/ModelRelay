@@ -35,6 +35,14 @@ pub enum PluginPinStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DiscoveredPlugin {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
     pub version: Option<String>,
     pub kind: Option<String>,
     pub executable: Option<String>,
@@ -47,6 +55,22 @@ pub struct DiscoveredPlugin {
     pub status: PluginPinStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+impl DiscoveredPlugin {
+    /// Human-friendly display name if declared in `plugin.json`, otherwise falls back to `id`.
+    pub fn display_title(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.id)
+    }
+
+    /// Friendly label pairing `display_name` with the technical `id` when they differ,
+    /// e.g. `"Sample Plugin (sample)"`.
+    pub fn display_label_with_id(&self) -> String {
+        match self.display_name.as_deref() {
+            Some(name) if name != self.id => format!("{name} ({})", self.id),
+            _ => self.id.clone(),
+        }
+    }
 }
 
 fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
@@ -113,6 +137,11 @@ fn validate_manifest_inert(
     if manifest.kind == "backend" && (!seen.contains("inspect") || !seen.contains("validate")) {
         return Err("backend manifest must advertise inspect and validate".to_owned());
     }
+    if !manifest.has_valid_metadata() {
+        return Err(
+            "invalid plugin metadata (display_name, description, author, or homepage)".to_owned(),
+        );
+    }
     if !manifest
         .executable
         .strip_suffix(".exe")
@@ -165,6 +194,10 @@ pub fn scan_plugins(plugins_dir: &Path) -> OpsResult<Vec<DiscoveredPlugin>> {
         if is_reparse_or_symlink(&meta) {
             results.push(DiscoveredPlugin {
                 id: id.to_owned(),
+                display_name: None,
+                description: None,
+                author: None,
+                homepage: None,
                 version: None,
                 kind: None,
                 executable: None,
@@ -194,6 +227,10 @@ pub fn scan_plugins(plugins_dir: &Path) -> OpsResult<Vec<DiscoveredPlugin>> {
                 };
                 results.push(DiscoveredPlugin {
                     id: manifest.id,
+                    display_name: manifest.display_name,
+                    description: manifest.description,
+                    author: manifest.author,
+                    homepage: manifest.homepage,
                     version: Some(manifest.version),
                     kind: Some(manifest.kind),
                     executable: Some(manifest.executable),
@@ -210,6 +247,10 @@ pub fn scan_plugins(plugins_dir: &Path) -> OpsResult<Vec<DiscoveredPlugin>> {
             Err(reason) => {
                 results.push(DiscoveredPlugin {
                     id: id.to_owned(),
+                    display_name: None,
+                    description: None,
+                    author: None,
+                    homepage: None,
                     version: None,
                     kind: None,
                     executable: None,
@@ -230,6 +271,10 @@ pub fn scan_plugins(plugins_dir: &Path) -> OpsResult<Vec<DiscoveredPlugin>> {
         if !seen_ids.contains(id) {
             results.push(DiscoveredPlugin {
                 id: id.clone(),
+                display_name: None,
+                description: None,
+                author: None,
+                homepage: None,
                 version: None,
                 kind: None,
                 executable: None,
@@ -266,6 +311,29 @@ fn write_pins_with_backup(plugins_dir: &Path, pins: &PinsFile) -> OpsResult<()> 
 /// Inertly verify `<plugins_dir>/<plugin_id>` and pin (or re-pin) its manifest and executable
 /// SHA-256 digests in `plugins/pins.json`.
 pub fn pin_plugin(plugins_dir: &Path, plugin_id: &str) -> OpsResult<PinEntry> {
+    pin_plugin_inner(plugins_dir, plugin_id, None)
+}
+
+/// Inertly verify `<plugins_dir>/<plugin_id>` and pin its digests only if they still match
+/// the exact manifest and executable SHA-256 hashes reviewed during preview.
+pub fn pin_plugin_verified(
+    plugins_dir: &Path,
+    plugin_id: &str,
+    expected_manifest_sha256: &str,
+    expected_executable_sha256: &str,
+) -> OpsResult<PinEntry> {
+    pin_plugin_inner(
+        plugins_dir,
+        plugin_id,
+        Some((expected_manifest_sha256, expected_executable_sha256)),
+    )
+}
+
+fn pin_plugin_inner(
+    plugins_dir: &Path,
+    plugin_id: &str,
+    expected_hashes: Option<(&str, &str)>,
+) -> OpsResult<PinEntry> {
     if !valid_id(plugin_id) {
         return Err("invalid plugin id".to_owned());
     }
@@ -282,6 +350,14 @@ pub fn pin_plugin(plugins_dir: &Path, plugin_id: &str) -> OpsResult<PinEntry> {
         return Err(format!("unsafe plugin directory '{}'", plugin_id));
     }
     let (manifest, manifest_sha256, executable_sha256) = validate_manifest_inert(plugin_id, &dir)?;
+    if let Some((exp_manifest, exp_exe)) = expected_hashes
+        && (manifest_sha256 != exp_manifest || executable_sha256 != exp_exe)
+    {
+        return Err(format!(
+            "plugin '{}' files changed since preview; re-run preview before approving",
+            plugin_id
+        ));
+    }
     let entry = PinEntry {
         kind: manifest.kind,
         manifest_sha256,
@@ -339,18 +415,36 @@ mod tests {
         fs::write(t3.join("t3-code.exe"), b"fake-binary-v1").unwrap();
         fs::write(
             t3.join("plugin.json"),
-            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code.exe","min":1,"max":1,"capabilities":["skill_binding","mcp_config"]}"#,
+            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code.exe","min":1,"max":1,"capabilities":["skill_binding","mcp_config"],"display_name":"Sample Host","description":"Integrates host tools.","author":"Example","homepage":"https://example.org/host"}"#,
         )
         .unwrap();
 
-        // Initially unpinned.
+        // Initially unpinned, metadata populated.
         let list = scan_plugins(&plugins).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].status, PluginPinStatus::Unpinned);
         assert_eq!(list[0].kind.as_deref(), Some("platform"));
+        assert_eq!(list[0].display_title(), "Sample Host");
+        assert_eq!(list[0].display_label_with_id(), "Sample Host (t3-code)");
+        assert_eq!(list[0].author.as_deref(), Some("Example"));
+        assert_eq!(
+            list[0].homepage.as_deref(),
+            Some("https://example.org/host")
+        );
 
-        // Pin inertly -> PinnedAndVerified.
-        let pinned = pin_plugin(&plugins, "t3-code").unwrap();
+        // Verified pin rejects mismatched preview hashes fail-closed.
+        assert!(
+            pin_plugin_verified(&plugins, "t3-code", &"0".repeat(64), &"0".repeat(64)).is_err()
+        );
+
+        // Pin inertly with matching preview hashes -> PinnedAndVerified.
+        let pinned = pin_plugin_verified(
+            &plugins,
+            "t3-code",
+            list[0].manifest_sha256.as_deref().unwrap(),
+            list[0].executable_sha256.as_deref().unwrap(),
+        )
+        .unwrap();
         assert_eq!(pinned.kind, "platform");
         let list = scan_plugins(&plugins).unwrap();
         assert_eq!(list[0].status, PluginPinStatus::PinnedAndVerified);

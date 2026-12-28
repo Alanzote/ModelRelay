@@ -74,7 +74,7 @@ If status is unknown, run `modelrelay status` from the original executable. Mult
 
 ## Find a command
 
-Use [skills and MCP workflow](skills-and-agent.md) to install or inspect the pluggable roles with `modelrelay skills --help`, configure providers/integrations with `modelrelay provider --help` (alias `modelrelay integration`), inspect structured operator logs with `modelrelay logs --help`, and run the MCP server with `modelrelay mcp --help`. Use [local performance diagnostics](diagnostics.md) for `modelrelay diagnostics --help` (including offline `diagnostics report`). Skill and provider management work with the relay stopped.
+Use [skills and MCP workflow](skills-and-agent.md) to install or inspect the pluggable roles with `modelrelay skills --help`, configure providers/integrations with `modelrelay provider --help` (alias `modelrelay integration`), inspect or approve/revoke plugin pins with `modelrelay plugins --help` (alias `modelrelay plugin`; strictly inert — never executes plugin binaries, with preview + `APPLY` consent and TOCTOU digest re-verification), inspect structured operator logs with `modelrelay logs --help`, and run the MCP server with `modelrelay mcp --help`. Use [local performance diagnostics](diagnostics.md) for `modelrelay diagnostics --help` (including offline `diagnostics report`). Skill, plugin, and provider management work with the relay stopped.
 
 Run `modelrelay.exe` without arguments for the command list. Use `-h` for a summary, `--help` for full help and `-V` or `--version` for the package version. In PowerShell, prefix the executable with `.\` when running it from its own directory.
 

@@ -14,6 +14,10 @@ modelrelay status
 modelrelay watch
 modelrelay stop
 
+# Inspect installed plugins and approve/revoke plugin pins inertly
+modelrelay plugins
+modelrelay plugins approve lmstudio
+
 # Configure OpenCode provider + MCP or inspect T3 Code guided MCP instructions
 modelrelay provider plan opencode
 modelrelay provider install opencode

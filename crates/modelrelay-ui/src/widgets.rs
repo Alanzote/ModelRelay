@@ -1279,6 +1279,135 @@ pub fn text_diff_view(
     counts
 }
 
+/// Compact semantic pill displaying a user-friendly plugin kind (`Model Backend`, `Agent Provider`, etc.)
+/// with a plain-English hover tooltip including the raw kind identifier.
+pub fn plugin_kind_pill(ui: &mut Ui, kind: &str, pal: &Palette) {
+    let info = modelrelay_plugin_sdk::manifest::describe_plugin_kind(kind);
+    let color = match kind {
+        "backend" => pal.accent,
+        "provider" => pal.running,
+        "platform" => pal.pending,
+        _ => pal.text_secondary,
+    };
+    let font = FontId::proportional(11.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(info.label.as_ref().to_owned(), font, color);
+    let size = vec2(galley.size().x + 14.0, 20.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let fill = pal.tint(color, if pal.dark { 24 } else { 18 });
+        let stroke = pal.tint(color, if pal.dark { 88 } else { 100 });
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(3),
+            fill,
+            Stroke::new(1.0, stroke),
+            StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            pos2(rect.left() + 7.0, rect.center().y - galley.size().y * 0.5),
+            galley,
+            color,
+        );
+    }
+    resp.on_hover_ui(|ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(info.label.as_ref())
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(12.0),
+            );
+            ui.label(
+                RichText::new(format!("({})", info.id))
+                    .monospace()
+                    .color(pal.text_muted)
+                    .size(11.0),
+            );
+        });
+        ui.label(
+            RichText::new(info.summary)
+                .color(pal.text_secondary)
+                .size(11.5),
+        );
+    });
+}
+
+/// Compact tier-styled chip displaying a user-friendly plugin capability label.
+/// Hovering always reveals the plain-English description and raw capability identifier.
+pub fn capability_chip(ui: &mut Ui, cap: &str, pal: &Palette) {
+    use modelrelay_plugin_sdk::manifest::CapabilityTier;
+
+    let info = modelrelay_plugin_sdk::manifest::describe_capability(cap);
+    let (fill, stroke, text_col) = match info.tier {
+        CapabilityTier::Primary => (
+            pal.tint(pal.accent, if pal.dark { 24 } else { 18 }),
+            pal.tint(pal.accent, if pal.dark { 92 } else { 104 }),
+            pal.accent,
+        ),
+        CapabilityTier::Feature => (pal.bg_button, pal.border, pal.text_primary),
+        CapabilityTier::Mode => (
+            pal.tint(pal.pending, if pal.dark { 24 } else { 18 }),
+            pal.tint(pal.pending, if pal.dark { 92 } else { 108 }),
+            pal.pending,
+        ),
+        CapabilityTier::Core => (pal.bg_inset, pal.border_soft, pal.text_muted),
+    };
+    let font = FontId::proportional(11.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(info.label.as_ref().to_owned(), font, text_col);
+    let size = vec2(galley.size().x + 14.0, 20.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(3),
+            fill,
+            Stroke::new(1.0, stroke),
+            StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            pos2(rect.left() + 7.0, rect.center().y - galley.size().y * 0.5),
+            galley,
+            text_col,
+        );
+    }
+    resp.on_hover_ui(|ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(info.label.as_ref())
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(12.0),
+            );
+            ui.label(
+                RichText::new(cap)
+                    .monospace()
+                    .color(pal.text_muted)
+                    .size(11.0),
+            );
+        });
+        ui.label(
+            RichText::new(info.summary)
+                .color(pal.text_secondary)
+                .size(11.5),
+        );
+    });
+}
+
+/// Wrapped strip of all capabilities stably sorted by salience (`Primary -> Feature -> Mode -> Core`).
+pub fn capability_chip_strip(ui: &mut Ui, capabilities: &[String], pal: &Palette) {
+    let sorted = modelrelay_plugin_sdk::manifest::sort_capabilities_for_display(capabilities);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+        for cap in sorted {
+            capability_chip(ui, cap, pal);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

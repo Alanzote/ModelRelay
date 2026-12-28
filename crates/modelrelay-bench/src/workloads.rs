@@ -59,6 +59,14 @@ pub struct RunProgress {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BackendDiscovery {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
     pub version: String,
     pub capabilities: Vec<String>,
     pub supports_raw_engine: bool,
@@ -123,6 +131,10 @@ pub fn discover_environment(
         }
         backends.push(BackendDiscovery {
             id: info.id,
+            display_name: info.display_name,
+            description: info.description,
+            author: info.author,
+            homepage: info.homepage,
             version: info.version,
             capabilities: info.capabilities,
             supports_raw_engine: supports_raw,

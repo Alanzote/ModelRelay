@@ -1,5 +1,18 @@
 {
-  "schema": 1, "host": 1, "kind": "platform", "id": "t3-code", "version": "0.1.0",
-  "executable": "t3-code.exe", "min": 1, "max": 1,
-  "capabilities": ["skill_binding", "mcp_config"]
+  "schema": 1,
+  "host": 1,
+  "kind": "platform",
+  "id": "t3-code",
+  "version": "0.1.0",
+  "display_name": "T3 Code",
+  "description": "Provides T3 Code subagent delegation role skill bindings and guided MCP server setup instructions.",
+  "author": "ModelRelay",
+  "homepage": "https://github.com/Alanzote/ModelRelay/tree/main/plugins/t3-code",
+  "executable": "t3-code.exe",
+  "min": 1,
+  "max": 1,
+  "capabilities": [
+    "skill_binding",
+    "mcp_config"
+  ]
 }

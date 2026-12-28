@@ -1,5 +1,26 @@
 # ModelRelay status
 
+## Plugin Metadata, User-Friendly Capabilities Display & `modelrelay plugins` CLI | 2026-12-28
+
+Added backward-compatible, tamper-evident plugin metadata (`display_name`, `description`, `author`, `homepage`) to `plugin.json` (`schema: 1`), a shared vendor-neutral kind/capability descriptor catalog in `modelrelay-plugin-sdk`, upgraded Terminal OLED plugin cards and friendly selectors across `modelrelay-ui`, full CLI parity via `modelrelay plugins` (`list` | `approve` | `revoke`), and upgraded `modelrelay benchmark discover` output (zero new Cargo dependencies, zero vendor hardcoding in core/ops/CLI/UI):
+
+- **SDK contracts, validation & descriptors ([`crates/modelrelay-plugin-sdk/src/manifest.rs`](crates/modelrelay-plugin-sdk/src/manifest.rs)):**
+  - Extended `PluginManifest` (`schema: 1`) with optional `display_name` (≤ 80 chars), `description` (≤ 300 chars), `author` (≤ 80 chars), and `homepage` (≤ 256 ASCII chars, strictly `http://` or `https://` with valid host and no embedded credentials), plus `has_valid_metadata()` and `display_title()`.
+  - Added vendor-neutral `describe_plugin_kind`, `describe_capability` (`CapabilityTier::{Primary, Feature, Mode, Core}`), and `sort_capabilities_for_display` with automatic `Title Case` fallback for unknown third-party kinds/capabilities.
+- **Core, ops, benchmark plumbing & manifests ([`crates/modelrelay-core/src/{config,plugin_host}.rs`](crates/modelrelay-core/src/), [`crates/modelrelay-ops/src/plugins.rs`](crates/modelrelay-ops/src/plugins.rs), [`crates/modelrelay-bench/src/workloads.rs`](crates/modelrelay-bench/src/workloads.rs), [`plugins/`](plugins/), [`tests/fixtures/mock-backend/`](tests/fixtures/mock-backend/)):**
+  - Unified `modelrelay-core::config` onto `PluginManifest` and enforced `has_valid_metadata()` fail-closed across `config.rs`, `plugin_host.rs`, and `modelrelay-ops::plugins`.
+  - Plumbed optional metadata through `PinnedPluginInfo`, `DiscoveredPlugin` (with `display_title()` and `display_label_with_id()`), and `BackendDiscovery`, and added TOCTOU-checked `pin_plugin_verified` in `modelrelay-ops::plugins`.
+  - Populated `display_name`, `description`, `author`, and `homepage` across all 7 first-party and fixture manifests (`lmstudio-backend`, `observer`, `fixture`, `opencode-provider`, `t3-code`, `mock-backend`, `bench-plugin`).
+- **Tray UI & CLI ([`crates/modelrelay-ui/src/{widgets.rs,views/{settings,setup,projects}.rs}`](crates/modelrelay-ui/src/), [`crates/modelrelay-cli/src/{plugins,cli,main,benchmark}.rs`](crates/modelrelay-cli/src/)):**
+  - Added `plugin_kind_pill`, `capability_chip`, and `capability_chip_strip` in `widgets.rs` (all capabilities displayed sorted by tier with plain-English hover tooltips and raw capability IDs).
+  - Replaced the 6-column table in **Settings → Plugins & Pins** with structured Terminal OLED plugin cards (display name, type badge, `id · vX.Y.Z`, author, description, wrapped capability chips, copyable SHA-256 footer, validated clickable `Homepage` link) and upgraded the **Approve / Revoke** modal, **Settings** (Backend & Desktop, Integrations), **Setup** (Steps 1 & 3), and **Projects** (Add Project drawer & binding migration pills).
+  - Added `modelrelay plugins` (alias `plugin`) with `list` (default, `--json`), `approve` (alias `pin`, preview + `APPLY` + TOCTOU digest check), and `revoke` (alias `unpin`, preview + `APPLY`), and upgraded `modelrelay benchmark discover` text + `--json` output.
+- **Directly measured offline & isolated live verification:**
+  - Full `./tools/test.ps1` passed (`cargo fmt --check`, strict `cargo clippy --locked --offline --all-targets -- -D warnings` with 0 warnings, all 5 Cargo manifests including `modelrelay-plugin-sdk` `10/10`, `modelrelay-core` `25/25` + `7/7`, `modelrelay-ops` `13/13` + `2/2`, `modelrelay-bench` `6/6`, `modelrelay-ui` `13/13` incl. `ui_crate_contains_zero_vendor_hardcoding` + `6/6` `headless_ui`, `modelrelay-cli` `4/4` + `10/10` `acceptance`, zero-GUI CLI check, `./tools/version.ps1 -Check`, PE resources, and all **14** offline Python suites). `git diff --check` clean.
+  - Live non-destructive verification: read-only `modelrelay plugins --plugins-dir local/operator/plugins` verified clean legacy-manifest fallback (`lmstudio`, `opencode`, `t3-code`); disposable `local/verify-plugin-info/` staging (cleaned up afterward) verified `plugins approve`, `plugins`, `benchmark discover` (RTX 4090 `24,564 MiB`, `17` runtimes, `3` local models, `Backend LM Studio (lmstudio) v0.1.0`), and `plugins revoke`.
+- **NOT RUN:**
+  - Production deployment to `local/operator/` (left untouched awaiting explicit deployment approval) and interactive desktop Tray UI screenshot walkthrough.
+
 ## Hardware-Agnostic Benchmark Module (`modelrelay benchmark`) — Phases 1–5 Complete, Live GPU Parity Verified, Legacy Retired & Deployed (`f5c9323`, `95fd6f8`) | 2026-12-28
 
 Implemented, live-qualified, and deployed to `local/operator/` the hardware-agnostic, vendor-neutral **`modelrelay benchmark`** module (zero new Cargo crates, zero GUI dependencies on `modelrelay.exe`):

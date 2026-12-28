@@ -163,6 +163,19 @@ Promote previews config diffs and requires typing APPLY to confirm."
         #[command(subcommand)]
         action: crate::provider::Action,
     },
+    /// Inspect installed plugins and approve or revoke plugin pins without executing binaries
+    #[command(
+        alias = "plugin",
+        after_long_help = r"Examples:
+  modelrelay plugins
+  modelrelay plugins list --json
+  modelrelay plugins approve lmstudio
+  modelrelay plugins revoke lmstudio
+
+Listing and previews are strictly inert (no plugin binary is ever executed).
+Approve and revoke require typing APPLY to update plugins/pins.json."
+    )]
+    Plugins(crate::plugins::CommandArgs),
     /// Manage optional per-user login companion startup (reversible, no admin elevation)
     #[command(
         alias = "startup",
@@ -389,5 +402,38 @@ mod tests {
         assert!(
             Cli::try_parse_from(["modelrelay", "autostart", "install", "--delay", "301"]).is_err()
         );
+    }
+
+    #[test]
+    fn plugins_cli_supports_default_list_approve_and_revoke_aliases() {
+        let default_list = Cli::try_parse_from(["modelrelay", "plugins", "--json"]).unwrap();
+        assert!(matches!(
+            default_list.command,
+            Some(Command::Plugins(ref args)) if args.action.is_none() && args.json
+        ));
+
+        let approve = Cli::try_parse_from([
+            "modelrelay",
+            "plugin",
+            "pin",
+            "sample-backend",
+            "--plugins-dir",
+            "C:\\Plugins",
+        ])
+        .unwrap();
+        assert!(matches!(
+            approve.command,
+            Some(Command::Plugins(ref args))
+                if matches!(args.action, Some(crate::plugins::Action::Approve { ref plugin }) if plugin == "sample-backend")
+                    && args.plugins_dir.as_deref() == Some(std::path::Path::new("C:\\Plugins"))
+        ));
+
+        let revoke =
+            Cli::try_parse_from(["modelrelay", "plugins", "unpin", "sample-backend"]).unwrap();
+        assert!(matches!(
+            revoke.command,
+            Some(Command::Plugins(ref args))
+                if matches!(args.action, Some(crate::plugins::Action::Revoke { ref plugin }) if plugin == "sample-backend")
+        ));
     }
 }

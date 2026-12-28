@@ -1,6 +1,7 @@
 mod autostart;
 mod benchmark;
 mod cli;
+mod plugins;
 mod project;
 mod provider;
 mod skills;
@@ -349,6 +350,12 @@ fn run(command: Command) -> Result<(), Error> {
         Command::Provider { action } => {
             return provider::run(action).map_err(|error| {
                 eprintln!("Provider blocked: {error}");
+                Error::Cancelled
+            });
+        }
+        Command::Plugins(args) => {
+            return plugins::run(args).map_err(|error| {
+                eprintln!("Plugins blocked: {error}");
                 Error::Cancelled
             });
         }

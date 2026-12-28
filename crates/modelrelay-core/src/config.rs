@@ -69,19 +69,7 @@ pub(crate) fn pin_image(path: &Path, expected: &str) -> Result<File> {
     Ok(guard)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Manifest {
-    pub id: String,
-    pub version: String,
-    schema: u32,
-    kind: String,
-    executable: String,
-    host: u32,
-    min: u32,
-    max: u32,
-    pub capabilities: Vec<String>,
-}
+pub(crate) use modelrelay_plugin_sdk::manifest::PluginManifest as Manifest;
 pub(crate) struct Plugin {
     pub manifest: Manifest,
     pub path: PathBuf,
@@ -157,6 +145,7 @@ pub(crate) fn registry_from_dir(plugins: &Path, backend_only: bool) -> Result<Re
             || m.min != 1
             || m.max < 1
             || !valid_caps
+            || !m.has_valid_metadata()
         {
             return Err(Error::Manifest);
         }

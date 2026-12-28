@@ -27,7 +27,7 @@ pub fn render_projects(
     actions: &mut Vec<UiAction>,
 ) {
     let drawer_open = state.projects.is_add_drawer_open();
-    let binding_plugins: Vec<String> = state
+    let binding_plugins: Vec<_> = state
         .settings
         .discovered_plugins
         .iter()
@@ -35,9 +35,9 @@ pub fn render_projects(
             p.status == PluginPinStatus::PinnedAndVerified
                 && p.capabilities.iter().any(|c| c == "skill_binding")
         })
-        .map(|p| p.id.clone())
+        .cloned()
         .collect();
-    let layout_plugins: Vec<String> = state
+    let layout_plugins: Vec<_> = state
         .settings
         .discovered_plugins
         .iter()
@@ -45,7 +45,7 @@ pub fn render_projects(
             p.status == PluginPinStatus::PinnedAndVerified
                 && p.capabilities.iter().any(|c| c == "skills_layout")
         })
-        .map(|p| p.id.clone())
+        .cloned()
         .collect();
 
     // Header row: fixed-height single-line title + actions, full-width subtitle below (never overlaps).
@@ -101,12 +101,12 @@ pub fn render_projects(
         if state.projects.add_binding.is_empty()
             && let Some(first) = binding_plugins.first()
         {
-            state.projects.add_binding = first.clone();
+            state.projects.add_binding = first.id.clone();
         }
         if state.projects.add_provider.is_empty()
             && let Some(first) = layout_plugins.first()
         {
-            state.projects.add_provider = first.clone();
+            state.projects.add_provider = first.id.clone();
         }
 
         widgets::card(ui, pal, |ui| {
@@ -147,39 +147,57 @@ pub fn render_projects(
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                let binding_label = if state.projects.add_binding.is_empty() {
+                    "(auto)".to_owned()
+                } else {
+                    binding_plugins
+                        .iter()
+                        .find(|p| p.id == state.projects.add_binding)
+                        .map(|p| p.display_label_with_id())
+                        .unwrap_or_else(|| state.projects.add_binding.clone())
+                };
                 ui.label("Skill binding:");
                 egui::ComboBox::from_id_salt("projects_add_binding")
-                    .selected_text(if state.projects.add_binding.is_empty() {
-                        "(auto)"
-                    } else {
-                        state.projects.add_binding.as_str()
-                    })
+                    .selected_text(binding_label)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut state.projects.add_binding,
                             String::new(),
                             "(auto)",
                         );
-                        for id in &binding_plugins {
-                            ui.selectable_value(&mut state.projects.add_binding, id.clone(), id);
+                        for p in &binding_plugins {
+                            ui.selectable_value(
+                                &mut state.projects.add_binding,
+                                p.id.clone(),
+                                p.display_label_with_id(),
+                            );
                         }
                     });
                 ui.add_space(8.0);
+                let layout_label = if state.projects.add_provider.is_empty() {
+                    "(auto)".to_owned()
+                } else {
+                    layout_plugins
+                        .iter()
+                        .find(|p| p.id == state.projects.add_provider)
+                        .map(|p| p.display_label_with_id())
+                        .unwrap_or_else(|| state.projects.add_provider.clone())
+                };
                 ui.label("Layout:");
                 egui::ComboBox::from_id_salt("projects_add_provider")
-                    .selected_text(if state.projects.add_provider.is_empty() {
-                        "(auto)"
-                    } else {
-                        state.projects.add_provider.as_str()
-                    })
+                    .selected_text(layout_label)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut state.projects.add_provider,
                             String::new(),
                             "(auto)",
                         );
-                        for id in &layout_plugins {
-                            ui.selectable_value(&mut state.projects.add_provider, id.clone(), id);
+                        for p in &layout_plugins {
+                            ui.selectable_value(
+                                &mut state.projects.add_provider,
+                                p.id.clone(),
+                                p.display_label_with_id(),
+                            );
                         }
                     });
                 ui.add_space(8.0);
@@ -257,13 +275,16 @@ pub fn render_projects(
                 SkillDriftState::UpToDate | SkillDriftState::Uninstalled
             );
             let replacement_binding = proj.binding.as_deref().and_then(|cur| {
-                if !binding_plugins.is_empty() && !binding_plugins.iter().any(|id| id == cur) {
+                if !binding_plugins.is_empty() && !binding_plugins.iter().any(|p| p.id == cur) {
                     binding_plugins.first().cloned()
                 } else {
                     None
                 }
             });
-            let effective_binding = replacement_binding.clone().or_else(|| proj.binding.clone());
+            let effective_binding = replacement_binding
+                .as_ref()
+                .map(|p| p.id.clone())
+                .or_else(|| proj.binding.clone());
             let outdated = proj.drift_state == SkillDriftState::UpToDate
                 && (proj.installed_version.as_deref() != Some(AVAILABLE_VERSION)
                     || replacement_binding.is_some());
@@ -302,7 +323,7 @@ pub fn render_projects(
                     if let Some(ref next_b) = replacement_binding {
                         widgets::status_pill(
                             ui,
-                            &format!("Binding -> {next_b}"),
+                            &format!("Binding -> {}", next_b.display_title()),
                             pal.pending,
                             false,
                             pal,

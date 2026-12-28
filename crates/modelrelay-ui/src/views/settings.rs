@@ -1151,16 +1151,25 @@ fn render_backend_desktop(
             cols[0].vertical(|ui| {
                 widgets::field_label(ui, "BACKEND PLUGIN", pal);
                 let mut selected = state.settings.backend_plugin.clone();
+                let selected_label = if selected.is_empty() {
+                    "(none approved)".to_owned()
+                } else {
+                    backend_plugins
+                        .iter()
+                        .find(|p| p.id == selected)
+                        .map(|p| p.display_label_with_id())
+                        .unwrap_or_else(|| selected.clone())
+                };
                 egui::ComboBox::from_id_salt("settings_backend_plugin")
-                    .selected_text(if selected.is_empty() {
-                        "(none approved)"
-                    } else {
-                        selected.as_str()
-                    })
+                    .selected_text(selected_label)
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
                         for bp in &backend_plugins {
-                            ui.selectable_value(&mut selected, bp.id.clone(), &bp.id);
+                            ui.selectable_value(
+                                &mut selected,
+                                bp.id.clone(),
+                                bp.display_label_with_id(),
+                            );
                         }
                     });
                 if selected != state.settings.backend_plugin {
@@ -1177,6 +1186,14 @@ fn render_backend_desktop(
                     actions.push(UiAction::Enqueue(WorkerCommand::LoadBackendSchema {
                         plugin_id: selected,
                     }));
+                }
+                if let Some(desc) = backend_plugins
+                    .iter()
+                    .find(|p| p.id == state.settings.backend_plugin)
+                    .and_then(|p| p.description.as_deref())
+                {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(desc).color(pal.text_muted).size(11.5));
                 }
             });
             cols[1].vertical(|ui| {
@@ -2099,7 +2116,7 @@ fn render_integrations(
             );
             if let Some(ref sel) = selected_plugin {
                 ui.add_space(6.0);
-                widgets::status_pill(ui, &sel.id, pal.accent, false, pal);
+                widgets::status_pill(ui, sel.display_title(), pal.accent, false, pal);
             }
         });
         ui.label(
@@ -2123,14 +2140,22 @@ fn render_integrations(
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         for p in &provider_plugins {
-                            if widgets::chip_tab(
+                            let resp = widgets::chip_tab(
                                 ui,
-                                &p.id,
+                                p.display_title(),
                                 state.settings.selected_integration == p.id,
                                 pal,
-                            )
-                            .clicked()
-                            {
+                            );
+                            let resp = if let Some(ref desc) = p.description {
+                                resp.on_hover_text(format!(
+                                    "{} ({})\n{desc}",
+                                    p.display_title(),
+                                    p.id
+                                ))
+                            } else {
+                                resp.on_hover_text(&p.id)
+                            };
+                            if resp.clicked() {
                                 state.settings.selected_integration = p.id.clone();
                                 state.settings.integration_preview = None;
                             }
@@ -2149,14 +2174,22 @@ fn render_integrations(
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         for p in &mcp_plugins {
-                            if widgets::chip_tab(
+                            let resp = widgets::chip_tab(
                                 ui,
-                                &p.id,
+                                p.display_title(),
                                 state.settings.selected_integration == p.id,
                                 pal,
-                            )
-                            .clicked()
-                            {
+                            );
+                            let resp = if let Some(ref desc) = p.description {
+                                resp.on_hover_text(format!(
+                                    "{} ({})\n{desc}",
+                                    p.display_title(),
+                                    p.id
+                                ))
+                            } else {
+                                resp.on_hover_text(&p.id)
+                            };
+                            if resp.clicked() {
                                 state.settings.selected_integration = p.id.clone();
                                 state.settings.integration_preview = None;
                             }
@@ -2181,20 +2214,24 @@ fn render_integrations(
             if let Some(ref sel) = selected_plugin {
                 ui.add_space(6.0);
                 if let Some(ref kind) = sel.kind {
-                    widgets::status_pill(ui, kind, pal.text_muted, false, pal);
+                    widgets::plugin_kind_pill(ui, kind, pal);
                 }
                 if let Some(ref ver) = sel.version {
                     widgets::status_pill(ui, &format!("v{ver}"), pal.text_muted, false, pal);
                 }
             }
         });
-        ui.label(
-            RichText::new(
-                "Configure delivery scope, relay endpoint URL, and optional path overrides before previewing or applying.",
-            )
-            .color(pal.text_muted)
-            .size(12.0),
-        );
+        if let Some(ref desc) = selected_plugin.as_ref().and_then(|s| s.description.clone()) {
+            ui.label(RichText::new(desc).color(pal.text_secondary).size(12.0));
+        } else {
+            ui.label(
+                RichText::new(
+                    "Configure delivery scope, relay endpoint URL, and optional path overrides before previewing or applying.",
+                )
+                .color(pal.text_muted)
+                .size(12.0),
+            );
+        }
         ui.add_space(8.0);
 
         Frame::new()
@@ -2453,22 +2490,74 @@ fn render_plugins_pins(
         ui.add_space(6.0);
     }
 
+    let list = state.settings.discovered_plugins.clone();
+    let approved_count = list
+        .iter()
+        .filter(|p| p.status == PluginPinStatus::PinnedAndVerified)
+        .count();
+    let issue_count = list
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.status,
+                PluginPinStatus::HashMismatch
+                    | PluginPinStatus::Missing
+                    | PluginPinStatus::InvalidManifest
+            )
+        })
+        .count();
+    let unpinned_count = list
+        .iter()
+        .filter(|p| p.status == PluginPinStatus::Unpinned)
+        .count();
+
     widgets::card(ui, pal, |ui| {
-        ui.label(
-            RichText::new("Installed Plugins")
-                .color(pal.text_primary)
-                .strong()
-                .size(14.0),
-        );
+        widgets::header_row(ui, |ui| {
+            ui.label(
+                RichText::new("Installed Plugins")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(14.5),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if issue_count > 0 {
+                    widgets::status_pill(
+                        ui,
+                        &format!("{issue_count} needs attention"),
+                        pal.error,
+                        true,
+                        pal,
+                    );
+                }
+                if unpinned_count > 0 {
+                    widgets::status_pill(
+                        ui,
+                        &format!("{unpinned_count} unapproved"),
+                        pal.pending,
+                        false,
+                        pal,
+                    );
+                }
+                if !list.is_empty() {
+                    widgets::status_pill(
+                        ui,
+                        &format!("{approved_count} approved"),
+                        pal.running,
+                        approved_count > 0,
+                        pal,
+                    );
+                }
+            });
+        });
         ui.label(
             RichText::new(
-                "Review and approve each plugin before ModelRelay allows it to run. Unapproved plugins are never executed.",
+                "Review and approve each plugin before ModelRelay allows it to run. Unapproved plugins are never executed. Hover any capability badge for details.",
             )
             .color(pal.text_muted)
             .size(12.0),
         );
-        ui.add_space(8.0);
-        let list = state.settings.discovered_plugins.clone();
+        ui.add_space(10.0);
+
         if list.is_empty() {
             ui.label(
                 RichText::new("No plugins found under plugins/.")
@@ -2476,138 +2565,204 @@ fn render_plugins_pins(
                     .size(12.0),
             );
         } else {
-            let weights = [0.15, 0.10, 0.25, 0.16, 0.15, 0.19];
-            widgets::table_frame(ui, pal, |ui, full_w| {
-                widgets::table_row_frame(ui, full_w, true, false, pal, |ui, inner_w| {
-                    let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
-                    for (idx, hdr) in ["Plugin", "Type", "Capabilities", "Status", "Digest"]
-                        .iter()
-                        .enumerate()
-                    {
-                        widgets::table_cell(ui, cols[idx], |ui| {
+            for (idx, p) in list.into_iter().enumerate() {
+                if idx > 0 {
+                    ui.add_space(8.0);
+                }
+                let (st_lbl, st_col, st_dot) = match p.status {
+                    PluginPinStatus::PinnedAndVerified => ("Approved", pal.running, true),
+                    PluginPinStatus::Unpinned => ("Not approved", pal.stopped, false),
+                    PluginPinStatus::HashMismatch => ("Changed", pal.error, true),
+                    PluginPinStatus::Missing => ("Missing", pal.error, true),
+                    PluginPinStatus::InvalidManifest => ("Invalid", pal.error, true),
+                };
+                let has_problem = matches!(
+                    p.status,
+                    PluginPinStatus::HashMismatch
+                        | PluginPinStatus::Missing
+                        | PluginPinStatus::InvalidManifest
+                );
+                let frame_stroke = if has_problem {
+                    pal.tint(pal.error, if pal.dark { 105 } else { 130 })
+                } else {
+                    pal.border
+                };
+
+                Frame::new()
+                    .fill(pal.bg_canvas)
+                    .stroke(Stroke::new(1.0, frame_stroke))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+
+                        // Header row: Display Name + Type pill + ID/version/author on left; status + action on right.
+                        widgets::header_row(ui, |ui| {
                             ui.label(
-                                RichText::new(*hdr)
-                                    .color(pal.text_muted)
+                                RichText::new(p.display_title())
+                                    .color(pal.text_primary)
                                     .strong()
-                                    .size(12.0),
+                                    .size(13.5),
                             );
-                        });
-                    }
-                    widgets::table_cell_right(ui, cols[5], |ui| {
-                        ui.label(
-                            RichText::new("Action")
-                                .color(pal.text_muted)
-                                .strong()
-                                .size(12.0),
-                        );
-                    });
-                });
-                for (row_idx, p) in list.into_iter().enumerate() {
-                    widgets::table_row_frame(
-                        ui,
-                        full_w,
-                        false,
-                        row_idx % 2 == 1,
-                        pal,
-                        |ui, inner_w| {
-                            let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
-                            widgets::table_cell(ui, cols[0], |ui| {
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 1.0;
-                                    ui.label(RichText::new(&p.id).monospace().strong().size(12.5));
-                                    if let Some(ref ver) = p.version {
-                                        ui.label(
-                                            RichText::new(format!("v{ver}"))
-                                                .monospace()
-                                                .color(pal.text_muted)
-                                                .size(10.5),
-                                        );
+                            if let Some(kind) = p.kind.as_deref().or(p.pinned_kind.as_deref()) {
+                                widgets::plugin_kind_pill(ui, kind, pal);
+                            }
+                            let mut meta_parts = Vec::new();
+                            if p.display_name.as_deref().is_some_and(|n| n != p.id) {
+                                meta_parts.push(p.id.clone());
+                            }
+                            if let Some(ref ver) = p.version {
+                                meta_parts.push(format!("v{ver}"));
+                            }
+                            if !meta_parts.is_empty() {
+                                ui.label(
+                                    RichText::new(meta_parts.join(" · "))
+                                        .monospace()
+                                        .color(pal.text_muted)
+                                        .size(11.5),
+                                );
+                            }
+                            if let Some(ref author) = p.author {
+                                ui.label(
+                                    RichText::new(format!("by {author}"))
+                                        .color(pal.text_muted)
+                                        .size(11.5),
+                                );
+                            }
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                match p.status {
+                                    PluginPinStatus::Unpinned | PluginPinStatus::HashMismatch => {
+                                        let lbl = if p.status == PluginPinStatus::HashMismatch {
+                                            "Re-approve…"
+                                        } else {
+                                            "Approve…"
+                                        };
+                                        if widgets::action_button(
+                                            ui,
+                                            Icon::Shield,
+                                            lbl,
+                                            ButtonTone::Primary,
+                                            true,
+                                            pal,
+                                        )
+                                        .clicked()
+                                        {
+                                            state.settings.pending_pin_confirm =
+                                                Some((p.id.clone(), true));
+                                        }
                                     }
+                                    PluginPinStatus::PinnedAndVerified
+                                    | PluginPinStatus::Missing => {
+                                        if widgets::action_button(
+                                            ui,
+                                            Icon::Close,
+                                            "Revoke…",
+                                            ButtonTone::Default,
+                                            true,
+                                            pal,
+                                        )
+                                        .clicked()
+                                        {
+                                            state.settings.pending_pin_confirm =
+                                                Some((p.id.clone(), false));
+                                        }
+                                    }
+                                    PluginPinStatus::InvalidManifest => {}
+                                }
+                                widgets::status_pill(ui, st_lbl, st_col, st_dot, pal);
+                            });
+                        });
+
+                        // Description or problem callout.
+                        if let Some(ref detail) = p.detail {
+                            ui.add_space(4.0);
+                            Frame::new()
+                                .fill(pal.tint(pal.error, 16))
+                                .stroke(Stroke::new(1.0, pal.tint(pal.error, 90)))
+                                .corner_radius(CornerRadius::same(3))
+                                .inner_margin(Margin::symmetric(8, 5))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(RichText::new(detail).color(pal.error).size(11.5));
                                 });
-                            });
-                            widgets::table_cell(ui, cols[1], |ui| {
-                                ui.label(
-                                    RichText::new(p.kind.as_deref().unwrap_or("-")).size(12.5),
-                                );
-                            });
-                            widgets::table_cell(ui, cols[2], |ui| {
-                                ui.label(
-                                    RichText::new(p.capabilities.join(", "))
-                                        .color(pal.text_secondary)
-                                        .size(12.0),
-                                );
-                            });
-                            let (st_lbl, st_col) = match p.status {
-                                PluginPinStatus::PinnedAndVerified => ("Approved", pal.running),
-                                PluginPinStatus::Unpinned => ("Not approved", pal.stopped),
-                                PluginPinStatus::HashMismatch => ("Changed", pal.error),
-                                PluginPinStatus::Missing => ("Missing", pal.error),
-                                PluginPinStatus::InvalidManifest => ("Invalid", pal.error),
-                            };
-                            widgets::table_cell(ui, cols[3], |ui| {
-                                widgets::status_pill(ui, st_lbl, st_col, false, pal);
-                            });
-                            widgets::table_cell(ui, cols[4], |ui| {
-                                ui.label(
-                                    RichText::new(
-                                        p.executable_sha256
-                                            .as_deref()
-                                            .map(|h| format!("{}…", &h[..10.min(h.len())]))
-                                            .unwrap_or_else(|| "-".into()),
-                                    )
-                                    .monospace()
+                        }
+                        if let Some(ref desc) = p.description {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(desc).color(pal.text_secondary).size(12.0));
+                        } else if !matches!(
+                            p.status,
+                            PluginPinStatus::InvalidManifest | PluginPinStatus::Missing
+                        ) {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("No description provided by plugin manifest.")
                                     .color(pal.text_muted)
                                     .size(11.5),
-                                );
-                            });
-                            widgets::table_cell_right(ui, cols[5], |ui| match p.status {
-                                PluginPinStatus::Unpinned | PluginPinStatus::HashMismatch => {
-                                    let lbl = if p.status == PluginPinStatus::HashMismatch {
-                                        "Re-approve…"
-                                    } else {
-                                        "Approve…"
-                                    };
-                                    if widgets::action_button(
-                                        ui,
-                                        Icon::Shield,
-                                        lbl,
-                                        ButtonTone::Primary,
-                                        true,
-                                        pal,
-                                    )
-                                    .clicked()
-                                    {
-                                        state.settings.pending_pin_confirm =
-                                            Some((p.id.clone(), true));
-                                    }
-                                }
-                                PluginPinStatus::PinnedAndVerified | PluginPinStatus::Missing => {
-                                    if widgets::action_button(
-                                        ui,
-                                        Icon::Close,
-                                        "Revoke…",
-                                        ButtonTone::Default,
-                                        true,
-                                        pal,
-                                    )
-                                    .clicked()
-                                    {
-                                        state.settings.pending_pin_confirm =
-                                            Some((p.id.clone(), false));
-                                    }
-                                }
-                                PluginPinStatus::InvalidManifest => {
+                            );
+                        }
+
+                        // User-friendly capability chips sorted by salience.
+                        if !p.capabilities.is_empty() {
+                            ui.add_space(7.0);
+                            widgets::capability_chip_strip(ui, &p.capabilities, pal);
+                        }
+
+                        // Technical footer strip: binary, SHA-256 digest (copyable), optional homepage link.
+                        let has_footer = p.executable.is_some()
+                            || p.executable_sha256.is_some()
+                            || p.homepage.is_some();
+                        if has_footer {
+                            ui.add_space(7.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if let Some(ref exe) = p.executable {
                                     ui.label(
-                                        RichText::new(p.detail.as_deref().unwrap_or("invalid"))
-                                            .color(pal.error)
-                                            .size(11.5),
+                                        RichText::new(exe)
+                                            .monospace()
+                                            .color(pal.text_muted)
+                                            .size(11.0),
                                     );
                                 }
+                                if let Some(ref sha) = p.executable_sha256 {
+                                    let short = &sha[..12.min(sha.len())];
+                                    let tip = match p.manifest_sha256.as_deref() {
+                                        Some(msha) => format!(
+                                            "Binary SHA-256:\n{sha}\n\nManifest SHA-256:\n{msha}"
+                                        ),
+                                        None => format!("Binary SHA-256:\n{sha}"),
+                                    };
+                                    ui.label(
+                                        RichText::new(format!("sha256:{short}…"))
+                                            .monospace()
+                                            .color(pal.text_muted)
+                                            .size(11.0),
+                                    )
+                                    .on_hover_text(tip);
+                                    if widgets::icon_button(
+                                        ui,
+                                        Icon::Copy,
+                                        "Copy binary SHA-256",
+                                        true,
+                                        20.0,
+                                        pal,
+                                    )
+                                    .clicked()
+                                    {
+                                        ui.ctx().copy_text(sha.clone());
+                                    }
+                                }
+                                if let Some(ref url) = p.homepage {
+                                    ui.hyperlink_to(
+                                        RichText::new("Homepage").color(pal.accent).size(11.5),
+                                        url,
+                                    )
+                                    .on_hover_text(url);
+                                }
                             });
-                        },
-                    );
-                }
-            });
+                        }
+                    });
+            }
         }
     });
 }
@@ -3472,28 +3627,71 @@ fn render_pin_confirm_modal(
         tone,
         pal,
         |ui, layout, close| {
+            let badge_label = plugin
+                .as_ref()
+                .map(|p| p.display_title().to_owned())
+                .unwrap_or_else(|| pid.clone());
             widgets::modal_header(ui, title, tone, pal, close, |ui| {
                 ui.add_space(6.0);
-                widgets::status_pill(ui, &pid, tone.title_color(pal), false, pal);
+                widgets::status_pill(ui, &badge_label, tone.title_color(pal), false, pal);
+                if let Some(ref p) = plugin
+                    && let Some(ref ver) = p.version
+                {
+                    ui.label(
+                        RichText::new(format!("{} · v{ver}", p.id))
+                            .monospace()
+                            .color(pal.text_muted)
+                            .size(11.5),
+                    );
+                }
             });
             ui.add_space(6.0);
 
-            let body_h = layout.scroll_height(220.0, 120.0, 300.0);
+            let body_h = layout.scroll_height(220.0, 140.0, 340.0);
             widgets::modal_scroll_body(ui, "settings_pin_modal_scroll", body_h, |ui| {
                 if let Some(ref p) = plugin {
                     widgets::card(ui, pal, |ui| {
+                        if let Some(ref desc) = p.description {
+                            ui.label(RichText::new(desc).color(pal.text_secondary).size(12.0));
+                            ui.add_space(8.0);
+                        }
                         Grid::new("settings_pin_meta_grid")
                             .num_columns(2)
                             .spacing([12.0, 6.0])
                             .show(ui, |ui| {
-                                ui.label(RichText::new("Kind").color(pal.text_muted).size(12.0));
-                                ui.label(
-                                    RichText::new(p.kind.as_deref().unwrap_or("unknown"))
-                                        .monospace()
-                                        .color(pal.text_primary)
-                                        .size(12.0),
-                                );
+                                ui.label(RichText::new("Type").color(pal.text_muted).size(12.0));
+                                if let Some(kind) = p.kind.as_deref().or(p.pinned_kind.as_deref()) {
+                                    widgets::plugin_kind_pill(ui, kind, pal);
+                                } else {
+                                    ui.label(
+                                        RichText::new("unknown")
+                                            .monospace()
+                                            .color(pal.text_primary)
+                                            .size(12.0),
+                                    );
+                                }
                                 ui.end_row();
+
+                                if let Some(ref author) = p.author {
+                                    ui.label(
+                                        RichText::new("Author").color(pal.text_muted).size(12.0),
+                                    );
+                                    ui.label(
+                                        RichText::new(author).color(pal.text_primary).size(12.0),
+                                    );
+                                    ui.end_row();
+                                }
+
+                                if let Some(ref url) = p.homepage {
+                                    ui.label(
+                                        RichText::new("Homepage").color(pal.text_muted).size(12.0),
+                                    );
+                                    ui.hyperlink_to(
+                                        RichText::new(url).color(pal.accent).size(11.5),
+                                        url,
+                                    );
+                                    ui.end_row();
+                                }
 
                                 if let Some(ref exe) = p.executable {
                                     ui.label(
@@ -3503,20 +3701,6 @@ fn render_pin_confirm_modal(
                                         RichText::new(exe)
                                             .monospace()
                                             .color(pal.text_primary)
-                                            .size(12.0),
-                                    );
-                                    ui.end_row();
-                                }
-
-                                if !p.capabilities.is_empty() {
-                                    ui.label(
-                                        RichText::new("Capabilities")
-                                            .color(pal.text_muted)
-                                            .size(12.0),
-                                    );
-                                    ui.label(
-                                        RichText::new(p.capabilities.join(", "))
-                                            .color(pal.text_secondary)
                                             .size(12.0),
                                     );
                                     ui.end_row();
@@ -3533,10 +3717,33 @@ fn render_pin_confirm_modal(
                                             .monospace()
                                             .color(pal.text_secondary)
                                             .size(11.5),
+                                    )
+                                    .on_hover_text(sha);
+                                    ui.end_row();
+                                }
+
+                                if let Some(ref msha) = p.manifest_sha256 {
+                                    ui.label(
+                                        RichText::new("Manifest SHA-256")
+                                            .color(pal.text_muted)
+                                            .size(12.0),
                                     );
+                                    ui.label(
+                                        RichText::new(format!("{}…", &msha[..20.min(msha.len())]))
+                                            .monospace()
+                                            .color(pal.text_secondary)
+                                            .size(11.5),
+                                    )
+                                    .on_hover_text(msha);
                                     ui.end_row();
                                 }
                             });
+
+                        if !p.capabilities.is_empty() {
+                            ui.add_space(8.0);
+                            widgets::field_label(ui, "CAPABILITIES", pal);
+                            widgets::capability_chip_strip(ui, &p.capabilities, pal);
+                        }
                     });
                     ui.add_space(8.0);
                 }
