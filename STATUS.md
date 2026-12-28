@@ -1,8 +1,8 @@
 # ModelRelay status
 
-## Plugin Metadata, User-Friendly Capabilities Display & `modelrelay plugins` CLI | 2026-12-28
+## Plugin Metadata, User-Friendly Capabilities Display & `modelrelay plugins` CLI (`3384b0e`) | 2026-12-28
 
-Added backward-compatible, tamper-evident plugin metadata (`display_name`, `description`, `author`, `homepage`) to `plugin.json` (`schema: 1`), a shared vendor-neutral kind/capability descriptor catalog in `modelrelay-plugin-sdk`, upgraded Terminal OLED plugin cards and friendly selectors across `modelrelay-ui`, full CLI parity via `modelrelay plugins` (`list` | `approve` | `revoke`), and upgraded `modelrelay benchmark discover` output (zero new Cargo dependencies, zero vendor hardcoding in core/ops/CLI/UI):
+Added backward-compatible, tamper-evident plugin metadata (`display_name`, `description`, `author`, `homepage`) to `plugin.json` (`schema: 1`), a shared vendor-neutral kind/capability descriptor catalog in `modelrelay-plugin-sdk`, upgraded Terminal OLED plugin cards and friendly selectors across `modelrelay-ui`, full CLI parity via `modelrelay plugins` (`list` | `approve` | `revoke`), and upgraded `modelrelay benchmark discover` output (zero new Cargo dependencies, zero vendor hardcoding in core/ops/CLI/UI), then **deployed `0.1.0+g3384b0e` to `local/operator/`**:
 
 - **SDK contracts, validation & descriptors ([`crates/modelrelay-plugin-sdk/src/manifest.rs`](crates/modelrelay-plugin-sdk/src/manifest.rs)):**
   - Extended `PluginManifest` (`schema: 1`) with optional `display_name` (≤ 80 chars), `description` (≤ 300 chars), `author` (≤ 80 chars), and `homepage` (≤ 256 ASCII chars, strictly `http://` or `https://` with valid host and no embedded credentials), plus `has_valid_metadata()` and `display_title()`.
@@ -17,9 +17,13 @@ Added backward-compatible, tamper-evident plugin metadata (`display_name`, `desc
   - Added `modelrelay plugins` (alias `plugin`) with `list` (default, `--json`), `approve` (alias `pin`, preview + `APPLY` + TOCTOU digest check), and `revoke` (alias `unpin`, preview + `APPLY`), and upgraded `modelrelay benchmark discover` text + `--json` output.
 - **Directly measured offline & isolated live verification:**
   - Full `./tools/test.ps1` passed (`cargo fmt --check`, strict `cargo clippy --locked --offline --all-targets -- -D warnings` with 0 warnings, all 5 Cargo manifests including `modelrelay-plugin-sdk` `10/10`, `modelrelay-core` `25/25` + `7/7`, `modelrelay-ops` `13/13` + `2/2`, `modelrelay-bench` `6/6`, `modelrelay-ui` `13/13` incl. `ui_crate_contains_zero_vendor_hardcoding` + `6/6` `headless_ui`, `modelrelay-cli` `4/4` + `10/10` `acceptance`, zero-GUI CLI check, `./tools/version.ps1 -Check`, PE resources, and all **14** offline Python suites). `git diff --check` clean.
-  - Live non-destructive verification: read-only `modelrelay plugins --plugins-dir local/operator/plugins` verified clean legacy-manifest fallback (`lmstudio`, `opencode`, `t3-code`); disposable `local/verify-plugin-info/` staging (cleaned up afterward) verified `plugins approve`, `plugins`, `benchmark discover` (RTX 4090 `24,564 MiB`, `17` runtimes, `3` local models, `Backend LM Studio (lmstudio) v0.1.0`), and `plugins revoke`.
+  - Isolated live verification confirmed clean legacy-manifest fallback on `local/operator/plugins` prior to deploy and full `approve` / `list` / `benchmark discover` / `revoke` flow on a disposable staging directory (cleaned up afterward).
+- **Directly measured live production deployment (`2026-12-28`, `0.1.0+g3384b0e`):**
+  - Confirmed zero running `modelrelay` / `modelrelay-tray` processes, backed up replaced files to ignored `local/backup-before-3384b0e-20261228/`, and deployed locked release `modelrelay.exe` (`B880AF14...`), `modelrelay-tray.exe` (`48572652...`), and updated `plugin.json` manifests for `lmstudio` (`6aeac38d...`), `opencode` (`92ce3fe2...`), and `t3-code` (`a8068245...`) while leaving `config/relay.json` (`3aaa1ebe...`), `config/pins.json`, and all plugin executables untouched.
+  - Re-approved all 3 updated manifests in `local/operator/plugins/pins.json` via `.\local\operator\modelrelay.exe plugins approve <id>`.
+  - Verified `./tests/offline/windows_resources.ps1 -Directory local/operator` (CLI, tray 5×7 icons, 3 first-party plugins), `.\local\operator\modelrelay.exe --version` (`modelrelay 0.1.0+g3384b0e`), `.\local\operator\modelrelay.exe plugins` (`3 installed: 3 approved`, friendly names/types/descriptions/capabilities), `.\local\operator\modelrelay.exe doctor` (exit `0`), `.\local\operator\modelrelay.exe benchmark discover` (RTX 4090 `24,564 MiB`, `17` runtimes, `3` local models, `Backend LM Studio (lmstudio) v0.1.0`), and `.\local\operator\modelrelay.exe provider status opencode` (`State: managed`, `Tx: 4`).
 - **NOT RUN:**
-  - Production deployment to `local/operator/` (left untouched awaiting explicit deployment approval) and interactive desktop Tray UI screenshot walkthrough.
+  - Interactive Windows desktop Tray UI walkthrough (`local/operator/modelrelay-tray.exe` ready to launch from your desktop session).
 
 ## Hardware-Agnostic Benchmark Module (`modelrelay benchmark`) — Phases 1–5 Complete, Live GPU Parity Verified, Legacy Retired & Deployed (`f5c9323`, `95fd6f8`) | 2026-12-28
 
