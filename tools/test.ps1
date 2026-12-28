@@ -11,7 +11,6 @@ Optional switches enable additional test tiers:
   -Tray       Include interactive Windows tray menu acceptance (implies -Desktop)
   -Lifetime   Include Windows job breakaway lifetime suite (implies -Desktop)
   -OpenCode   Run opt-in OpenCode binary suites in tests/opencode/
-  -Benchmarks Run offline benchmark harness tests in benchmarks/tests/
   -SkipBuild  Skip Cargo check/clippy/test/build steps when iterating on Python tests
 #>
 [CmdletBinding()]
@@ -20,7 +19,6 @@ param(
     [switch] $Tray,
     [switch] $Lifetime,
     [switch] $OpenCode,
-    [switch] $Benchmarks,
     [switch] $SkipBuild
 )
 
@@ -113,11 +111,6 @@ try {
     )
     foreach ($suite in $offlineSuites) {
         Invoke-PythonSuite $suite
-    }
-
-    if ($Benchmarks) {
-        Invoke-PythonSuite 'benchmarks/tests/prefill_offline.py'
-        Invoke-PythonSuite 'benchmarks/tests/parallel_compare_offline.py'
     }
 
     if ($OpenCode) {

@@ -328,10 +328,16 @@ fn write_frame(output: &mut impl Write, val: &Value) -> io::Result<()> {
 }
 
 fn fault_mode() -> String {
-    fs::read_to_string("fault.txt")
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
+    if let Ok(s) = fs::read_to_string("fault.txt") {
+        return s.trim().to_owned();
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && let Ok(s) = fs::read_to_string(dir.join("fault.txt"))
+    {
+        return s.trim().to_owned();
+    }
+    String::new()
 }
 
 fn main() -> io::Result<()> {

@@ -47,18 +47,15 @@ modelrelay benchmark promote <run-id> --profile developer
 - **VRAM / WDDM spill guardrail:** Uses `modelrelay-monitor` (native NVML + CPU/RAM on Windows with zero `nvidia-smi` subprocesses; degrades cleanly on non-NVIDIA/headless hosts). Candidates falling below configurable free VRAM headroom (default `>= 1,024 MiB` or `5%` total VRAM) or exhibiting sustained PCIe RX traffic alongside a decode cliff are tagged `spill_risk` and excluded from automatic promotion recommendations.
 - **Transactional promotion (`promote`):** Routes updates through `modelrelay-ops::config_mgr` (backend `validate` RPC, unified diff preview, linked route `input_limit`/`output_cap` validation, stopped-relay guard, explicit `APPLY` / 2-click UI confirmation, timestamped backup, and 1-step rollback), surfacing a non-destructive advisory if managed provider configs (e.g., `opencode`) should be refreshed with `modelrelay provider update`.
 
-## Relationship to `modelrelay diagnostics` & Legacy Harnesses
+## Relationship to `modelrelay diagnostics`
 
 - Use **`modelrelay diagnostics`** ([`docs/diagnostics.md`](diagnostics.md)) to observe real agent traffic on a running relay.
 - Use **`modelrelay benchmark`** to tune hardware profiles, compare engine runtimes, verify switches, or run repeatable agentic suites.
-- Legacy machine-specific Python harnesses ([`benchmarks/prefill.py`](../benchmarks/prefill.py), [`benchmarks/parallel_compare.py`](../benchmarks/parallel_compare.py)) remain intact until Phase 5 live GPU parity validation passes under separate explicit approval.
+- The legacy machine-specific Python harnesses (`benchmarks/prefill.py` and `benchmarks/parallel_compare.py`) were retired after live RTX 4090 / LM Studio `0.4.31+1` / `llama.cpp 2.90.0` parity verification passed; [`benchmarks/taskboard/`](../benchmarks/taskboard/README.md) remains as the first wired declarative agentic suite (`benchmark-suite.json`).
 
 ## Offline Verification
 
 ```powershell
-# Full workspace + plugin + offline acceptance suite (includes tests/offline/benchmark_cli.py)
+# Full workspace + plugin + offline acceptance suite (includes modelrelay-bench tests and tests/offline/benchmark_cli.py)
 ./tools/test.ps1
-
-# Legacy Python harness offline tests (preserved until Phase 5 retirement)
-./tools/test.ps1 -Benchmarks -SkipBuild
 ```

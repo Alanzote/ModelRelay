@@ -230,6 +230,7 @@ impl PluginClient {
             plugin_id,
             KindPolicy::Exact(expected_kind),
             required_caps,
+            None,
         )
     }
 
@@ -245,6 +246,7 @@ impl PluginClient {
             plugin_id,
             KindPolicy::NonBackend,
             required_caps,
+            None,
         )
     }
 
@@ -260,6 +262,25 @@ impl PluginClient {
             plugin_id,
             KindPolicy::Exact("backend"),
             required_caps,
+            None,
+        )
+    }
+
+    /// Start a pinned `backend` plugin with an explicit isolated working directory (so
+    /// per-session journals like `native.history` stay inside the caller's run directory
+    /// and never collide in `plugins/<id>/`).
+    pub fn start_backend_in_dir(
+        plugins_dir: &Path,
+        plugin_id: &str,
+        work_dir: &Path,
+        required_caps: &[&str],
+    ) -> Result<Self> {
+        Self::start_with_policy(
+            plugins_dir,
+            plugin_id,
+            KindPolicy::Exact("backend"),
+            required_caps,
+            Some(work_dir),
         )
     }
 
@@ -268,6 +289,7 @@ impl PluginClient {
         plugin_id: &str,
         policy: KindPolicy<'_>,
         required_caps: &[&str],
+        work_dir: Option<&Path>,
     ) -> Result<Self> {
         if !valid_id(plugin_id) {
             return Err(Error::Config);
@@ -292,7 +314,7 @@ impl PluginClient {
         }
         let _guard = pin_image(&exe_path, &pin.executable_sha256)?;
         let mut cmd = Command::new(&exe_path);
-        cmd.current_dir(&dir)
+        cmd.current_dir(work_dir.unwrap_or(&dir))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

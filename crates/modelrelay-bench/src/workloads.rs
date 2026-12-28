@@ -251,7 +251,7 @@ pub async fn execute_plan(
         }
         _ => match spec.engine {
             EngineMode::RawEngine => {
-                run_raw_engine_suite(install_dir, spec, plan, &mut ctx).await?
+                run_raw_engine_suite(install_dir, spec, plan, loaded_cfg, &mut ctx).await?
             }
             EngineMode::BackendLifecycle => {
                 run_backend_lifecycle_suite(install_dir, spec, plan, loaded_cfg, &mut ctx).await?
@@ -298,6 +298,7 @@ async fn run_raw_engine_suite(
     install_dir: &Path,
     spec: &BenchSpec,
     plan: &BenchPlan,
+    loaded_cfg: Option<&LoadedOperatorConfig>,
     ctx: &mut RunCtx<'_>,
 ) -> Result<Vec<CandidateSummary>, String> {
     let plugins_dir = install_dir.join("plugins");
@@ -310,7 +311,7 @@ async fn run_raw_engine_suite(
         ctx.emit("starting_raw_engine", idx + 1, &cand.label, Some(0));
         let hw_start = ctx.sampler.cursor();
 
-        let plugin_id = resolve_backend_plugin_and_endpoint(&cand.backend_id, None)?.0;
+        let plugin_id = resolve_backend_plugin_and_endpoint(&cand.backend_id, loaded_cfg)?.0;
         let mut client = PluginClient::start_backend_query(
             &plugins_dir,
             &plugin_id,
@@ -411,9 +412,16 @@ async fn run_backend_lifecycle_suite(
         format!("backend `{first_backend}` endpoint not found in config/relay.json")
     })?;
 
-    let mut client =
-        PluginClient::start_backend_query(&plugins_dir, &plugin_id, &["validate", "lifecycle"])
-            .map_err(|e| format!("failed to start backend plugin `{plugin_id}`: {e:?}"))?;
+    let work_dir = ctx.run_dir.join("plugin-work");
+    std::fs::create_dir_all(&work_dir)
+        .map_err(|e| format!("failed creating plugin work dir: {e}"))?;
+    let mut client = PluginClient::start_backend_in_dir(
+        &plugins_dir,
+        &plugin_id,
+        &work_dir,
+        &["validate", "lifecycle"],
+    )
+    .map_err(|e| format!("failed to start backend plugin `{plugin_id}`: {e:?}"))?;
 
     // Validate all candidates upfront.
     for cand in &plan.candidates {
@@ -558,9 +566,16 @@ async fn run_switch_suite(
         format!("backend `{first_backend}` endpoint not found in config/relay.json")
     })?;
 
-    let mut client =
-        PluginClient::start_backend_query(&plugins_dir, &plugin_id, &["validate", "lifecycle"])
-            .map_err(|e| format!("failed to start backend plugin `{plugin_id}`: {e:?}"))?;
+    let work_dir = ctx.run_dir.join("plugin-work");
+    std::fs::create_dir_all(&work_dir)
+        .map_err(|e| format!("failed creating plugin work dir: {e}"))?;
+    let mut client = PluginClient::start_backend_in_dir(
+        &plugins_dir,
+        &plugin_id,
+        &work_dir,
+        &["validate", "lifecycle"],
+    )
+    .map_err(|e| format!("failed to start backend plugin `{plugin_id}`: {e:?}"))?;
 
     for cand in &plan.candidates {
         let raw_settings = RawValue::from_string(
