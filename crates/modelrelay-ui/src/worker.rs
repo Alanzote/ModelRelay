@@ -10,7 +10,7 @@ use crate::state::{
 use modelrelay_bench::{
     CancelToken, EngineMode, agentic::run_agentic_suite, apply_promote_plan, build_plan,
     build_promote_plan, check_preflight, compare_runs, discover_environment, execute_plan,
-    list_runs, load_summary, resolve_run_summary_path,
+    list_runs, load_summary, resolve_run_summary_path, set_baseline,
 };
 use modelrelay_core::{
     Error, Result,
@@ -795,15 +795,23 @@ async fn handle_sync_command(
             })();
             WorkerEvent::BenchmarkCompared(result)
         }
+        WorkerCommand::SetBenchmarkBaseline { name, run_ref } => {
+            let result = set_baseline(install_dir, &name, &run_ref)
+                .map(|_| format!("Tagged `{run_ref}` as baseline `{name}`."));
+            WorkerEvent::BenchmarkBaselineUpdated(result)
+        }
         WorkerCommand::PlanBenchmarkPromote { run_ref, options } => {
             let result = (|| {
                 let p = resolve_run_summary_path(install_dir, &run_ref)?;
                 let sum = load_summary(&p)?;
                 let plan = build_promote_plan(install_dir, &sum, &options)?;
                 Ok(BenchmarkPromotePreviewState {
+                    run_id: sum.run_id,
                     candidate_label: plan.candidate.label,
                     target_profile: plan.target_profile,
                     diff_summary: plan.diff_summary,
+                    previous_relay_json: plan.config_plan.previous_relay.map(|d| d.text),
+                    proposed_relay_json: Some(plan.config_plan.proposed_relay.text),
                     advisories: plan.advisories,
                     is_noop: plan.config_plan.is_noop,
                     options,

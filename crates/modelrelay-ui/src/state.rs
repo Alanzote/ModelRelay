@@ -95,9 +95,12 @@ pub struct BenchmarkPreviewState {
 
 #[derive(Clone, Debug)]
 pub struct BenchmarkPromotePreviewState {
+    pub run_id: String,
     pub candidate_label: String,
     pub target_profile: String,
     pub diff_summary: Vec<String>,
+    pub previous_relay_json: Option<String>,
+    pub proposed_relay_json: Option<String>,
     pub advisories: Vec<PromoteAdvisory>,
     pub is_noop: bool,
     pub options: PromoteOptions,
@@ -115,6 +118,8 @@ pub struct BenchmarksState {
     pub suite: WorkloadSuite,
     pub rank_goal: RankGoal,
     pub profiles_text: String,
+    pub selected_runtime: String,
+    pub selected_model: String,
     pub contexts_text: String,
     pub slots_text: String,
     pub axes_text: String,
@@ -124,6 +129,7 @@ pub struct BenchmarksState {
     pub live_progress: Option<RunProgress>,
     pub selected_run_id: Option<String>,
     pub selected_summary: Option<RunSummary>,
+    pub baseline_name_input: String,
     pub compare_baseline: String,
     pub compare_candidate: String,
     pub compare_report: Option<CompareReport>,
@@ -152,6 +158,8 @@ impl Default for BenchmarksState {
             suite: WorkloadSuite::Quick,
             rank_goal: RankGoal::Balanced,
             profiles_text: String::new(),
+            selected_runtime: String::new(),
+            selected_model: String::new(),
             contexts_text: String::new(),
             slots_text: String::new(),
             axes_text: String::new(),
@@ -161,6 +169,7 @@ impl Default for BenchmarksState {
             live_progress: None,
             selected_run_id: None,
             selected_summary: None,
+            baseline_name_input: String::new(),
             compare_baseline: String::new(),
             compare_candidate: String::new(),
             compare_report: None,
@@ -1327,6 +1336,10 @@ pub enum WorkerCommand {
         candidate: String,
         tolerance_pct: Option<f64>,
     },
+    SetBenchmarkBaseline {
+        name: String,
+        run_ref: String,
+    },
     PlanBenchmarkPromote {
         run_ref: String,
         options: PromoteOptions,
@@ -1463,6 +1476,7 @@ pub enum WorkerEvent {
     BenchmarkFinished(Result<(PathBuf, RunSummary), String>),
     BenchmarkSummaryLoaded(Result<RunSummary, String>),
     BenchmarkCompared(Result<CompareReport, String>),
+    BenchmarkBaselineUpdated(Result<String, String>),
     BenchmarkPromotePlanned(Result<BenchmarkPromotePreviewState, String>),
     BenchmarkPromoteApplied(Result<String, String>),
     AgenticProgressUpdate(AgenticProgress),
@@ -2566,6 +2580,26 @@ impl AppState {
                         {
                             self.benchmarks.promote_target_profile = first.clone();
                         }
+                        if self.benchmarks.selected_runtime.is_empty()
+                            && let Some(rt) = d
+                                .backends
+                                .iter()
+                                .filter_map(|b| b.raw_engine.as_ref())
+                                .flat_map(|r| r.runtimes.iter())
+                                .last()
+                        {
+                            self.benchmarks.selected_runtime = rt.id.clone();
+                        }
+                        if self.benchmarks.selected_model.is_empty()
+                            && let Some(m) = d
+                                .backends
+                                .iter()
+                                .filter_map(|b| b.raw_engine.as_ref())
+                                .flat_map(|r| r.models.iter())
+                                .next()
+                        {
+                            self.benchmarks.selected_model = m.id.clone();
+                        }
                         self.benchmarks.discovery = Some(d);
                     }
                     Err(e) => {
@@ -2636,6 +2670,16 @@ impl AppState {
                 }
                 Err(e) => {
                     self.benchmarks.compare_report = None;
+                    self.benchmarks.notice = Some((false, e));
+                }
+            },
+            WorkerEvent::BenchmarkBaselineUpdated(res) => match res {
+                Ok(msg) => {
+                    self.benchmarks.baseline_name_input.clear();
+                    self.benchmarks.notice = Some((true, msg));
+                    followup.push(WorkerCommand::LoadBenchmarksData);
+                }
+                Err(e) => {
                     self.benchmarks.notice = Some((false, e));
                 }
             },

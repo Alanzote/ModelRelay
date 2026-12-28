@@ -901,6 +901,14 @@ fn login_companion_settings_card_and_modal_render_across_states() {
 
 #[test]
 fn benchmarks_tab_renders_all_subtabs_live_progress_and_promote_preview() {
+    use modelrelay_bench::{
+        BackendDiscovery, BenchMode, BenchPlan, BenchSpec, CandidateStatus, CandidateSummary,
+        EngineMode, EnvironmentDiscovery, PlannedCandidate, PreflightCheck, PreflightReport,
+        RunIndexEntry, RunProgress, RunSummary, SpillPolicy, WorkloadSuite,
+        compare::{CandidateDiff, CompareReport, MetricDelta},
+        monitor::HardwareAgg,
+    };
+
     let ctx = egui::Context::default();
     let mut state = AppState::new(
         PathBuf::from("C:\\BenchInstall"),
@@ -912,30 +920,245 @@ fn benchmarks_tab_renders_all_subtabs_live_progress_and_promote_preview() {
     state.pending = None;
     state.active_tab = Tab::Benchmarks;
 
-    state.apply_worker_event(WorkerEvent::BenchmarkProgress(
-        modelrelay_bench::RunProgress {
-            run_id: "sweep-1".into(),
-            stage: "quick_16k".into(),
-            candidate_index: 1,
-            candidate_total: 2,
-            candidate_label: "dev-128k-p2".into(),
-            completed_trials: 2,
-            estimated_trials: 6,
-            load_pct: Some(100),
-            vram_used_mib: Some(21_000.0),
-            vram_total_mib: Some(24_564.0),
-            gpu_pct: Some(98),
-        },
-    ));
-    assert!(state.benchmarks.running);
-    run_headless_frame(&ctx, &mut state);
+    let run_at_viewport = |state: &mut AppState, width: f32, height: f32| {
+        let dark = theme::apply_theme(&ctx, state.prefs.theme, state.os_dark);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(width, height),
+            )),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let _ = ctx.run(raw.clone(), |ctx| {
+                let _ = render_main_window(ctx, state, dark, &MockPicker);
+            });
+        }
+    };
 
+    let viewports = [
+        (720.0, 520.0),
+        (960.0, 680.0),
+        (1280.0, 860.0),
+        (640.0, 420.0),
+    ];
+
+    let sample_host = serde_json::from_value(serde_json::json!({
+        "os": "windows",
+        "arch": "x86_64",
+        "cpu_logical_cores": 16,
+        "ram_total_bytes": 68_719_476_736_u64,
+        "gpu_index": 0,
+        "gpu_name": "Mock Accelerator",
+        "gpu_driver": "560.00",
+        "gpu_vram_total_bytes": 25_769_803_776_u64
+    }))
+    .expect("host info");
+
+    // Populate discovery, plan preview, and live progress on Run & Sweep.
+    state.apply_worker_event(WorkerEvent::BenchmarksDataLoaded {
+        discovery: Ok(EnvironmentDiscovery {
+            host: sample_host,
+            configured_profiles: vec!["developer".into(), "reviewer".into()],
+            backends: vec![BackendDiscovery {
+                id: "mock-backend".into(),
+                version: "0.1.0".into(),
+                capabilities: vec!["lifecycle".into(), "raw_engine_benchmark".into()],
+                supports_raw_engine: true,
+                settings_schema: None,
+                raw_engine: Some(modelrelay_plugin_sdk::backend::RawEngineDiscoverReply {
+                    runtimes: vec![modelrelay_plugin_sdk::backend::RawEngineRuntimeInfo {
+                        id: "rt-1".into(),
+                        version: "1.0.0".into(),
+                        variant: "gpu".into(),
+                        build: "1".into(),
+                        exe_sha256: "a".repeat(64),
+                        exact_token_eval: true,
+                    }],
+                    models: vec![modelrelay_plugin_sdk::backend::RawEngineModelInfo {
+                        id: "local-model-a".into(),
+                        display_name: "local-model-a".into(),
+                        primary_path: "local-model-a.gguf".into(),
+                        shard_count: 1,
+                        total_bytes: 8 * 1024 * 1024 * 1024,
+                        mmproj_path: None,
+                        model_sha256_prefix: None,
+                    }],
+                    sweepable_keys: vec!["engine.flag".into()],
+                }),
+            }],
+        }),
+        runs: Ok(vec![
+            RunIndexEntry {
+                run_id: "20261228T120000Z-sweep-a".into(),
+                path: PathBuf::from("benchmarks/20261228T120000Z-sweep-a"),
+                created_unix_s: 1_766_923_200,
+                mode: BenchMode::Sweep,
+                engine: EngineMode::RawEngine,
+                completed: true,
+                cancelled: false,
+                candidate_count: 2,
+                baseline_names: vec!["default".into()],
+            },
+            RunIndexEntry {
+                run_id: "20261228T130000Z-sweep-b".into(),
+                path: PathBuf::from("benchmarks/20261228T130000Z-sweep-b"),
+                created_unix_s: 1_766_926_800,
+                mode: BenchMode::Sweep,
+                engine: EngineMode::RawEngine,
+                completed: true,
+                cancelled: false,
+                candidate_count: 2,
+                baseline_names: Vec::new(),
+            },
+        ]),
+    });
+    state.benchmarks.mode = BenchMode::Sweep;
+    state.benchmarks.engine = EngineMode::RawEngine;
+    state.benchmarks.notice = Some((true, "Baseline 'default' saved.".into()));
+    state.benchmarks.preview = Some(modelrelay_ui::state::BenchmarkPreviewState {
+        spec: BenchSpec::default(),
+        plan: BenchPlan {
+            schema: 1,
+            plan_sha256: "a".repeat(64),
+            mode: BenchMode::Sweep,
+            engine: EngineMode::RawEngine,
+            suite: WorkloadSuite::Quick,
+            rounds: 1,
+            output_tokens: 256,
+            prefill_sizes: vec![4096, 16384],
+            spill_policy: SpillPolicy::default(),
+            candidates: vec![PlannedCandidate {
+                id: "c1".into(),
+                label: "developer-ctx131072-p2".into(),
+                base_profile: Some("developer".into()),
+                backend_id: "local".into(),
+                runtime_id: Some("rt-1".into()),
+                model: "local-model-a".into(),
+                context: 131_072,
+                max_parallel: 2,
+                unified_kv_cache: true,
+                settings: serde_json::json!({}),
+                overrides: BTreeMap::new(),
+            }],
+            estimated_trials: 4,
+        },
+        preflight: PreflightReport {
+            ok: true,
+            checks: vec![PreflightCheck {
+                name: "relay_stopped".into(),
+                ok: true,
+                detail: "Relay is stopped and exclusive hardware access is verified.".into(),
+            }],
+        },
+    });
+    state.apply_worker_event(WorkerEvent::BenchmarkProgress(RunProgress {
+        run_id: "sweep-1".into(),
+        stage: "quick_16k".into(),
+        candidate_index: 1,
+        candidate_total: 2,
+        candidate_label: "dev-128k-p2".into(),
+        completed_trials: 2,
+        estimated_trials: 6,
+        load_pct: Some(100),
+        vram_used_mib: Some(21_000.0),
+        vram_total_mib: Some(24_564.0),
+        gpu_pct: Some(98),
+    }));
+    assert!(state.benchmarks.running);
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+
+    // History & Compare with selected summary, A/B comparison, and centered Promote modal.
+    state.benchmarks.running = false;
     state.benchmarks.section = modelrelay_ui::state::BenchmarksSectionTab::HistoryCompare;
+    state.benchmarks.selected_run_id = Some("20261228T120000Z-sweep-a".into());
+    state.benchmarks.selected_summary = Some(RunSummary {
+        schema: 1,
+        run_id: "20261228T120000Z-sweep-a".into(),
+        relay_version: "0.1.0".into(),
+        created_unix_s: 1_766_923_200,
+        mode: BenchMode::Sweep,
+        engine: EngineMode::RawEngine,
+        suite: WorkloadSuite::Quick,
+        plan_sha256: "a".repeat(64),
+        completed: true,
+        cancelled: false,
+        duration_s: 90.0,
+        host: state
+            .benchmarks
+            .discovery
+            .as_ref()
+            .expect("discovery")
+            .host
+            .clone(),
+        candidates: vec![CandidateSummary {
+            id: "c1".into(),
+            label: "developer-ctx131072-p2".into(),
+            status: CandidateStatus::Pass,
+            status_reasons: Vec::new(),
+            base_profile: Some("developer".into()),
+            backend_id: "local".into(),
+            runtime_id: Some("rt-1".into()),
+            model: "local-model-a".into(),
+            context: 131_072,
+            max_parallel: 2,
+            unified_kv_cache: true,
+            settings: serde_json::json!({}),
+            trials_completed: 2,
+            trials_failed: 0,
+            load_ms: Some(4_200),
+            median_ttft_ms: Some(320.0),
+            median_prefill_tps: Some(2_450.0),
+            median_decode_tps: Some(74.2),
+            median_output_per_wall_s: Some(62.8),
+            median_switch_ms: None,
+            hardware: HardwareAgg {
+                min_free_vram_mib: Some(2_400.0),
+                peak_vram_mib: Some(22_164.0),
+                ..HardwareAgg::default()
+            },
+            verified_modules: Vec::new(),
+            rank_score: Some(0.95),
+        }],
+        agentic: None,
+    });
+    state.benchmarks.compare_baseline = "20261228T120000Z-sweep-a".into();
+    state.benchmarks.compare_candidate = "20261228T130000Z-sweep-b".into();
+    let delta = |b: f64, c: f64, pct: f64| MetricDelta {
+        baseline: Some(b),
+        candidate: Some(c),
+        delta: Some(c - b),
+        delta_pct: Some(pct),
+    };
+    state.benchmarks.compare_report = Some(CompareReport {
+        baseline_run_id: "20261228T120000Z-sweep-a".into(),
+        candidate_run_id: "20261228T130000Z-sweep-b".into(),
+        regression_tolerance_pct: Some(5.0),
+        passed: true,
+        regressions: Vec::new(),
+        agentic: None,
+        candidates: vec![CandidateDiff {
+            label: "developer-ctx131072-p2".into(),
+            load_s: delta(4.2, 3.9, -7.1),
+            ttft_ms: delta(320.0, 300.0, -6.2),
+            prefill_tps: delta(2_450.0, 2_600.0, 6.1),
+            decode_tps: delta(74.2, 76.0, 2.4),
+            output_per_wall_s: delta(62.8, 64.5, 2.7),
+            peak_vram_mib: delta(22_164.0, 21_900.0, -1.2),
+            free_vram_mib: delta(2_400.0, 2_664.0, 11.0),
+            regressions: Vec::new(),
+        }],
+    });
     state.apply_worker_event(WorkerEvent::BenchmarkPromotePlanned(Ok(
         modelrelay_ui::state::BenchmarkPromotePreviewState {
-            candidate_label: "dev-128k-p2".into(),
+            run_id: "20261228T120000Z-sweep-a".into(),
+            candidate_label: "developer-ctx131072-p2".into(),
             target_profile: "developer".into(),
             diff_summary: vec!["profile `developer` context: 65536 -> 131072".into()],
+            previous_relay_json: Some("{\n  \"context\": 65536\n}\n".into()),
+            proposed_relay_json: Some("{\n  \"context\": 131072\n}\n".into()),
             advisories: Vec::new(),
             is_noop: false,
             options: modelrelay_bench::PromoteOptions {
@@ -944,9 +1167,15 @@ fn benchmarks_tab_renders_all_subtabs_live_progress_and_promote_preview() {
             },
         },
     )));
-    run_headless_frame(&ctx, &mut state);
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
 
+    // Dismiss Promote modal and verify Agentic sub-tab renders cleanly across viewports.
+    state.benchmarks.promote_preview = None;
     state.benchmarks.section = modelrelay_ui::state::BenchmarksSectionTab::Agentic;
     state.benchmarks.agentic_suite_path = "benchmarks/taskboard".into();
-    run_headless_frame(&ctx, &mut state);
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
 }

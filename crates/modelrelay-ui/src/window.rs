@@ -294,8 +294,9 @@ pub fn render_main_window(
             });
     }
 
-    let is_settings_tab = !state.setup.active && state.active_tab == Tab::Settings;
-    let central_margin = if is_settings_tab {
+    let is_chrome_tab =
+        !state.setup.active && matches!(state.active_tab, Tab::Settings | Tab::Benchmarks);
+    let central_margin = if is_chrome_tab {
         Margin::ZERO
     } else {
         Margin::symmetric(20, 16)
@@ -308,11 +309,32 @@ pub fn render_main_window(
                 .inner_margin(central_margin),
         )
         .show(ctx, |ui| {
-            if is_settings_tab {
-                let s_out =
-                    settings::render_settings(ctx, ui, state, &pal, picker, &mut out.actions);
-                out.theme_changed = s_out.theme_changed;
-                out.port_changed = s_out.port_changed;
+            if is_chrome_tab {
+                match state.active_tab {
+                    Tab::Settings => {
+                        let s_out = settings::render_settings(
+                            ctx,
+                            ui,
+                            state,
+                            &pal,
+                            picker,
+                            &mut out.actions,
+                        );
+                        out.theme_changed = s_out.theme_changed;
+                        out.port_changed = s_out.port_changed;
+                    }
+                    Tab::Benchmarks => {
+                        benchmarks::render_benchmarks(
+                            ctx,
+                            ui,
+                            state,
+                            &pal,
+                            picker,
+                            &mut out.actions,
+                        );
+                    }
+                    _ => unreachable!(),
+                }
                 return;
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -327,10 +349,7 @@ pub fn render_main_window(
                     Tab::Projects => {
                         projects::render_projects(ui, state, &pal, picker, &mut out.actions);
                     }
-                    Tab::Settings => unreachable!(),
-                    Tab::Benchmarks => {
-                        benchmarks::render_benchmarks(ui, state, &pal, picker, &mut out.actions);
-                    }
+                    Tab::Settings | Tab::Benchmarks => unreachable!(),
                     Tab::Diagnostics => {
                         diagnostics::render_diagnostics(ui, state, &pal, picker, &mut out.actions);
                     }
