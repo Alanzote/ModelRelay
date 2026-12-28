@@ -2,7 +2,7 @@ use super::{Shared, record};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
     thread,
     time::{Duration, Instant},
@@ -65,6 +65,35 @@ fn serve(socket: &mut TcpStream, shared: &Shared) -> io::Result<()> {
     match mode.trim() {
         "http-error" => return respond(socket, shared, "429 Too Many Requests", b"limited", false),
         "short" => return respond(socket, shared, "200 OK", b"{", true),
+        "abort-hold-prefill" => {
+            socket.set_read_timeout(Some(Duration::from_millis(25)))?;
+            let mut probe = [0u8; 1];
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                match socket.read(&mut probe) {
+                    Ok(0) | Err(_) if fault()?.trim() != "abort-hold-prefill" => break,
+                    Ok(0) => {
+                        record("upstream_aborted_prefill")?;
+                        thread::sleep(Duration::from_millis(60));
+                        shared.lock().unwrap().predictions -= 1;
+                        return Ok(());
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(_) => {
+                        record("upstream_aborted_prefill")?;
+                        thread::sleep(Duration::from_millis(60));
+                        shared.lock().unwrap().predictions -= 1;
+                        return Ok(());
+                    }
+                    Ok(_) => {}
+                }
+            }
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         _ => {}
     }
     if body["stream"] == true {
@@ -89,7 +118,45 @@ fn serve(socket: &mut TcpStream, shared: &Shared) -> io::Result<()> {
         )?;
         let id = body["fixture_id"].as_u64().filter(|n| (1..=99).contains(n));
         if let Some(id) = id {
-            writeln!(socket, "data: {{\"reasoning\":\"r{id}\"}}\n")?;
+            socket.write_all(format!("data: {{\"reasoning\":\"r{id}\"}}\n\n").as_bytes())?;
+            if fs::exists(format!("abort-{id}"))? {
+                socket.set_read_timeout(Some(Duration::from_millis(25)))?;
+                let mut probe = [0u8; 1];
+                let deadline = Instant::now() + Duration::from_secs(15);
+                while Instant::now() < deadline {
+                    if !fs::exists(format!("abort-{id}"))? {
+                        break;
+                    }
+                    match socket.read(&mut probe) {
+                        Ok(0) => {
+                            record(&format!("upstream_aborted_{id}"))?;
+                            thread::sleep(Duration::from_millis(40));
+                            shared.lock().unwrap().predictions -= 1;
+                            return Ok(());
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            if socket.write_all(b": ping\n\n").is_err() {
+                                record(&format!("upstream_aborted_{id}"))?;
+                                thread::sleep(Duration::from_millis(40));
+                                shared.lock().unwrap().predictions -= 1;
+                                return Ok(());
+                            }
+                        }
+                        Err(_) => {
+                            record(&format!("upstream_aborted_{id}"))?;
+                            thread::sleep(Duration::from_millis(40));
+                            shared.lock().unwrap().predictions -= 1;
+                            return Ok(());
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            }
             let deadline = Instant::now() + Duration::from_secs(15);
             while fs::exists(format!("hold-{id}"))? {
                 if Instant::now() >= deadline {
@@ -118,6 +185,50 @@ fn serve(socket: &mut TcpStream, shared: &Shared) -> io::Result<()> {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
                 thread::sleep(Duration::from_millis(10));
+            }
+        }
+        if matches!(mode.trim(), "abort-hold" | "abort-stuck") {
+            socket.set_read_timeout(Some(Duration::from_millis(25)))?;
+            let mut probe = [0u8; 1];
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if !matches!(fault()?.trim(), "abort-hold" | "abort-stuck") {
+                    break;
+                }
+                match socket.read(&mut probe) {
+                    Ok(0) => {
+                        record("upstream_aborted")?;
+                        if fault()?.trim() != "abort-stuck" {
+                            thread::sleep(Duration::from_millis(60));
+                            shared.lock().unwrap().predictions -= 1;
+                        }
+                        return Ok(());
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        if socket.write_all(b": ping\n\n").is_err() {
+                            record("upstream_aborted")?;
+                            if fault()?.trim() != "abort-stuck" {
+                                thread::sleep(Duration::from_millis(60));
+                                shared.lock().unwrap().predictions -= 1;
+                            }
+                            return Ok(());
+                        }
+                    }
+                    Err(_) => {
+                        record("upstream_aborted")?;
+                        if fault()?.trim() != "abort-stuck" {
+                            thread::sleep(Duration::from_millis(60));
+                            shared.lock().unwrap().predictions -= 1;
+                        }
+                        return Ok(());
+                    }
+                    Ok(_) => {}
+                }
             }
         }
         let call = id.unwrap_or(7);

@@ -407,6 +407,7 @@ pub struct SettingsState {
     pub backend_sha256: String,
     pub endpoint_text: String,
     pub allow_remote_backend: bool,
+    pub cancel_mode: modelrelay_core::CancelMode,
     pub hostname_input: String,
     pub resolved_ip_msg: Option<(bool, String)>,
     pub models: Vec<ModelDoc>,
@@ -467,6 +468,7 @@ impl Default for SettingsState {
             backend_sha256: String::new(),
             endpoint_text: String::new(),
             allow_remote_backend: false,
+            cancel_mode: modelrelay_core::CancelMode::Drain,
             hostname_input: String::new(),
             resolved_ip_msg: None,
             models: Vec::new(),
@@ -520,6 +522,7 @@ impl SettingsState {
             self.endpoint_text = b.endpoint.to_string();
         }
         self.allow_remote_backend = loaded.pins.allow_remote_backend;
+        self.cancel_mode = loaded.pins.cancel_mode;
         self.models = loaded.relay.models.clone();
         self.profiles = loaded
             .relay
@@ -1054,6 +1057,7 @@ pub enum WorkerCommand {
     PlanConfig {
         relay: RelayConfigDoc,
         allow_remote_backend: bool,
+        cancel_mode: modelrelay_core::CancelMode,
         desktop: Option<DesktopPolicyDoc>,
         for_setup: bool,
     },

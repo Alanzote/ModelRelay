@@ -1,12 +1,12 @@
 //! Simulation and operator qualification share FIFO, never mutation methods.
-use crate::control::{BlockReason, Phase};
+use crate::control::{BlockReason, CancelMode, Phase};
 use crate::recovery::{Journal, Stage};
 use crate::{Applied, Error, Result, Supervisor, ipc::Session};
 use modelrelay_plugin_sdk::{
     EmptyParams,
     backend::{
         BeginReply, EndpointParams, LoadParams, OperatorBeginParams, QualifyBeginParams,
-        ResidentSpec, UnloadParams,
+        ResidentSpec, UnloadParams, WaitIdleParams, WaitIdleReply,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,7 @@ pub(crate) struct Metrics {
     pub active_prompt_processing: usize,
     pub active_generating: usize,
     pub active_draining: usize,
+    pub active_cancelling: usize,
     #[serde(skip)]
     coord: Coordinator,
     pub queued: usize,
@@ -64,6 +65,7 @@ pub(crate) struct Metrics {
     pub completed: u64,
     pub canceled_waiters: u64,
     pub canceled_active: u64,
+    pub aborted_active: u64,
     pub blocked_waiters: u64,
     pub overflow: u64,
     pub last_loaded_profile: Option<String>,
@@ -138,6 +140,7 @@ pub struct CapacityReport<'a> {
     pub active_prompt_processing: usize,
     pub active_generating: usize,
     pub active_draining: usize,
+    pub active_cancelling: usize,
 }
 
 #[derive(Serialize)]
@@ -251,6 +254,67 @@ impl Backend {
     }
     fn inspect(&mut self) -> Result<()> {
         self.verify_with(&self.owned.clone(), None)
+    }
+    fn wait_idle(&mut self, stage: AbortStage) -> Result<WaitIdleReply> {
+        self.last_detail = None;
+        let Some(session) = self.session.as_mut() else {
+            self.set_detail("cancel settle: backend session disconnected");
+            return Err(Error::Disconnected);
+        };
+        let expected = self.owned.clone();
+        let instance = expected["instance"].as_str().unwrap_or_default().to_owned();
+        let (timeout_ms, min_idle_checks, dwell_ms) = stage.policy();
+        let method = if self.run.is_some() {
+            "qualify_wait_idle"
+        } else {
+            "wait_idle"
+        };
+        let ipc_limit = std::time::Duration::from_millis(timeout_ms)
+            .min(std::time::Duration::from_secs(120))
+            + std::time::Duration::from_secs(10);
+        let reply: WaitIdleReply = match session.call_with_limit(
+            method,
+            WaitIdleParams {
+                epoch: self.epoch,
+                instance,
+                timeout_ms,
+                min_idle_checks,
+                dwell_ms,
+            },
+            ipc_limit,
+        ) {
+            Ok(reply) => reply,
+            Err(error) => {
+                let raw = if error == Error::Rejected {
+                    session
+                        .take_detail()
+                        .unwrap_or_else(|| "backend rejected cancel settle".into())
+                } else {
+                    format!("backend IPC error ({error:?})")
+                };
+                self.set_detail(format!("cancel settle: {raw}"));
+                return Err(error);
+            }
+        };
+        if !reply.idle {
+            self.set_detail("cancel settle: backend reported busy (not idle)");
+            return Err(Error::Unverified);
+        }
+        if reply.epoch != self.epoch {
+            self.set_detail("cancel settle: backend session epoch changed");
+            return Err(Error::Unverified);
+        }
+        let actual = serde_json::to_value(&reply.resident).map_err(|_| Error::Protocol)?;
+        if actual != expected {
+            let why = if actual.is_null() {
+                "expected resident disappeared"
+            } else {
+                "resident profile or configuration mismatch"
+            };
+            self.set_detail(format!("cancel settle: {why}"));
+            return Err(Error::Unverified);
+        }
+        Ok(reply)
     }
     fn change_with_progress(
         &mut self,
@@ -467,11 +531,39 @@ pub(crate) struct Target {
     unified: bool,
     grace: u64,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AbortStage {
+    Streaming,
+    BeforeHeaders,
+}
+impl AbortStage {
+    pub(crate) fn policy(self) -> (u64, u32, u64) {
+        match self {
+            Self::Streaming => (15_000, 1, 0),
+            Self::BeforeHeaders => (90_000, 2, 250),
+        }
+    }
+    fn merge(self, other: Self) -> Self {
+        if matches!(self, Self::BeforeHeaders) || matches!(other, Self::BeforeHeaders) {
+            Self::BeforeHeaders
+        } else {
+            Self::Streaming
+        }
+    }
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Streaming => "abort_streaming",
+            Self::BeforeHeaders => "abort_prefill",
+        }
+    }
+}
+
 pub(crate) struct Scheduler {
     pub routes: BTreeMap<String, Target>,
     pub diagnostics: crate::diagnostics::Recorder,
     pub endpoint: SocketAddr,
     pub approval: Option<Approval>,
+    pub cancel_mode: CancelMode,
     pub stats: Mutex<Metrics>,
     pub body_slots: Semaphore,
     backend: Arc<Mutex<Backend>>,
@@ -497,6 +589,17 @@ impl Scheduler {
         }) {
             return Err(plain(Error::Unsupported));
         }
+        if host.cancel_mode == CancelMode::Abort
+            && !host
+                .plugin
+                .manifest
+                .capabilities
+                .iter()
+                .any(|s| s == "http_cancel")
+        {
+            return Err(plain(Error::Unsupported));
+        }
+        let cancel_mode = host.cancel_mode;
         let endpoint = host.config.backends[0].endpoint;
         if endpoint.ip() != std::net::Ipv4Addr::LOCALHOST {
             return Err(plain(Error::Endpoint));
@@ -661,6 +764,7 @@ impl Scheduler {
             routes,
             diagnostics: Default::default(),
             approval,
+            cancel_mode,
             endpoint,
             stats: Mutex::new(stats),
             // Active + eight FIFO waiters + one reader to reach queue-full handling.
@@ -669,6 +773,9 @@ impl Scheduler {
             backend: Arc::new(Mutex::new(backend)),
             wake: Notify::new(),
         }))
+    }
+    pub fn abort_enabled(&self) -> bool {
+        self.cancel_mode == CancelMode::Abort
     }
     pub fn mode(&self) -> &'static str {
         match &self.approval {
@@ -742,6 +849,7 @@ impl Scheduler {
             active_prompt_processing: m.active_prompt_processing,
             active_generating: m.active_generating,
             active_draining: m.active_draining,
+            active_cancelling: m.active_cancelling,
         }
     }
 
@@ -864,6 +972,8 @@ impl Scheduler {
                         timeout: None,
                         finished: false,
                         canceled: false,
+                        aborted: false,
+                        pending_abort_registered: false,
                         started: None,
                         reason: BlockReason::PreparationFailedOrCancelled,
                         detail: None,
@@ -892,7 +1002,7 @@ impl Scheduler {
     pub fn phase(&self, id: u64, phase: Phase) {
         let mut m = self.stats.lock().unwrap();
         if let Some(current) = m.coord.phases.get_mut(&id)
-            && *current != Phase::Draining
+            && !matches!(*current, Phase::Draining | Phase::Cancelling)
         {
             *current = phase;
             m.aggregate();
@@ -927,6 +1037,9 @@ struct Coordinator {
     grace_ms: u64,
     grace_end: Option<Instant>,
     coalesced: u8,
+    pending_aborts: usize,
+    abort_stage: Option<AbortStage>,
+    abort_settled_gen: u64,
 }
 impl Metrics {
     fn remove(&mut self, id: u64) {
@@ -936,7 +1049,7 @@ impl Metrics {
     fn eligible(&self, id: u64, t: &Target, kv: u64) -> (bool, Option<Instant>, QueueReason) {
         let c = &self.coord;
         let (head, profile) = &c.queue[0];
-        if matches!(c.state, State::Transitioning | State::VerifyingIdle) {
+        if matches!(c.state, State::Transitioning | State::VerifyingIdle) || c.pending_aborts > 0 {
             return (false, None, QueueReason::SlotBusy);
         }
         let mut deadline = None;
@@ -982,10 +1095,13 @@ impl Metrics {
         self.active_prompt_processing = count(Phase::PromptProcessing);
         self.active_generating = count(Phase::Generating);
         self.active_draining = count(Phase::Draining);
+        self.active_cancelling = count(Phase::Cancelling);
         let p = if self.active_generating > 0 {
             Phase::Generating
         } else if self.active_prompt_processing > 0 {
             Phase::PromptProcessing
+        } else if self.active_cancelling > 0 {
+            Phase::Cancelling
         } else if self.active_draining > 0 {
             Phase::Draining
         } else {
@@ -1041,6 +1157,8 @@ pub(crate) struct Lease {
     pub timeout: Option<TimeoutProbe>,
     finished: bool,
     canceled: bool,
+    aborted: bool,
+    pending_abort_registered: bool,
     started: Option<Instant>,
     pub reason: BlockReason,
     pub detail: Option<String>,
@@ -1142,8 +1260,92 @@ impl Lease {
         self.release(&mut s.stats.lock().unwrap(), true);
         Ok(())
     }
+    pub async fn finish_aborted(mut self, stage: AbortStage) -> Result<u128> {
+        self.reason = BlockReason::CancellationUnverified;
+        self.detail = None;
+        self.canceled = true;
+        self.aborted = true;
+        let s = self.scheduler.clone();
+        let wave_gen = {
+            let mut m = s.stats.lock().unwrap();
+            if m.blocked {
+                self.release(&mut m, true);
+                return Ok(0);
+            }
+            m.coord.phases.insert(self.id, Phase::Cancelling);
+            m.coord.pending_aborts += 1;
+            self.pending_abort_registered = true;
+            m.coord.abort_stage = Some(m.coord.abort_stage.map_or(stage, |cur| cur.merge(stage)));
+            m.aggregate();
+            let settled_gen = m.coord.abort_settled_gen;
+            s.wake.notify_waiters();
+            settled_gen
+        };
+        let effective_stage = loop {
+            let notified = s.wake.notified();
+            {
+                let mut m = s.stats.lock().unwrap();
+                if m.blocked || m.coord.abort_settled_gen != wave_gen {
+                    self.release(&mut m, true);
+                    return Ok(0);
+                }
+                if m.active == m.coord.pending_aborts
+                    && !matches!(m.coord.state, State::VerifyingIdle)
+                {
+                    let eff = m.coord.abort_stage.unwrap_or(stage);
+                    m.coord.state = State::VerifyingIdle;
+                    m.coord.phases.remove(&self.id);
+                    m.aggregate();
+                    m.set_phase(Phase::Verifying, None);
+                    break eff;
+                }
+            }
+            notified.await;
+        };
+        let settle_start = Instant::now();
+        let backend = s.backend.clone();
+        let (result, detail) = tokio::task::spawn_blocking(move || {
+            let mut backend = backend.lock().unwrap();
+            let result = backend.wait_idle(effective_stage).and_then(|_| {
+                backend.journal.record(Stage::Resident).inspect_err(|_| {
+                    backend.set_detail("post-cancel journal write failed");
+                })
+            });
+            let detail = if result.is_err() {
+                backend.take_detail()
+            } else {
+                None
+            };
+            (result, detail)
+        })
+        .await
+        .map_err(|_| {
+            self.set_detail("post-cancel idle verification task interrupted");
+            Error::Disconnected
+        })?;
+        if let Err(error) = result {
+            self.detail = detail
+                .or_else(|| Some(format!("post-cancel idle verification failed ({error:?})")));
+            return Err(error);
+        }
+        let settle_us = settle_start.elapsed().as_micros();
+        {
+            let mut m = s.stats.lock().unwrap();
+            m.coord.abort_settled_gen = m.coord.abort_settled_gen.wrapping_add(1);
+            m.coord.abort_stage = None;
+            self.release(&mut m, true);
+        }
+        Ok(settle_us)
+    }
     fn release(&mut self, m: &mut Metrics, success: bool) {
         self.finished = true;
+        if self.pending_abort_registered {
+            self.pending_abort_registered = false;
+            m.coord.pending_aborts = m.coord.pending_aborts.saturating_sub(1);
+            if m.coord.pending_aborts == 0 {
+                m.coord.abort_stage = None;
+            }
+        }
         m.active -= 1;
         m.reserved_kv_tokens -= self.kv;
         m.coord.phases.remove(&self.id);
@@ -1178,6 +1380,9 @@ impl Lease {
             m.blocked = true;
         } else if self.canceled {
             m.canceled_active += 1;
+            if self.aborted {
+                m.aborted_active += 1;
+            }
             crate::live::diagnostic("cancellation_settled");
         } else {
             m.completed += 1;
@@ -1214,6 +1419,9 @@ impl Drop for Lease {
                     }
                     BlockReason::QuiescenceUnverified => {
                         Some("post-inference idle verification failed")
+                    }
+                    BlockReason::CancellationUnverified => {
+                        Some("post-cancel idle verification failed")
                     }
                     _ => None,
                 };
@@ -1331,5 +1539,48 @@ mod tests {
         assert_eq!(m.load_progress, None);
         assert_eq!(m.phase_chunks, 0);
         assert_eq!(format_phase(m.phase, None, None, 0, 0, 1), None);
+        assert_eq!(
+            format_phase(Phase::Cancelling, Some("developer"), None, 0, 3_000, 1).as_deref(),
+            Some("cancelling developer (3s)")
+        );
+    }
+
+    #[test]
+    fn pending_aborts_block_new_admissions_and_merge_strictest_stage() {
+        use super::{AbortStage, QueueReason, Target};
+        assert_eq!(
+            AbortStage::Streaming.merge(AbortStage::Streaming),
+            AbortStage::Streaming
+        );
+        assert_eq!(
+            AbortStage::Streaming.merge(AbortStage::BeforeHeaders),
+            AbortStage::BeforeHeaders
+        );
+        assert_eq!(
+            AbortStage::BeforeHeaders.merge(AbortStage::Streaming),
+            AbortStage::BeforeHeaders
+        );
+
+        let target = Target {
+            profile_index: 0,
+            profile: "developer".into(),
+            model: "m".into(),
+            context: 131_072,
+            settings: serde_json::Value::Null,
+            cap: 16_384,
+            max_parallel: 2,
+            unified: true,
+            grace: 0,
+        };
+        let mut m = Metrics::default();
+        m.coord.resident = Some("developer".into());
+        m.coord.state = super::State::Serving("inst-1".into());
+        m.active = 1;
+        m.coord.queue.push_back((1, "developer".into()));
+        assert!(m.eligible(1, &target, 16_384).0);
+        m.coord.pending_aborts = 1;
+        let (ok, _, reason) = m.eligible(1, &target, 16_384);
+        assert!(!ok);
+        assert!(matches!(reason, QueueReason::SlotBusy));
     }
 }

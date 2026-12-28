@@ -610,6 +610,7 @@ class Pillar2LmStudioBackendPackaging(unittest.TestCase):
                     "settings_schema",
                     "discover_models",
                     "starter_presets",
+                    "http_cancel",
                 ],
             },
         )
@@ -621,12 +622,13 @@ class Pillar2LmStudioBackendPackaging(unittest.TestCase):
                 "capabilities": ["validate", "inspect", "observation"],
             },
         )
+        self.assertNotIn("http_cancel", hello(LM_OBSERVER)["capabilities"])
         self.assertEqual(
             hello(LM_FIXTURE),
             {
                 "plugin": "lmstudio-fixture",
                 "version": 1,
-                "capabilities": ["validate", "inspect", "simulation"],
+                "capabilities": ["validate", "inspect", "simulation", "http_cancel"],
             },
         )
 

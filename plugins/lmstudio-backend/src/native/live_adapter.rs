@@ -225,6 +225,7 @@ impl Adapter {
                 "settings_schema".into(),
                 "discover_models".into(),
                 "starter_presets".into(),
+                "http_cancel".into(),
             ],
         }
     }
@@ -312,6 +313,14 @@ impl Adapter {
                 ("load", 120)
             }
             "qualify_unload" if self.limits.is_none_or(|(_, n)| n > 0) => ("unload", 30),
+            "qualify_wait_idle" => {
+                let wait_ms = params["timeout_ms"].as_u64().ok_or(())?.clamp(100, 120_000);
+                let deadline = now + Duration::from_millis(wait_ms) + Duration::from_secs(5);
+                return Ok((
+                    "wait_idle",
+                    self.limits.map_or(deadline, |(end, _)| end.min(deadline)),
+                ));
+            }
             _ => return Err(()),
         };
         let deadline = now + Duration::from_secs(seconds);

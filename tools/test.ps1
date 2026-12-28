@@ -100,6 +100,7 @@ try {
         'tests/offline/native_inspection.py',
         'tests/offline/native_routing.py',
         'tests/offline/supervised.py',
+        'tests/offline/http_cancel.py',
         'tests/offline/cold_catalog.py',
         'tests/offline/diagnostics.py',
         'tests/offline/skills_cli.py',

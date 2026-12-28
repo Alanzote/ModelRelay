@@ -160,6 +160,27 @@ fn verified_process_any(pid: u32, images: &[std::path::PathBuf]) -> Result<(Owne
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CancelMode {
+    #[default]
+    Drain,
+    Abort,
+}
+
+impl CancelMode {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Drain)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Drain => "drain",
+            Self::Abort => "abort",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockReason {
@@ -168,6 +189,7 @@ pub enum BlockReason {
     PreparationFailedOrCancelled,
     InferenceFailedOrCancelled,
     QuiescenceUnverified,
+    CancellationUnverified,
     PreparationTimeout,
     FirstBodyTimeout,
     InactivityTimeout,
@@ -182,6 +204,7 @@ impl BlockReason {
             Self::PreparationFailedOrCancelled => "Model preparation failed",
             Self::InferenceFailedOrCancelled => "Inference failed",
             Self::QuiescenceUnverified => "Idle check failed",
+            Self::CancellationUnverified => "Cancellation unverified",
             Self::PreparationTimeout => "Preparation timed out",
             Self::FirstBodyTimeout => "First response timed out",
             Self::InactivityTimeout => "Response stream stalled",
@@ -205,6 +228,9 @@ impl BlockReason {
             }
             Self::QuiescenceUnverified => {
                 "After inference finished, the backend failed post-request verification: the loaded model changed, was not idle, or its live load/prediction configuration drifted from the approved profile."
+            }
+            Self::CancellationUnverified => {
+                "An active request was aborted after client disconnect, but the backend did not reach verified idle state with matching identity and configuration within the bounded settle window."
             }
             Self::PreparationTimeout => {
                 "Loading or preparing the target profile exceeded the 300-second preparation deadline, leaving backend state uncertain."
@@ -237,6 +263,9 @@ impl BlockReason {
             }
             Self::QuiescenceUnverified => {
                 "Stop the relay, avoid changing model load/prediction settings in the backend UI while ModelRelay is running, verify the backend is idle and empty, then Start again."
+            }
+            Self::CancellationUnverified => {
+                "Stop the relay, verify the aborted prediction has finished and the backend is idle and empty (no stuck generation or config drift), then Start again."
             }
             Self::PreparationTimeout => {
                 "Stop the relay, verify the backend finished or cancelled the load and is idle and empty, then Start again."
@@ -338,6 +367,7 @@ pub enum Phase {
     PromptProcessing,
     Generating,
     Draining,
+    Cancelling,
 }
 
 pub fn format_phase(
@@ -356,6 +386,7 @@ pub fn format_phase(
         Phase::PromptProcessing => "prompt processing",
         Phase::Generating => "generating",
         Phase::Draining => "draining",
+        Phase::Cancelling => "cancelling",
     };
     let mut text = String::from(label);
     if let Some(p) = profile {

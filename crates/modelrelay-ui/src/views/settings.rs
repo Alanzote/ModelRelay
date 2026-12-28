@@ -1158,10 +1158,13 @@ fn render_backend_desktop(
                     });
                 if selected != state.settings.backend_plugin {
                     state.settings.backend_plugin = selected.clone();
-                    if let Some(bp) = backend_plugins.iter().find(|p| p.id == selected)
-                        && let Some(ref sha) = bp.pinned_executable_sha256
-                    {
-                        state.settings.backend_sha256 = sha.clone();
+                    if let Some(bp) = backend_plugins.iter().find(|p| p.id == selected) {
+                        if let Some(ref sha) = bp.pinned_executable_sha256 {
+                            state.settings.backend_sha256 = sha.clone();
+                        }
+                        if !bp.capabilities.iter().any(|c| c == "http_cancel") {
+                            state.settings.cancel_mode = modelrelay_core::CancelMode::Drain;
+                        }
                     }
                     state.settings.dirty = true;
                     actions.push(UiAction::Enqueue(WorkerCommand::LoadBackendSchema {
@@ -1185,6 +1188,74 @@ fn render_backend_desktop(
                 }
             });
         });
+    });
+
+    ui.add_space(12.0);
+
+    // 1b. Client Disconnect Handling (Drain vs. Abort)
+    let backend_supports_http_cancel = backend_plugins
+        .iter()
+        .find(|p| p.id == state.settings.backend_plugin)
+        .is_some_and(|p| p.capabilities.iter().any(|c| c == "http_cancel"));
+    widgets::card(ui, pal, |ui| {
+        widgets::header_row(ui, |ui| {
+            ui.label(
+                RichText::new("Client Disconnect Handling")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(14.5),
+            );
+            ui.add_space(6.0);
+            match state.settings.cancel_mode {
+                modelrelay_core::CancelMode::Drain => {
+                    widgets::status_pill(ui, "Drain", pal.text_muted, false, pal);
+                }
+                modelrelay_core::CancelMode::Abort => {
+                    widgets::status_pill(ui, "Abort", pal.accent, false, pal);
+                }
+            }
+        });
+        ui.label(
+            RichText::new(
+                "Choose whether disconnected client streams drain to completion (safe default) or abort upstream and wait for verified backend quiescence.",
+            )
+            .color(pal.text_muted)
+            .size(12.0),
+        );
+        ui.add_space(8.0);
+        let mut mode = state.settings.cancel_mode;
+        ui.horizontal(|ui| {
+            ui.radio_value(
+                &mut mode,
+                modelrelay_core::CancelMode::Drain,
+                "Drain (safe default)",
+            );
+            ui.add_space(12.0);
+            ui.add_enabled_ui(backend_supports_http_cancel, |ui| {
+                ui.radio_value(
+                    &mut mode,
+                    modelrelay_core::CancelMode::Abort,
+                    "Abort upstream (requires http_cancel)",
+                )
+                .on_disabled_hover_text(
+                    "The selected backend plugin does not advertise the http_cancel capability.",
+                );
+            });
+        });
+        if mode != state.settings.cancel_mode {
+            state.settings.cancel_mode = mode;
+            state.settings.dirty = true;
+        }
+        if !backend_supports_http_cancel {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Upstream abort is unavailable because the selected backend plugin does not advertise http_cancel.",
+                )
+                .color(pal.text_muted)
+                .size(11.5),
+            );
+        }
     });
 
     ui.add_space(12.0);
@@ -2223,6 +2294,7 @@ fn render_config_apply_footer(
                         actions.push(UiAction::Enqueue(WorkerCommand::PlanConfig {
                             relay,
                             allow_remote_backend: state.settings.allow_remote_backend,
+                            cancel_mode: state.settings.cancel_mode,
                             desktop,
                             for_setup: false,
                         }));

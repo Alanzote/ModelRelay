@@ -34,6 +34,7 @@ impl Adapter {
                 "validate".to_owned(),
                 "inspect".to_owned(),
                 "simulation".to_owned(),
+                "http_cancel".to_owned(),
             ],
         }
     }
@@ -66,6 +67,18 @@ impl Adapter {
             "sim_load" => "load",
             "sim_unload" => "unload",
             "snapshot" => "snapshot",
+            "wait_idle" => {
+                let wait_ms = _params["timeout_ms"]
+                    .as_u64()
+                    .ok_or(())?
+                    .clamp(100, 120_000);
+                return Ok((
+                    "wait_idle",
+                    Instant::now()
+                        + std::time::Duration::from_millis(wait_ms)
+                        + super::wire::TIMEOUT,
+                ));
+            }
             _ => return Err(()),
         };
         Ok((op, Instant::now() + super::wire::TIMEOUT))

@@ -13,6 +13,7 @@ mod scheduler;
 pub mod version;
 use config::{Config, Plugin, registry_all, registry_from_dir};
 pub use config::{Role, Route, executable_hash, sha256};
+pub use control::CancelMode;
 use ipc::Session;
 pub use modelrelay_plugin_sdk::backend::Residency;
 use modelrelay_plugin_sdk::{
@@ -88,6 +89,7 @@ pub struct Supervisor {
     verified: bool,
     timeout: Duration,
     allow_remote_backend: bool,
+    cancel_mode: CancelMode,
 }
 impl Supervisor {
     pub fn open(root: &Path, timeout: Duration) -> Result<Self> {
@@ -110,6 +112,22 @@ impl Supervisor {
         timeout: Duration,
         allow_remote_backend: bool,
     ) -> Result<Self> {
+        Self::open_with_policy(
+            config_root,
+            plugins_dir,
+            timeout,
+            allow_remote_backend,
+            CancelMode::Drain,
+        )
+    }
+
+    pub fn open_with_policy(
+        config_root: &Path,
+        plugins_dir: &Path,
+        timeout: Duration,
+        allow_remote_backend: bool,
+        cancel_mode: CancelMode,
+    ) -> Result<Self> {
         let mut plugins = registry_from_dir(plugins_dir, true)?;
         let config = Config::load_with_options(config_root, &plugins, allow_remote_backend)?;
         if timeout.is_zero() || timeout > Duration::from_secs(30) || config.backends.len() != 1 {
@@ -126,6 +144,7 @@ impl Supervisor {
             verified: false,
             timeout,
             allow_remote_backend,
+            cancel_mode,
         })
     }
     pub fn status(&self) -> Status<'_> {

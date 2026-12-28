@@ -190,6 +190,32 @@ pub struct UnloadParams {
     pub instance: String,
 }
 
+fn default_min_idle_checks() -> u32 {
+    1
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitIdleParams {
+    pub epoch: u64,
+    pub instance: String,
+    pub timeout_ms: u64,
+    #[serde(default = "default_min_idle_checks")]
+    pub min_idle_checks: u32,
+    #[serde(default)]
+    pub dwell_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitIdleReply {
+    pub epoch: u64,
+    pub resident: Option<ResidentSpec>,
+    pub idle: bool,
+    pub settled_ms: u64,
+    pub polls: u32,
+}
+
 /// Typed base trait for read-only backend observation plugins (`observation` capability).
 pub trait ObserverPlugin {
     fn id(&self) -> &'static str;
@@ -250,5 +276,50 @@ pub fn serve_observer<P: ObserverPlugin>(plugin: &mut P) -> io::Result<()> {
                 return Ok(());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn wait_idle_contracts_roundtrip_and_reject_unknown_fields() {
+        let p: WaitIdleParams =
+            serde_json::from_str(r#"{"epoch":1,"instance":"mr-1","timeout_ms":15000}"#).unwrap();
+        assert_eq!(p.min_idle_checks, 1);
+        assert_eq!(p.dwell_ms, 0);
+        let raw = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<WaitIdleParams>(&raw).unwrap(), p);
+
+        assert!(
+            serde_json::from_str::<WaitIdleParams>(
+                r#"{"epoch":1,"instance":"mr-1","timeout_ms":15000,"extra":true}"#
+            )
+            .is_err()
+        );
+
+        let r = WaitIdleReply {
+            epoch: 1,
+            resident: Some(ResidentSpec {
+                instance: "mr-1".into(),
+                profile: "developer".into(),
+                model: "m".into(),
+                context: 131072,
+                settings: json!({"lanes": 1}),
+            }),
+            idle: true,
+            settled_ms: 42,
+            polls: 2,
+        };
+        let encoded = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<WaitIdleReply>(&encoded).unwrap(), r);
+        assert!(
+            serde_json::from_str::<WaitIdleReply>(
+                r#"{"epoch":1,"resident":null,"idle":true,"settled_ms":1,"polls":1,"extra":1}"#
+            )
+            .is_err()
+        );
     }
 }

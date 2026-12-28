@@ -465,6 +465,10 @@ struct Row {
     max_gap_start_us: Option<u128>,
     end_us: u128,
     outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cancel_mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cancel_settle_us: Option<u128>,
     prompt_tokens: Option<u64>,
     cached_tokens: Option<u64>,
     completion_tokens: Option<u64>,
@@ -585,6 +589,18 @@ impl Trace {
         } else {
             "http_error"
         };
+        if canceled && self.row.cancel_mode.is_none() {
+            self.row.cancel_mode = Some(if self.row.sent_us.is_none() {
+                "pre_dispatch"
+            } else {
+                "drain"
+            });
+        }
+    }
+    pub fn finish_aborted(&mut self, mode: &'static str, settle_us: u128) {
+        self.row.outcome = "canceled";
+        self.row.cancel_mode = Some(mode);
+        self.row.cancel_settle_us = Some(settle_us);
     }
 }
 impl Drop for Trace {
@@ -760,5 +776,23 @@ mod tests {
         assert_eq!(r2.first_text_us, None);
         assert_eq!(r2.estimated_generation_tps, Some(10000.));
         assert!(!serde_json::to_string(&r2).unwrap().contains("PRIVATE"));
+    }
+
+    #[test]
+    fn aborted_cancellation_records_mode_and_settle_us_without_content() {
+        let (rec, _s, rx) = fixture();
+        let mut t = rec.begin("operator", 1, 196608, 24576, 2048, true).unwrap();
+        t.admitted(&Admission::default());
+        t.prepared(&Admission::default(), true);
+        t.sent();
+        t.response(200);
+        t.finish_aborted("abort_streaming", 145_000);
+        drop(t);
+        let Event::Request(r) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(r.outcome, "canceled");
+        assert_eq!(r.cancel_mode, Some("abort_streaming"));
+        assert_eq!(r.cancel_settle_us, Some(145_000));
     }
 }

@@ -58,6 +58,7 @@ class Peer(socketserver.ThreadingTCPServer):
         self.response_chunks = None
         self.load_delay = 0
         self.parallel = False
+        self.processing_sequence = []
 
     def handle_error(self, request, client_address):
         import sys
@@ -144,7 +145,14 @@ class Handler(socketserver.StreamRequestHandler):
                                             instanceReference=s.info["instanceReference"]))
                 if op == "getInstanceProcessingState":
                     param["throwIfNotFound"] = True
-                    reply["result"] = dict(status="idle", queued=int(s.fault == "queued"))
+                    if s.processing_sequence:
+                        st, q = s.processing_sequence.pop(0)
+                        reply["result"] = dict(status=st, queued=q)
+                    else:
+                        reply["result"] = dict(
+                            status="generating" if s.fault == "busy" else "idle",
+                            queued=int(s.fault == "queued"),
+                        )
                 elif op == "getLoadConfig":
                     reply["result"] = s.load
                 elif op == "getBasePredictionConfig":

@@ -3,7 +3,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 mod http;
 #[path = "../../http_request.rs"]
@@ -147,6 +147,7 @@ fn main() -> io::Result<()> {
                     | "inspect"
                     | "probe"
                     | "snapshot"
+                    | "wait_idle"
                     | "sim_load"
                     | "sim_unload"
                     | "sim_listen"
@@ -163,7 +164,7 @@ fn main() -> io::Result<()> {
         let resident = &mut state.resident;
         let result = match method {
             "hello" if params == &json!({"min":1,"max":1}) => {
-                let mut info = json!({"plugin":"mock","version":1,"capabilities":["inspect","validate","probe","simulation"]});
+                let mut info = json!({"plugin":"mock","version":1,"capabilities":["inspect","validate","probe","simulation","http_cancel"]});
                 match fault {
                     "incompatible" => info["version"] = json!(2),
                     "wrong-plugin" => info["plugin"] = json!("other"),
@@ -188,6 +189,71 @@ fn main() -> io::Result<()> {
             }
             "snapshot" if store.is_some() && params == &json!({}) => {
                 snapshot(resident, busy, fault)
+            }
+            "wait_idle"
+                if store.is_some()
+                    && params["epoch"] == 1
+                    && !resident.is_null()
+                    && params["instance"] == resident["instance"]
+                    && params["timeout_ms"].as_u64().is_some() =>
+            {
+                let timeout_ms = params["timeout_ms"].as_u64().unwrap().clamp(100, 120_000);
+                let min_checks = params
+                    .get("min_idle_checks")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    .clamp(1, 5) as u32;
+                let dwell_ms = params
+                    .get("dwell_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .clamp(0, 2_000);
+                drop(state);
+                let started = Instant::now();
+                let deadline = started + Duration::from_millis(timeout_ms);
+                let mut polls = 0u32;
+                let mut consecutive = 0u32;
+                let mut settled = Value::Null;
+                loop {
+                    let cur_fault = fs::read_to_string("fault.txt").unwrap_or_default();
+                    let cur_fault = cur_fault.trim();
+                    let cur = shared.lock().unwrap();
+                    let snap = snapshot(&cur.resident, cur.predictions != 0, cur_fault);
+                    drop(cur);
+                    polls += 1;
+                    if snap.is_null() || snap["epoch"] != 1 {
+                        break;
+                    }
+                    if snap["idle"] == true {
+                        consecutive += 1;
+                        if consecutive >= min_checks {
+                            settled = json!({
+                                "epoch": 1,
+                                "resident": snap["resident"],
+                                "idle": true,
+                                "settled_ms": started.elapsed().as_millis() as u64,
+                                "polls": polls,
+                            });
+                            break;
+                        }
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        if dwell_ms > 0 {
+                            std::thread::sleep(Duration::from_millis(dwell_ms).min(rem));
+                        }
+                    } else {
+                        consecutive = 0;
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50).min(rem));
+                    }
+                }
+                state = shared.lock().unwrap();
+                settled
             }
             "sim_load"
                 if store.is_some()

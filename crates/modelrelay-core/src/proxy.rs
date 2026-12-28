@@ -3,7 +3,7 @@ use crate::control::BlockReason;
 use crate::diagnostics::Trace;
 use crate::{
     Error, Result, Supervisor,
-    scheduler::{Approval, Lease, Scheduler},
+    scheduler::{AbortStage, Approval, Lease, Scheduler},
 };
 use bytes::Bytes;
 use tokio::time::Instant;
@@ -21,16 +21,20 @@ use serde_json::value::RawValue;
 use std::{
     collections::BTreeMap,
     convert::Infallible,
+    future::Future,
     net::SocketAddr,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
-    sync::Semaphore,
+    sync::{Notify, Semaphore, futures::OwnedNotified},
     time::timeout,
 };
 
@@ -43,9 +47,11 @@ struct Deadline {
     disconnected: bool,
     partial_event: bool,
     slot: Option<u64>,
+    abort_on_disconnect: bool,
+    active_for_cancel: bool,
 }
 impl Deadline {
-    fn passive(seconds: u64) -> Self {
+    fn passive_with_abort(seconds: u64, abort_on_disconnect: bool) -> Self {
         Self {
             at: Instant::now() + Duration::from_secs(seconds),
             reason: None,
@@ -53,9 +59,15 @@ impl Deadline {
             disconnected: false,
             partial_event: false,
             slot: None,
+            abort_on_disconnect,
+            active_for_cancel: false,
         }
     }
+    #[cfg(test)]
     fn preparation(now: Instant) -> Self {
+        Self::preparation_with_abort(now, false)
+    }
+    fn preparation_with_abort(now: Instant, abort_on_disconnect: bool) -> Self {
         Self {
             at: now + Duration::from_secs(300),
             reason: Some(BlockReason::PreparationTimeout),
@@ -63,9 +75,15 @@ impl Deadline {
             disconnected: false,
             partial_event: false,
             slot: None,
+            abort_on_disconnect,
+            active_for_cancel: true,
         }
     }
+    #[cfg(test)]
     fn inference(now: Instant) -> Self {
+        Self::inference_with_abort(now, false)
+    }
+    fn inference_with_abort(now: Instant, abort_on_disconnect: bool) -> Self {
         Self {
             at: now + Duration::from_secs(600),
             reason: Some(BlockReason::FirstBodyTimeout),
@@ -73,6 +91,8 @@ impl Deadline {
             disconnected: false,
             partial_event: false,
             slot: None,
+            abort_on_disconnect,
+            active_for_cancel: true,
         }
     }
     // Never reset a disconnect observed during preparation when arming the
@@ -81,8 +101,14 @@ impl Deadline {
         if self.disconnected {
             return false;
         }
-        *self = Self::inference(now);
+        *self = Self::inference_with_abort(now, self.abort_on_disconnect);
         true
+    }
+    fn arm_cancel_settle(&mut self, now: Instant) {
+        self.reason = Some(BlockReason::CancellationUnverified);
+        self.at = self
+            .absolute
+            .unwrap_or_else(|| now + Duration::from_secs(3600));
     }
     fn progress(&mut self, now: Instant) {
         if let Some(end) = self.absolute
@@ -107,6 +133,7 @@ struct Downstream {
     scheduler: Arc<Scheduler>,
     socket: TcpStream,
     clock: Option<Clock>,
+    cancel: Option<Arc<Notify>>,
 }
 impl Downstream {
     fn disconnected(&self) -> bool {
@@ -119,18 +146,31 @@ impl Downstream {
             return false;
         };
         let mut d = clock.lock().unwrap();
-        if d.reason.is_none() {
+        if d.reason.is_none() && !d.active_for_cancel {
             return false;
         }
         if !d.disconnected {
             d.disconnected = true;
-            d.bound_fragment();
+            let abort = d.abort_on_disconnect;
+            if !abort {
+                d.bound_fragment();
+            }
             let slot = d.slot;
             drop(d);
             if let Some(id) = slot {
-                self.scheduler.phase(id, crate::control::Phase::Draining);
+                self.scheduler.phase(
+                    id,
+                    if abort {
+                        crate::control::Phase::Cancelling
+                    } else {
+                        crate::control::Phase::Draining
+                    },
+                );
             }
             crate::live::diagnostic("client_disconnected");
+            if abort && let Some(notify) = &self.cancel {
+                notify.notify_waiters();
+            }
         }
         true
     }
@@ -139,7 +179,8 @@ impl Deadline {
     fn bound_fragment(&mut self) {
         // An incomplete first SSE event is not proof of forward progress.
         // Give it a short opportunity to complete before failing closed.
-        if self.disconnected
+        if !self.abort_on_disconnect
+            && self.disconnected
             && self.partial_event
             && self.reason == Some(BlockReason::FirstBodyTimeout)
         {
@@ -200,8 +241,17 @@ impl AsyncWrite for Downstream {
 
 // Poll the timer alongside Hyper even when a stalled downstream stops polling frames.
 async fn serve_operator(socket: TcpStream, scheduler: Arc<Scheduler>) {
-    let clock = Arc::new(Mutex::new(Deadline::passive(360)));
-    let mut connection = std::pin::pin!(serve_one(socket, scheduler.clone(), Some(clock.clone())));
+    let clock = Arc::new(Mutex::new(Deadline::passive_with_abort(
+        360,
+        scheduler.abort_enabled(),
+    )));
+    let cancel = Arc::new(Notify::new());
+    let mut connection = std::pin::pin!(serve_one(
+        socket,
+        scheduler.clone(),
+        Some(clock.clone()),
+        Some(cancel),
+    ));
     let mut timer = std::pin::pin!(tokio::time::sleep(Duration::ZERO));
     std::future::poll_fn(|cx| {
         use std::task::Poll;
@@ -225,7 +275,71 @@ type Body = UnsyncBoxBody<Bytes, hyper::Error>;
 // Keep both the upstream driver and the exclusive lease alive until the
 // downstream connection has flushed, including when the body has reached EOF.
 type Capture = Option<Arc<Mutex<Trace>>>;
-type Tracking = Arc<Mutex<Option<(Lease, Driver, Option<Arc<Mutex<Completion>>>, Capture)>>>;
+type Tracking = Arc<
+    Mutex<
+        Option<(
+            Lease,
+            Driver,
+            Option<Arc<Mutex<Completion>>>,
+            Capture,
+            Arc<AtomicBool>,
+        )>,
+    >,
+>;
+
+struct AbortableBody<B> {
+    inner: B,
+    clock: Option<Clock>,
+    cancel: Pin<Box<OwnedNotified>>,
+    aborted: Arc<AtomicBool>,
+}
+
+impl<B> AbortableBody<B> {
+    fn new(inner: B, clock: Option<Clock>, notify: Arc<Notify>, aborted: Arc<AtomicBool>) -> Self {
+        let mut cancel = Box::pin(notify.notified_owned());
+        cancel.as_mut().enable();
+        Self {
+            inner,
+            clock,
+            cancel,
+            aborted,
+        }
+    }
+}
+
+impl<B> hyper::body::Body for AbortableBody<B>
+where
+    B: hyper::body::Body<Data = Bytes, Error = hyper::Error> + Unpin,
+{
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<std::result::Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        if self
+            .clock
+            .as_ref()
+            .is_some_and(|c| c.lock().unwrap().disconnected)
+            || self.cancel.as_mut().poll(cx).is_ready()
+        {
+            self.aborted.store(true, Ordering::Release);
+            return Poll::Ready(None);
+        }
+        Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+fn arm_cancel_deadline(clock: &Option<Clock>) {
+    if let Some(c) = clock {
+        c.lock().unwrap().arm_cancel_settle(Instant::now());
+    }
+}
 
 // Pass frames through untouched. A disconnected client still requires the
 // original upstream terminal evidence. Never log or persist body contents.
@@ -756,34 +870,53 @@ impl Simulation {
                         .saturating_duration_since(std::time::Instant::now())
                         .min(Duration::from_secs(360))
                 });
-                let _ = timeout(duration, serve_one(socket, scheduler, None)).await;
+                let (clock, cancel) = if scheduler.abort_enabled() {
+                    (
+                        Some(Arc::new(Mutex::new(Deadline::passive_with_abort(
+                            360, true,
+                        )))),
+                        Some(Arc::new(Notify::new())),
+                    )
+                } else {
+                    (None, None)
+                };
+                let _ = timeout(duration, serve_one(socket, scheduler, clock, cancel)).await;
             });
         }
     }
 }
-async fn serve_one(socket: TcpStream, scheduler: Arc<Scheduler>, clock: Option<Clock>) {
+async fn serve_one(
+    socket: TcpStream,
+    scheduler: Arc<Scheduler>,
+    clock: Option<Clock>,
+    cancel: Option<Arc<Notify>>,
+) {
     let tracking: Tracking = Arc::default();
     let connection = tracking.clone();
     let downstream = Downstream {
         scheduler: scheduler.clone(),
         socket,
         clock: clock.clone(),
+        cancel: cancel.clone(),
     };
     let delivery = clock.clone();
     let service = service_fn(move |request| {
         let scheduler = scheduler.clone();
         let tracking = connection.clone();
         let clock = clock.clone();
+        let cancel = cancel.clone();
         async move {
-            let response = match handle(request, scheduler.clone(), tracking, clock.clone()).await {
-                Ok(response) => response,
-                Err(error) => {
-                    if let Some(c) = clock {
-                        *c.lock().unwrap() = Deadline::passive(120);
+            let response =
+                match handle(request, scheduler.clone(), tracking, clock.clone(), cancel).await {
+                    Ok(response) => response,
+                    Err(error) => {
+                        if let Some(c) = clock {
+                            let abort = c.lock().unwrap().abort_on_disconnect;
+                            *c.lock().unwrap() = Deadline::passive_with_abort(120, abort);
+                        }
+                        error_response(&scheduler, error)
                     }
-                    error_response(&scheduler, error)
-                }
-            };
+                };
             Ok::<_, Infallible>(response)
         }
     });
@@ -795,8 +928,46 @@ async fn serve_one(socket: TcpStream, scheduler: Arc<Scheduler>, clock: Option<C
         .serve_connection(TokioIo::new(downstream), service)
         .await;
     let exchange = tracking.lock().unwrap().take();
-    if let Some((mut lease, _driver, completion, trace)) = exchange {
-        if result.is_ok() {
+    if let Some((mut lease, driver, completion, trace, aborted)) = exchange {
+        let was_aborted = aborted.load(Ordering::Acquire)
+            || delivery.as_ref().is_some_and(|d| {
+                let g = d.lock().unwrap();
+                g.abort_on_disconnect && g.disconnected
+            });
+        if was_aborted {
+            // Immediately close the upstream TCP socket before verifying quiescence.
+            drop(driver);
+            let invalid = completion
+                .as_ref()
+                .and_then(|c| c.lock().unwrap().invalid_reason().map(str::to_owned));
+            if let Some(why) = invalid {
+                lease.set_detail(why);
+            } else {
+                let already_complete = completion.as_ref().is_some_and(|c| {
+                    c.lock()
+                        .unwrap()
+                        .complete_with(trace.as_ref().map(|t| t.lock().unwrap()).as_deref_mut())
+                        .is_ok()
+                });
+                if already_complete {
+                    if lease.finish(true).await.is_ok()
+                        && let Some(t) = trace
+                    {
+                        t.lock().unwrap().finish(true);
+                    }
+                } else {
+                    crate::live::diagnostic("upstream_abort_sent");
+                    arm_cancel_deadline(&delivery);
+                    if let Ok(settle_us) = lease.finish_aborted(AbortStage::Streaming).await
+                        && let Some(t) = trace
+                    {
+                        t.lock()
+                            .unwrap()
+                            .finish_aborted(AbortStage::Streaming.label(), settle_us);
+                    }
+                }
+            }
+        } else if result.is_ok() {
             let outcome = match completion {
                 None => Ok(()),
                 Some(c) => c
@@ -978,6 +1149,7 @@ async fn handle(
     s: Arc<Scheduler>,
     tracking: Tracking,
     clock: Option<Clock>,
+    cancel: Option<Arc<Notify>>,
 ) -> Result<Response<Body>> {
     let path = request.uri().path();
     if request.method() == "GET" {
@@ -1140,14 +1312,15 @@ async fn handle(
         streaming,
     );
     let mut lease = if let Some(c) = &clock {
-        *c.lock().unwrap() = Deadline::passive(FIFO_WAIT.as_secs() + 120);
+        let abort = c.lock().unwrap().abort_on_disconnect;
+        *c.lock().unwrap() = Deadline::passive_with_abort(FIFO_WAIT.as_secs() + 120, abort);
         let admission = s
             .acquire(target, prompt, cap, Some(Instant::now() + FIFO_WAIT))
             .await;
-        *c.lock().unwrap() = Deadline::passive(120);
+        *c.lock().unwrap() = Deadline::passive_with_abort(120, abort);
         match admission {
             Ok(lease) => {
-                *c.lock().unwrap() = Deadline::preparation(Instant::now());
+                *c.lock().unwrap() = Deadline::preparation_with_abort(Instant::now(), abort);
                 lease
             }
             Err(Error::Timeout) => {
@@ -1186,6 +1359,9 @@ async fn handle(
                         }
                         BlockReason::AbsoluteInferenceTimeout => {
                             "inference exceeded 3600s absolute time limit"
+                        }
+                        BlockReason::CancellationUnverified => {
+                            "post-cancel idle verification exceeded bounded settle deadline"
                         }
                         _ => "request deadline exceeded",
                     };
@@ -1259,10 +1435,51 @@ async fn handle(
     if let Some(t) = &mut trace {
         t.sent()
     }
-    let response = sender.send_request(upstream).await.map_err(|_| {
-        lease.set_detail("upstream inference request failed before response headers");
-        Error::Disconnected
-    })?;
+    let response = if let Some(cancel_notify) = cancel.as_ref().filter(|_| s.abort_enabled()) {
+        let outcome = {
+            let mut notified = std::pin::pin!(cancel_notify.notified());
+            notified.as_mut().enable();
+            let mut send = std::pin::pin!(sender.send_request(upstream));
+            std::future::poll_fn(|cx| {
+                if clock
+                    .as_ref()
+                    .is_some_and(|c| c.lock().unwrap().disconnected)
+                    || notified.as_mut().poll(cx).is_ready()
+                {
+                    return Poll::Ready(Ok(None));
+                }
+                match send.as_mut().poll(cx) {
+                    Poll::Ready(Ok(resp)) => Poll::Ready(Ok(Some(resp))),
+                    Poll::Ready(Err(_)) => Poll::Ready(Err(())),
+                    Poll::Pending => Poll::Pending,
+                }
+            })
+            .await
+        };
+        match outcome {
+            Ok(Some(resp)) => resp,
+            Ok(None) => {
+                drop(sender);
+                drop(driver);
+                crate::live::diagnostic("upstream_abort_sent");
+                arm_cancel_deadline(&clock);
+                let settle_us = lease.finish_aborted(AbortStage::BeforeHeaders).await?;
+                if let Some(mut t) = trace {
+                    t.finish_aborted(AbortStage::BeforeHeaders.label(), settle_us);
+                }
+                return Err(Error::Cancelled);
+            }
+            Err(()) => {
+                lease.set_detail("upstream inference request failed before response headers");
+                return Err(Error::Disconnected);
+            }
+        }
+    } else {
+        sender.send_request(upstream).await.map_err(|_| {
+            lease.set_detail("upstream inference request failed before response headers");
+            Error::Disconnected
+        })?
+    };
     let (mut parts, body) = response.into_parts();
     if parts.status.is_informational() {
         lease.set_detail("backend returned unexpected 1xx informational status");
@@ -1313,9 +1530,17 @@ async fn handle(
         s.invalid_response(why);
     }
     let slot_id = lease.id;
-    *tracking.lock().unwrap() = Some((lease, driver, completion.clone(), trace.clone()));
+    let aborted = Arc::new(AtomicBool::new(false));
+    *tracking.lock().unwrap() = Some((
+        lease,
+        driver,
+        completion.clone(),
+        trace.clone(),
+        aborted.clone(),
+    ));
     let scheduler_for_frame = s.clone();
     let mut generating = false;
+    let clock_for_abort = clock.clone();
 
     let body = body.map_frame(move |frame| {
         if let Some(bytes) = frame.data_ref() {
@@ -1361,7 +1586,12 @@ async fn handle(
         }
         frame
     });
-    Ok(Response::from_parts(parts, body.boxed_unsync()))
+    let boxed: Body = if let Some(cancel_notify) = cancel.filter(|_| s.abort_enabled()) {
+        AbortableBody::new(body, clock_for_abort, cancel_notify, aborted).boxed_unsync()
+    } else {
+        body.boxed_unsync()
+    };
+    Ok(Response::from_parts(parts, boxed))
 }
 
 struct Driver(tokio::task::JoinHandle<()>);

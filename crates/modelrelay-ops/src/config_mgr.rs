@@ -7,8 +7,14 @@ use crate::{
         read_regular_text, valid_id, verify_doc,
     },
 };
-use modelrelay_core::plugin_host::{PluginClient, load_pins};
-use modelrelay_plugin_sdk::backend::{ValidateParams, ValidateReply};
+use modelrelay_core::{
+    CancelMode,
+    plugin_host::{PluginClient, load_pins},
+};
+use modelrelay_plugin_sdk::{
+    backend::{ValidateParams, ValidateReply},
+    manifest::PluginManifest,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::{
@@ -121,6 +127,8 @@ pub struct ConfigPinsDoc {
     pub relay_sha256: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_remote_backend: bool,
+    #[serde(default, skip_serializing_if = "CancelMode::is_default")]
+    pub cancel_mode: CancelMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop: Option<DesktopPolicyDoc>,
 }
@@ -281,6 +289,23 @@ pub fn validate_operator_config(
             backend.plugin
         ));
     }
+    if pins.cancel_mode == CancelMode::Abort {
+        let manifest_path = plugins_dir.join(&backend.plugin).join("plugin.json");
+        let manifest_doc = read_regular_text(&manifest_path, 16_384)?.ok_or_else(|| {
+            format!(
+                "missing plugin.json for backend '{}' when validating cancel_mode",
+                backend.plugin
+            )
+        })?;
+        let manifest: PluginManifest = serde_json::from_str(&manifest_doc.text)
+            .map_err(|e| format!("invalid plugin.json for backend '{}': {e}", backend.plugin))?;
+        if !manifest.capabilities.iter().any(|c| c == "http_cancel") {
+            return Err(format!(
+                "cancel_mode 'abort' requires backend plugin '{}' to advertise capability 'http_cancel'",
+                backend.plugin
+            ));
+        }
+    }
 
     if relay.models.is_empty()
         || relay.profiles.is_empty()
@@ -401,6 +426,26 @@ pub fn plan_config_change(
     desktop: Option<DesktopPolicyDoc>,
     run_backend_validate: bool,
 ) -> OpsResult<ConfigPlan> {
+    plan_config_change_with_cancel(
+        install_dir,
+        plugins_dir,
+        draft_relay,
+        allow_remote_backend,
+        CancelMode::Drain,
+        desktop,
+        run_backend_validate,
+    )
+}
+
+pub fn plan_config_change_with_cancel(
+    install_dir: &Path,
+    plugins_dir: &Path,
+    draft_relay: &RelayConfigDoc,
+    allow_remote_backend: bool,
+    cancel_mode: CancelMode,
+    desktop: Option<DesktopPolicyDoc>,
+    run_backend_validate: bool,
+) -> OpsResult<ConfigPlan> {
     let mut relay_text = serde_json::to_string_pretty(draft_relay)
         .map_err(|e| format!("serialize relay.json: {e}"))?;
     relay_text.push('\n');
@@ -408,6 +453,7 @@ pub fn plan_config_change(
     let pins = ConfigPinsDoc {
         relay_sha256: relay_sha256.clone(),
         allow_remote_backend,
+        cancel_mode,
         desktop,
     };
     validate_operator_config(plugins_dir, draft_relay, &pins, run_backend_validate)?;
@@ -769,6 +815,68 @@ mod tests {
         assert!(!can_rollback(&root));
         // Second rollback refuses.
         assert!(rollback_config(&root, false).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancel_mode_abort_requires_http_cancel_capability_and_roundtrips() {
+        let root = temp_dir("cancel_mode");
+        let (plugins, sha) = setup_fake_backend(&root);
+        let local = sample_relay(&sha, "127.0.0.1:1234", 16384);
+
+        // Backend without http_cancel capability rejects CancelMode::Abort fail-closed.
+        let err = plan_config_change_with_cancel(
+            &root,
+            &plugins,
+            &local,
+            false,
+            CancelMode::Abort,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("http_cancel"), "unexpected error: {err}");
+
+        // Adding http_cancel capability and re-pinning permits CancelMode::Abort.
+        fs::write(
+            plugins.join("fake-be").join("plugin.json"),
+            r#"{"schema":1,"host":1,"kind":"backend","id":"fake-be","version":"0.1.0","executable":"fake-be.exe","min":1,"max":1,"capabilities":["inspect","validate","lifecycle","http_cancel"]}"#,
+        )
+        .unwrap();
+        let _ = pin_plugin(&plugins, "fake-be").unwrap();
+
+        let plan = plan_config_change_with_cancel(
+            &root,
+            &plugins,
+            &local,
+            false,
+            CancelMode::Abort,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(
+            plan.proposed_pins
+                .text
+                .contains(r#""cancel_mode": "abort""#)
+        );
+        let _ = apply_config_plan(&root, &plan, false).unwrap();
+        let loaded = load_operator_config(&root).unwrap().unwrap();
+        assert_eq!(loaded.pins.cancel_mode, CancelMode::Abort);
+
+        // Switching back to Drain omits cancel_mode (default) cleanly.
+        let plan_drain = plan_config_change_with_cancel(
+            &root,
+            &plugins,
+            &local,
+            false,
+            CancelMode::Drain,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(!plan_drain.proposed_pins.text.contains("cancel_mode"));
 
         let _ = fs::remove_dir_all(&root);
     }

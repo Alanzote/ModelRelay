@@ -401,6 +401,22 @@ impl<'p> Controller<'p> {
         Ok(())
     }
 
+    fn wait_idle(
+        &mut self,
+        timeout_ms: u64,
+        min_idle_checks: u32,
+        dwell_ms: u64,
+    ) -> Result<(u64, u32), Option<String>> {
+        let State::Owned(receipt) = std::mem::replace(&mut self.state, State::Blocked) else {
+            return Err(detail("no owned resident for cancel settle"));
+        };
+        let result = self
+            .client
+            .wait_idle(&receipt, timeout_ms, min_idle_checks, dwell_ms)?;
+        self.state = State::Owned(receipt);
+        Ok(result)
+    }
+
     fn release(&mut self, receipt: Receipt<'_>) -> Result<(), Option<String>> {
         let start = Instant::now();
         self.client.verify_idle(&receipt)?;
@@ -520,6 +536,117 @@ impl Client {
             )));
         }
         self.verify_resident_match(expected, " during idle check")
+    }
+
+    fn wait_idle(
+        &mut self,
+        receipt: &Receipt<'_>,
+        timeout_ms: u64,
+        min_idle_checks: u32,
+        dwell_ms: u64,
+    ) -> Result<(u64, u32), Option<String>> {
+        let expected = &receipt.identity;
+        let reference = &expected.reference;
+        let timeout_ms = timeout_ms.clamp(100, 120_000);
+        let min_idle_checks = min_idle_checks.clamp(1, 5);
+        let dwell_ms = dwell_ms.clamp(0, 2_000);
+        let started = Instant::now();
+        let outer_deadline = *self.deadline();
+        let deadline = outer_deadline.min(started + Duration::from_millis(timeout_ms));
+        let mut polls = 0u32;
+        let mut consecutive_idle = 0u32;
+        let mut last_busy = String::from("backend not idle");
+
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(detail(format!(
+                    "cancel settle timed out after {}ms ({last_busy})",
+                    started.elapsed().as_millis()
+                )));
+            }
+            *self.deadline() = deadline.min(now + super::wire::TIMEOUT);
+            self.verify_resident_match(expected, " during cancel settle")?;
+            let id = self
+                .sequence()
+                .map_err(|()| detail("RPC sequence exhausted"))?;
+            let status = self
+                .exchange(&RpcCall {
+                    kind: "rpcCall",
+                    call_id: id,
+                    endpoint: "getInstanceProcessingState",
+                    parameter: Some(ProcessingStateParam {
+                        specifier: InstanceSpecifier {
+                            kind: "instanceReference",
+                            instance_reference: reference,
+                        },
+                        throw_if_not_found: true,
+                    }),
+                })
+                .map_err(|()| detail("processing state query failed during cancel settle"))?;
+            polls = polls.saturating_add(1);
+            let parsed = serde_json::from_value::<ProcessingStateReply>(status.clone())
+                .ok()
+                .filter(|r| r.kind == "rpcResult" && r.call_id == id);
+            let Some(reply) = parsed else {
+                return Err(detail(
+                    "unexpected processing state reply during cancel settle",
+                ));
+            };
+            if reply.result.status == "idle" && reply.result.queued == 0 {
+                consecutive_idle += 1;
+                if consecutive_idle >= min_idle_checks {
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(detail(format!(
+                        "cancel settle timed out during confirmation dwell after {}ms",
+                        started.elapsed().as_millis()
+                    )));
+                }
+                if dwell_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(dwell_ms).min(remaining));
+                }
+            } else {
+                consecutive_idle = 0;
+                last_busy = describe_processing_state(&status, id);
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(detail(format!(
+                        "cancel settle timed out after {}ms ({last_busy})",
+                        started.elapsed().as_millis()
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(100).min(remaining));
+            }
+        }
+
+        // Verify full load/prediction config and final identity match after settling idle.
+        *self.deadline() = outer_deadline.min(Instant::now() + super::wire::TIMEOUT);
+        let actual_load = self
+            .config("getLoadConfig", reference)
+            .map_err(|()| detail("load config query failed after cancel settle"))?;
+        if actual_load != receipt.profile.load {
+            return Err(detail(describe_config_drift(
+                "load",
+                &actual_load,
+                &receipt.profile.load,
+            )));
+        }
+        let actual_prediction = self
+            .config("getBasePredictionConfig", reference)
+            .map_err(|()| detail("prediction config query failed after cancel settle"))?;
+        if actual_prediction != receipt.profile.prediction {
+            return Err(detail(describe_config_drift(
+                "prediction",
+                &actual_prediction,
+                &receipt.profile.prediction,
+            )));
+        }
+        self.verify_resident_match(expected, " after cancel settle")?;
+        let settled_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        Ok((settled_ms, polls))
     }
 
     fn load(

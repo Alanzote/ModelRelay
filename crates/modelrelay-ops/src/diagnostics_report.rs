@@ -14,6 +14,10 @@ use std::os::windows::fs::MetadataExt;
 
 const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Report {
     pub schema: u64,
@@ -24,6 +28,12 @@ pub struct Report {
     pub requests: u64,
     pub completed: u64,
     pub canceled: u64,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub aborted_cancels: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub median_cancel_settle_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_cancel_settle_ms: Option<f64>,
     pub incomplete: u64,
     pub samples: u64,
     pub dropped: Option<u64>,
@@ -173,6 +183,8 @@ pub fn analyze_reader<R: Read>(reader: R) -> OpsResult<Report> {
     let mut requests = 0u64;
     let mut completed = 0u64;
     let mut canceled = 0u64;
+    let mut aborted_cancels = 0u64;
+    let mut cancel_settle_ms_samples: Vec<f64> = Vec::new();
     let mut incomplete = 0u64;
     let mut samples = 0u64;
     let mut sealed = false;
@@ -277,7 +289,13 @@ pub fn analyze_reader<R: Read>(reader: R) -> OpsResult<Report> {
         let outcome = v["outcome"].as_str().unwrap_or("incomplete");
         match outcome {
             "completed" => completed += 1,
-            "canceled" => canceled += 1,
+            "canceled" => {
+                canceled += 1;
+                if let Some(us) = v.get("cancel_settle_us").and_then(Value::as_u64) {
+                    aborted_cancels += 1;
+                    cancel_settle_ms_samples.push(us as f64 / 1000.0);
+                }
+            }
             _ => incomplete += 1,
         }
         let lc = v["lifecycle"].as_str().unwrap_or("other");
@@ -410,6 +428,13 @@ pub fn analyze_reader<R: Read>(reader: R) -> OpsResult<Report> {
         None
     };
 
+    let median_cancel_settle_ms = median_f64(&mut cancel_settle_ms_samples);
+    let max_cancel_settle_ms = cancel_settle_ms_samples
+        .iter()
+        .copied()
+        .reduce(f64::max)
+        .map(round2);
+
     Ok(Report {
         schema,
         relay,
@@ -419,6 +444,9 @@ pub fn analyze_reader<R: Read>(reader: R) -> OpsResult<Report> {
         requests,
         completed,
         canceled,
+        aborted_cancels,
+        median_cancel_settle_ms,
+        max_cancel_settle_ms,
         incomplete,
         samples,
         dropped,
@@ -484,6 +512,19 @@ pub fn format_report_text(report: &Report) -> String {
             .dropped
             .map_or_else(|| "unknown".into(), |n| n.to_string()),
     );
+    if report.aborted_cancels > 0 {
+        let _ = writeln!(
+            out,
+            "Aborted cancels: {} | settle median {} ms | max {} ms",
+            report.aborted_cancels,
+            report
+                .median_cancel_settle_ms
+                .map_or_else(|| "n/a".into(), |ms| format!("{ms:.1}")),
+            report
+                .max_cancel_settle_ms
+                .map_or_else(|| "n/a".into(), |ms| format!("{ms:.1}")),
+        );
+    }
     let _ = writeln!(
         out,
         "Lifecycle: startup {} | transition {} | reload {} | reuse {} | short switches {}",
@@ -606,5 +647,26 @@ mod tests {
         assert_eq!(hw.vram_peak_mib, Some(21504.0));
         assert_eq!(hw.power_max_w, Some(250.0));
         assert_eq!(hw.temp_max_c, Some(60));
+    }
+
+    #[test]
+    fn analyzes_aborted_cancel_settle_timings() {
+        let input = concat!(
+            r#"{"schema":1,"relay":"0.1.0","start_unix_us":1,"detailed":false,"logical_cpus":8}"#,
+            "\n",
+            r#"{"mode":"operator","profile":1,"context":196608,"cap":24576,"bytes":4096,"stream":true,"start_us":100,"queue_us":10,"prepare_us":20,"load_us":0,"unload_us":0,"active_slots":1,"peak_active":1,"reserved_kv_tokens":5000,"queue_reason":"none","lifecycle":"reuse","sent_us":150,"http":200,"frames":4,"end_us":5000,"outcome":"canceled","cancel_mode":"abort_streaming","cancel_settle_us":180000}"#,
+            "\n",
+            r#"{"mode":"operator","profile":1,"context":196608,"cap":24576,"bytes":4096,"stream":true,"start_us":6000,"queue_us":10,"prepare_us":20,"load_us":0,"unload_us":0,"active_slots":1,"peak_active":1,"reserved_kv_tokens":5000,"queue_reason":"none","lifecycle":"reuse","sent_us":6050,"frames":0,"end_us":9000,"outcome":"canceled","cancel_mode":"abort_prefill","cancel_settle_us":420000}"#,
+            "\n",
+            r#"{"summary":{"total_queue_us":20,"total_prepare_us":40,"requests":2,"incomplete":2,"samples":0,"startup":0,"transition":0,"reload":0,"reuse":2,"dropped":0,"capped":false,"active_at_stop":0,"duration_us":10000}}"#,
+            "\n"
+        );
+        let rep = analyze_reader(input.as_bytes()).unwrap();
+        assert_eq!(rep.canceled, 2);
+        assert_eq!(rep.aborted_cancels, 2);
+        assert_eq!(rep.median_cancel_settle_ms, Some(300.0));
+        assert_eq!(rep.max_cancel_settle_ms, Some(420.0));
+        let text = format_report_text(&rep);
+        assert!(text.contains("Aborted cancels: 2 | settle median 300.0 ms | max 420.0 ms"));
     }
 }

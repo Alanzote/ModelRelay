@@ -212,7 +212,16 @@ impl Session {
         method: &str,
         params: T,
     ) -> Result<R> {
-        self.call_with_progress(method, params, |_| {})
+        self.call_with_limit_and_progress(method, params, None, |_| {})
+    }
+
+    pub fn call_with_limit<T: Serialize, R: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: T,
+        limit: Duration,
+    ) -> Result<R> {
+        self.call_with_limit_and_progress(method, params, Some(limit), |_| {})
     }
 
     pub fn take_detail(&mut self) -> Option<String> {
@@ -223,6 +232,16 @@ impl Session {
         &mut self,
         method: &str,
         params: T,
+        on_progress: impl FnMut(u8),
+    ) -> Result<R> {
+        self.call_with_limit_and_progress(method, params, None, on_progress)
+    }
+
+    fn call_with_limit_and_progress<T: Serialize, R: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: T,
+        limit_override: Option<Duration>,
         mut on_progress: impl FnMut(u8),
     ) -> Result<R> {
         self.last_detail = None;
@@ -236,11 +255,11 @@ impl Session {
         if body.len() > LIMIT {
             return Err(Error::Protocol);
         }
-        let limit = match method {
+        let limit = limit_override.unwrap_or_else(|| match method {
             "qualify_load" => Duration::from_secs(130),
             "qualify_unload" => Duration::from_secs(40),
             _ => self.timeout,
-        };
+        });
         let limit = if let Some(end) = self.expires {
             limit.min(
                 end.checked_duration_since(std::time::Instant::now())

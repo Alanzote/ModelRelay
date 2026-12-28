@@ -404,6 +404,8 @@ struct Pins {
     relay_sha256: String,
     #[serde(default)]
     allow_remote_backend: bool,
+    #[serde(default)]
+    cancel_mode: crate::CancelMode,
     #[serde(default, deserialize_with = "desktop::present")]
     desktop: Option<desktop::Desktop>,
 }
@@ -436,11 +438,12 @@ impl Preset {
         }
         let plugin_pins = load_pins(plugins_root)?;
         let relay = pin_image(&checked(live_root, "relay.json")?, &pins.relay_sha256)?;
-        let host = Supervisor::open_with_options(
+        let host = Supervisor::open_with_policy(
             live_root,
             plugins_root,
             Duration::from_secs(15),
             pins.allow_remote_backend,
+            pins.cancel_mode,
         )?;
         let backend = &host.config.backends[0];
         let pin = plugin_pins
@@ -468,8 +471,16 @@ impl Preset {
         } else {
             backend.endpoint.ip().is_loopback()
         };
+        let cancel_ok = pins.cancel_mode != crate::CancelMode::Abort
+            || host
+                .plugin
+                .manifest
+                .capabilities
+                .iter()
+                .any(|s| s == "http_cancel");
         if host.plugin.path != image
             || !endpoint_ok
+            || !cancel_ok
             || !host
                 .plugin
                 .manifest

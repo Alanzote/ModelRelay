@@ -94,9 +94,10 @@ pub(super) fn init(base: &Path) -> Result<()> {
 pub(crate) fn event(code: &'static str) {
     let (level, component) = match code {
         "control_failure" => (LogLevel::Error, "control"),
-        "interrupt" | "client_disconnected" | "recovery_requires_service_reset" => {
-            (LogLevel::Warn, "operator")
-        }
+        "interrupt"
+        | "client_disconnected"
+        | "upstream_abort_sent"
+        | "recovery_requires_service_reset" => (LogLevel::Warn, "operator"),
         "cancellation_settled" => (LogLevel::Info, "scheduler"),
         _ => (LogLevel::Info, "operator"),
     };

@@ -107,6 +107,66 @@ fn exact_profiles_switch_and_reuse_then_clean_reconnect() {
 }
 
 #[test]
+fn wait_idle_polls_until_settled_and_enforces_pre_start_confirmation_dwell() {
+    let d = profile(DEVELOPER, 65536);
+    let lab = Lab::new();
+    let mut s = lab.session();
+    assert_eq!(s.select(&d), Ok(Change::Loaded));
+
+    // 1. Streaming cancel: generating -> generating -> idle settles on poll 3.
+    lab.peer
+        .set_processing_sequence([("generating", 0), ("generating", 0), ("idle", 0)]);
+    let (_ms, polls) = s.wait_idle(5_000, 1, 0).unwrap();
+    assert_eq!(polls, 3);
+    assert!(matches!(s.state, State::Owned(_)));
+
+    // 2. Pre-start race: transient idle -> processingPrompt -> idle -> idle
+    // requires two consecutive idle checks separated by dwell_ms.
+    lab.peer.set_processing_sequence([
+        ("idle", 0),
+        ("processingPrompt", 0),
+        ("idle", 0),
+        ("idle", 0),
+    ]);
+    let (ms, polls) = s.wait_idle(5_000, 2, 50).unwrap();
+    assert_eq!(polls, 4);
+    assert!(ms >= 50);
+    assert!(matches!(s.state, State::Owned(_)));
+
+    // 3. Still cleans up normally afterwards.
+    s.unload().unwrap();
+    assert!(!lab.peer.resident());
+}
+
+#[test]
+fn wait_idle_fails_closed_on_timeout_and_config_drift() {
+    let d = profile(DEVELOPER, 65536);
+    // Timeout while backend stays generating -> fails closed with sanitized detail.
+    let lab = Lab::new();
+    let mut s = lab.session();
+    assert_eq!(s.select(&d), Ok(Change::Loaded));
+    lab.peer.fault("busy");
+    let err = s.wait_idle(250, 1, 0).unwrap_err().unwrap();
+    assert!(
+        err.contains("cancel settle timed out") && err.contains("status=generating"),
+        "unexpected timeout detail: {err}"
+    );
+    assert_blocked(&mut s);
+
+    // Load config drift during cancel settle -> fails closed with key-only drift detail.
+    let lab = Lab::new();
+    let mut s = lab.session();
+    assert_eq!(s.select(&d), Ok(Change::Loaded));
+    lab.peer.fault("drift");
+    let err = s.wait_idle(2_000, 1, 0).unwrap_err().unwrap();
+    assert!(
+        err.contains("load config drift") && err.contains("llm.load.contextLength"),
+        "unexpected drift detail: {err}"
+    );
+    assert_blocked(&mut s);
+}
+
+#[test]
 fn pre_unload_and_reuse_require_same_idle_identity_and_all_fields() {
     let a = profile(ARCHITECT, 524288);
     let d = profile(DEVELOPER, 65536);

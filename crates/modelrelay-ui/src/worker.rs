@@ -367,14 +367,16 @@ async fn handle_command(install_dir: &Path, cmd: WorkerCommand) -> WorkerEvent {
         WorkerCommand::PlanConfig {
             relay,
             allow_remote_backend,
+            cancel_mode,
             desktop,
             for_setup,
         } => {
-            let result = config_mgr::plan_config_change(
+            let result = config_mgr::plan_config_change_with_cancel(
                 install_dir,
                 &plugins_dir,
                 &relay,
                 allow_remote_backend,
+                cancel_mode,
                 desktop,
                 true,
             );

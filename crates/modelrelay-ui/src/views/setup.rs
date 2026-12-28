@@ -486,6 +486,7 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
                         actions.push(UiAction::Enqueue(WorkerCommand::PlanConfig {
                             relay,
                             allow_remote_backend: state.setup.allow_remote_backend,
+                            cancel_mode: modelrelay_core::CancelMode::Drain,
                             desktop,
                             for_setup: true,
                         }));

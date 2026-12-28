@@ -6,7 +6,10 @@ use super::{Change, Controller, Profile, State, detail};
 use crate::framing;
 use modelrelay_plugin_sdk::{
     EmptyParams,
-    backend::{AppliedReply, LoadParams, ResidentSpec, SnapshotReply, UnloadParams, ValidateReply},
+    backend::{
+        AppliedReply, LoadParams, ResidentSpec, SnapshotReply, UnloadParams, ValidateReply,
+        WaitIdleParams, WaitIdleReply,
+    },
     manifest::HelloParams,
 };
 use serde_json::Value;
@@ -101,6 +104,25 @@ fn dispatch<'p>(
             controller.unload()?;
             *current = None;
             serde_json::to_value(AppliedReply { applied: true }).map_err(|_| None)
+        }
+        "wait_idle" => {
+            let Some(active) = current.as_ref() else {
+                return Err(detail("no active resident for cancel settle"));
+            };
+            let params: WaitIdleParams = serde_json::from_str(raw_params).map_err(|_| None)?;
+            if params.epoch != 1 || params.instance != active.instance {
+                return Err(detail("cancel settle epoch or instance mismatch"));
+            }
+            let (settled_ms, polls) =
+                controller.wait_idle(params.timeout_ms, params.min_idle_checks, params.dwell_ms)?;
+            serde_json::to_value(WaitIdleReply {
+                epoch: 1,
+                resident: current.clone(),
+                idle: true,
+                settled_ms,
+                polls,
+            })
+            .map_err(|_| None)
         }
         _ => Err(None),
     }

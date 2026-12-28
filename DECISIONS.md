@@ -1,5 +1,14 @@
 # Architecture decisions
 
+## Capability-Gated Native HTTP Cancellation (`http_cancel` + `wait_idle`) | 2026-12-28
+
+Chose **Option 1 (Capability-Gated HTTP Upstream Abort + Bounded Verified-Quiescence Barrier)** over rewriting `/v1/chat/completions` onto LM Studio's undocumented WebSocket `predict` channel:
+
+- **Preserve raw HTTP/SSE, tool IDs, reasoning & vision byte-for-byte:** Keeping inference on direct `/v1/chat/completions` avoids re-implementing an OpenAI ↔ private-WS translator (which would also require `files`-namespace image uploads for multimodal `image_url`, lack named `tool_choice` on SDK 2.1.0, and require an unapproved async WebSocket crate).
+- **Generic, vendor-neutral contract (`"http_cancel"` + `wait_idle`):** Added typed `WaitIdleParams` (`epoch`, `instance`, `timeout_ms`, `min_idle_checks`, `dwell_ms`) and `WaitIdleReply` to `modelrelay-plugin-sdk` under protocol v1, keeping core and UI 100% vendor-neutral. Backends without `"http_cancel"` (and `lmstudio-observer`) cannot opt into abort mode.
+- **Explicit opt-in policy (`cancel_mode: "drain" | "abort"`, default `"drain"`) on `config/pins.json`:** Leaves `relay.json` schemas and `relay_sha256` unchanged, fails closed at startup (`Error::Unsupported`) if `"abort"` is requested without `"http_cancel"`, and keeps production on `"drain"` until Phase 2 live qualification against LM Studio `0.4.31+1` passes.
+- **Two-stage settle policy & fail-closed multi-slot barrier:** Streaming disconnects use `15 s` / `1` idle check; pre-headers (mid-prefill) disconnects use `90 s` / `2` consecutive idle checks separated by `250 ms` dwell to close the pre-start race. Under `max_parallel >= 2`, aborting Slot 1 drops Slot 1's upstream HTTP socket immediately (ending GPU contention with Slot 2) while holding Slot 1's slot/KV reservation and blocking new admissions (`pending_aborts > 0`) until all non-aborted slots finish and a single elected leader proves verified idle + full config/identity parity (latching `BlockReason::CancellationUnverified` fail-closed on timeout or drift).
+
 ## File-Operation `amend_scope` & Dual Post-Amendment Modes (`revalidate` vs `resume`) | 2026-12-27
 
 Following live analysis of pilot project batch **S51** (`b8834ba9-9860-463c-8be9-e977f126e58b`), where `S51.s51t2` created granted `tests/vehicle_physics_spin_test.cpp` but `mr_plan` omitted `modify CMakeLists.txt`, blocking `mr_submit` on `unexpected / modify / CMakeLists.txt` and forcing full batch abandonment (discarding both `T1`'s settled work and `T2`'s verified work because `amend_scope` previously supported only `workspaces` and required an existing `last_submission`):

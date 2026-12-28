@@ -1,4 +1,6 @@
 use serde_json::{Value, json};
+#[cfg(test)]
+use std::collections::VecDeque;
 use std::{
     io::ErrorKind,
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
@@ -28,6 +30,8 @@ struct State {
     fault: String,
     #[cfg(test)]
     calls: Vec<String>,
+    #[cfg(test)]
+    processing_sequence: VecDeque<(&'static str, u64)>,
     #[cfg(not(test))]
     trace: Option<std::fs::File>,
     model: Option<Model>,
@@ -92,6 +96,13 @@ impl Peer {
     #[cfg(test)]
     pub(super) fn calls(&self) -> Vec<String> {
         self.state.lock().unwrap().calls.clone()
+    }
+    #[cfg(test)]
+    pub(super) fn set_processing_sequence(
+        &self,
+        seq: impl IntoIterator<Item = (&'static str, u64)>,
+    ) {
+        self.state.lock().unwrap().processing_sequence = seq.into_iter().collect();
     }
     #[cfg(test)]
     pub(super) fn resident(&self) -> bool {
@@ -243,10 +254,22 @@ impl State {
                     .collect();
                 json!({"fields":fields})
             }
-            "getInstanceProcessingState" => json!({
-                "status":if self.predictions != 0 || self.fault == "busy" {"generating"} else {"idle"},
-                "queued":u8::from(self.fault == "queued")
-            }),
+            "getInstanceProcessingState" => {
+                #[cfg(test)]
+                if let Some((status, queued)) = self.processing_sequence.pop_front() {
+                    json!({ "status": status, "queued": queued })
+                } else {
+                    json!({
+                        "status": if self.predictions != 0 || self.fault == "busy" { "generating" } else { "idle" },
+                        "queued": u8::from(self.fault == "queued")
+                    })
+                }
+                #[cfg(not(test))]
+                json!({
+                    "status": if self.predictions != 0 || self.fault == "busy" { "generating" } else { "idle" },
+                    "queued": u8::from(self.fault == "queued")
+                })
+            }
             "unloadModel" => {
                 if self.fault != "stuck" {
                     self.model = None;
