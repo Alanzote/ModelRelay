@@ -14,6 +14,7 @@ Optional switches enable additional test tiers:
   --opencode    Run opt-in OpenCode binary suites in tests/opencode/
   --skip-build  Skip Cargo fmt/check/clippy/test/build steps when iterating on Python tests
   --offline     Pass --offline to Cargo commands (for air-gapped or pre-warmed caches)
+  --headless    Skip live OpenGL/Explorer tray integration harnesses (for headless CI VMs)
 """
 from __future__ import annotations
 
@@ -111,6 +112,11 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--opencode", action="store_true", help="Run opt-in OpenCode binary suites in tests/opencode/")
     parser.add_argument("--skip-build", action="store_true", help="Skip Cargo fmt/check/clippy/test/build steps")
     parser.add_argument("--offline", action="store_true", help="Pass --offline to Cargo commands (requires pre-warmed cache)")
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Skip live OpenGL/Win32 tray harnesses (tray_harness, tray_win32_e2e) that require a desktop GPU and Explorer",
+    )
     args = parser.parse_args(argv)
 
     desktop = args.desktop or args.tray or args.lifetime
@@ -129,7 +135,20 @@ def main(argv: List[str] | None = None) -> int:
                 common.append("--workspace")
             invoke_cargo(["check", *common, "--all-targets"])
             invoke_cargo(["clippy", *common, "--all-targets", "--", "-D", "warnings"])
-            invoke_cargo(["test", *common])
+            if manifest == "Cargo.toml" and args.headless:
+                invoke_cargo(["test", *common, "--exclude", "modelrelay-tray"])
+                invoke_cargo([
+                    "test", "--locked", *offline_flag,
+                    "--manifest-path", manifest, "--target-dir", target_dir,
+                    "-p", "modelrelay-tray", "--lib",
+                ])
+                print(
+                    "=== [skip] modelrelay-tray live OpenGL/Win32 harnesses "
+                    "(tray_harness, tray_win32_e2e) — requires desktop GPU + Explorer (--headless) ===",
+                    flush=True,
+                )
+            else:
+                invoke_cargo(["test", *common])
 
         invoke_cargo(["build", *offline_flag, "--locked", "--workspace", "--target-dir", "target"])
         invoke_cargo([

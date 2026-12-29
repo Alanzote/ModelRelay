@@ -37,7 +37,7 @@ jobs:
 
       - name: Run unified offline verification suite
         shell: pwsh
-        run: python -B tools/test.py
+        run: python -B tools/test.py --headless
 
   non-windows-check:
     name: Non-Windows Seam Check (${{ matrix.os }})
