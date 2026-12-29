@@ -983,6 +983,8 @@ pub struct SetupWizardState {
     pub discovered_models: Vec<DiscoveredModel>,
     pub model_key: String,
     pub discovery_msg: Option<(bool, String)>,
+    pub discovery_busy: bool,
+    pub discovery_unreachable: bool,
     // Step 2
     pub presets: Vec<StarterPreset>,
     pub selected_preset: usize,
@@ -1032,6 +1034,8 @@ impl Default for SetupWizardState {
             discovered_models: Vec::new(),
             model_key: String::new(),
             discovery_msg: None,
+            discovery_busy: false,
+            discovery_unreachable: false,
             presets: Vec::new(),
             selected_preset: 0,
             profiles: Vec::new(),
@@ -1132,6 +1136,77 @@ impl SetupWizardState {
         self.step2_msg = None;
     }
 
+    /// Build the draft local desktop supervision policy from Step 1 fields, if enabled.
+    pub fn build_desktop_policy(&self) -> Option<DesktopPolicyDoc> {
+        if self.allow_remote_backend
+            || !self.desktop_enabled
+            || self.desktop_image.trim().is_empty()
+        {
+            return None;
+        }
+        let launch_args: Vec<String> = self
+            .desktop_launch_args
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let close = if self.desktop_close_enabled && !self.desktop_probe_image.trim().is_empty() {
+            let service = if !self.desktop_service_status.trim().is_empty()
+                && !self.desktop_service_start.trim().is_empty()
+            {
+                let stop: Vec<String> = self
+                    .desktop_service_stop
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect();
+                Some(ServicePolicyDoc {
+                    status_args: self
+                        .desktop_service_status
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect(),
+                    start_args: self
+                        .desktop_service_start
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect(),
+                    stop_args: (!stop.is_empty()).then_some(stop),
+                })
+            } else {
+                None
+            };
+            Some(ClosePolicyDoc {
+                window_class: (!self.desktop_window_class.trim().is_empty())
+                    .then(|| self.desktop_window_class.trim().to_owned()),
+                service,
+                probe_image: PathBuf::from(self.desktop_probe_image.trim()),
+                probe_sha256: self.desktop_probe_sha256.trim().to_owned(),
+                probe_args: self
+                    .desktop_probe_args
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect(),
+            })
+        } else {
+            None
+        };
+        Some(DesktopPolicyDoc {
+            image: PathBuf::from(self.desktop_image.trim()),
+            sha256: if self.desktop_verify == DesktopVerifyMode::Authenticode {
+                String::new()
+            } else {
+                self.desktop_sha256.trim().to_owned()
+            },
+            verify: self.desktop_verify,
+            launch_args,
+            close: close.map(|mut c| {
+                if self.desktop_verify == DesktopVerifyMode::Authenticode {
+                    c.probe_sha256.clear();
+                }
+                c
+            }),
+        })
+    }
+
     pub fn build_setup_draft(
         &self,
         discovered: &[DiscoveredPlugin],
@@ -1176,75 +1251,7 @@ impl SetupWizardState {
             routes: self.routes.clone(),
             roles: self.roles.clone(),
         };
-        let desktop = if !self.allow_remote_backend
-            && self.desktop_enabled
-            && !self.desktop_image.trim().is_empty()
-        {
-            let launch_args: Vec<String> = self
-                .desktop_launch_args
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect();
-            let close = if self.desktop_close_enabled && !self.desktop_probe_image.trim().is_empty()
-            {
-                let service = if !self.desktop_service_status.trim().is_empty()
-                    && !self.desktop_service_start.trim().is_empty()
-                {
-                    let stop: Vec<String> = self
-                        .desktop_service_stop
-                        .split_whitespace()
-                        .map(str::to_owned)
-                        .collect();
-                    Some(ServicePolicyDoc {
-                        status_args: self
-                            .desktop_service_status
-                            .split_whitespace()
-                            .map(str::to_owned)
-                            .collect(),
-                        start_args: self
-                            .desktop_service_start
-                            .split_whitespace()
-                            .map(str::to_owned)
-                            .collect(),
-                        stop_args: (!stop.is_empty()).then_some(stop),
-                    })
-                } else {
-                    None
-                };
-                Some(ClosePolicyDoc {
-                    window_class: (!self.desktop_window_class.trim().is_empty())
-                        .then(|| self.desktop_window_class.trim().to_owned()),
-                    service,
-                    probe_image: PathBuf::from(self.desktop_probe_image.trim()),
-                    probe_sha256: self.desktop_probe_sha256.trim().to_owned(),
-                    probe_args: self
-                        .desktop_probe_args
-                        .split_whitespace()
-                        .map(str::to_owned)
-                        .collect(),
-                })
-            } else {
-                None
-            };
-            Some(DesktopPolicyDoc {
-                image: PathBuf::from(self.desktop_image.trim()),
-                sha256: if self.desktop_verify == DesktopVerifyMode::Authenticode {
-                    String::new()
-                } else {
-                    self.desktop_sha256.trim().to_owned()
-                },
-                verify: self.desktop_verify,
-                launch_args,
-                close: close.map(|mut c| {
-                    if self.desktop_verify == DesktopVerifyMode::Authenticode {
-                        c.probe_sha256.clear();
-                    }
-                    c
-                }),
-            })
-        } else {
-            None
-        };
+        let desktop = self.build_desktop_policy();
         Ok((relay, desktop))
     }
 }
@@ -1379,6 +1386,11 @@ pub enum WorkerCommand {
         plugin_id: String,
         endpoint: SocketAddr,
         allow_remote_backend: bool,
+    },
+    LaunchBackendAndDiscover {
+        plugin_id: String,
+        endpoint: SocketAddr,
+        desktop: DesktopPolicyDoc,
     },
     LoadStarterPresets {
         plugin_id: String,
@@ -1537,7 +1549,10 @@ pub enum WorkerEvent {
         result: Result<Option<Report>, String>,
     },
     LogsLoaded(Result<LogInspectResult, String>),
-    ModelsDiscovered(Result<Vec<DiscoveredModel>, String>),
+    ModelsDiscovered {
+        result: Result<Vec<DiscoveredModel>, String>,
+        unreachable: bool,
+    },
     StarterPresetsLoaded(Result<Vec<StarterPreset>, String>),
     // Benchmarks events
     BenchmarksDataLoaded {
@@ -1985,6 +2000,8 @@ impl AppState {
             UiAction::OpenSetupWizard => {
                 self.setup.active = true;
                 self.setup.step = 1;
+                self.setup.discovery_busy = false;
+                self.setup.discovery_unreachable = false;
                 self.setup.validating_step2 = false;
                 self.setup.auto_advance_step2 = false;
                 self.setup.guided_mcp_confirmed = false;
@@ -2040,6 +2057,20 @@ impl AppState {
                     | WorkerCommand::StartAgenticBenchmark { .. } => {
                         self.benchmarks.running = true;
                         self.benchmarks.notice = None;
+                    }
+                    WorkerCommand::DiscoverModels { .. } => {
+                        self.setup.discovery_busy = true;
+                        self.setup.discovery_unreachable = false;
+                        self.setup.discovery_msg =
+                            Some((true, "Querying installed local models…".into()));
+                    }
+                    WorkerCommand::LaunchBackendAndDiscover { .. } => {
+                        self.setup.discovery_busy = true;
+                        self.setup.discovery_unreachable = false;
+                        self.setup.discovery_msg = Some((
+                            true,
+                            "Starting local backend app and querying models…".into(),
+                        ));
                     }
                     _ => {}
                 }
@@ -2712,22 +2743,30 @@ impl AppState {
                     self.diagnostics.logs_error = Some(e);
                 }
             },
-            WorkerEvent::ModelsDiscovered(res) => match res {
-                Ok(models) => {
-                    if self.setup.model_key.is_empty()
-                        && let Some(first) = models.first()
-                    {
-                        self.setup.model_key = first.key.clone();
+            WorkerEvent::ModelsDiscovered {
+                result,
+                unreachable,
+            } => {
+                self.setup.discovery_busy = false;
+                match result {
+                    Ok(models) => {
+                        if self.setup.model_key.is_empty()
+                            && let Some(first) = models.first()
+                        {
+                            self.setup.model_key = first.key.clone();
+                        }
+                        let count = models.len();
+                        self.setup.discovered_models = models;
+                        self.setup.discovery_unreachable = false;
+                        self.setup.discovery_msg =
+                            Some((true, format!("Discovered {count} model(s) (read-only).")));
                     }
-                    let count = models.len();
-                    self.setup.discovered_models = models;
-                    self.setup.discovery_msg =
-                        Some((true, format!("Discovered {count} model(s) (read-only).")));
+                    Err(e) => {
+                        self.setup.discovery_unreachable = unreachable;
+                        self.setup.discovery_msg = Some((false, e));
+                    }
                 }
-                Err(e) => {
-                    self.setup.discovery_msg = Some((false, e));
-                }
-            },
+            }
             WorkerEvent::StarterPresetsLoaded(res) => match res {
                 Ok(presets) => {
                     self.setup.presets = presets;

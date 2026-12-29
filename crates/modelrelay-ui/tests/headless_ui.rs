@@ -1402,16 +1402,31 @@ fn setup_wizard_chrome_hardware_presets_overwrite_guard_and_benchmarks_handoff()
     ])));
     assert_eq!(state.setup.selected_preset, 2);
 
-    // Step 2 compact discovery layout (empty and populated) + auto-validate transitions.
+    // Step 2 compact discovery layout (empty, offline unreachable with opt-in launch, and populated).
     state.setup.step = 2;
+    state.setup.desktop_image = r"C:\Apps\Backend\backend.exe".into();
     run_headless_frame(&ctx, &mut state);
-    state.setup.discovered_models = vec![DiscoveredModel {
-        key: "sample-model-32b".into(),
-        display_name: "Sample Model 32B".into(),
-        kind: "llm".into(),
-        size_bytes: Some(18_000_000_000),
-    }];
-    state.setup.model_key = "sample-model-32b".into();
+
+    state.setup.discovery_busy = true;
+    state.apply_worker_event(WorkerEvent::ModelsDiscovered {
+        result: Err("discover_models failed (Disconnected): catalog connection failed".into()),
+        unreachable: true,
+    });
+    assert!(!state.setup.discovery_busy);
+    assert!(state.setup.discovery_unreachable);
+    run_headless_frame(&ctx, &mut state);
+
+    state.apply_worker_event(WorkerEvent::ModelsDiscovered {
+        result: Ok(vec![DiscoveredModel {
+            key: "sample-model-32b".into(),
+            display_name: "Sample Model 32B".into(),
+            kind: "llm".into(),
+            size_bytes: Some(18_000_000_000),
+        }]),
+        unreachable: false,
+    });
+    assert!(!state.setup.discovery_unreachable);
+    assert_eq!(state.setup.model_key, "sample-model-32b");
     run_headless_frame(&ctx, &mut state);
 
     // Failed auto-validation keeps user on Step 2 with error message.

@@ -633,11 +633,13 @@ fn render_step1(
                 .changed()
             {
                 state.setup.validated_plan = None;
+                state.setup.discovery_unreachable = false;
             }
         });
         if selected_backend != state.setup.backend_plugin {
             state.setup.backend_plugin = selected_backend.clone();
             state.setup.validated_plan = None;
+            state.setup.discovery_unreachable = false;
             actions.push(UiAction::Enqueue(WorkerCommand::LoadBackendSchema {
                 plugin_id: selected_backend,
             }));
@@ -831,7 +833,9 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
         ui.add_space(10.0);
 
         let valid_ep = state.setup.endpoint_text.trim().parse::<SocketAddr>().ok();
-        let can_discover = !state.setup.backend_plugin.is_empty() && valid_ep.is_some();
+        let can_discover = !state.setup.backend_plugin.is_empty()
+            && valid_ep.is_some()
+            && !state.setup.discovery_busy;
         let mut discover_clicked = false;
 
         if !state.setup.discovered_models.is_empty() {
@@ -862,7 +866,7 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
 
                 widgets::field_label(&mut cols[1], "MODEL KEY", pal);
                 cols[1].horizontal(|ui| {
-                    let btn_w = 104.0;
+                    let btn_w = 112.0;
                     let gap = ui.spacing().item_spacing.x;
                     let input_w = (ui.available_width() - btn_w - gap).max(120.0);
                     if ui
@@ -878,10 +882,15 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
                         state.setup.validated_plan = None;
                         state.setup.step2_msg = None;
                     }
+                    let btn_label = if state.setup.discovery_busy {
+                        "Working…"
+                    } else {
+                        "Discover"
+                    };
                     if widgets::action_button_sized(
                         ui,
                         Icon::Search,
-                        "Discover",
+                        btn_label,
                         ButtonTone::Default,
                         can_discover,
                         Some(btn_w),
@@ -900,7 +909,7 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
         } else {
             widgets::field_label(ui, "MODEL KEY", pal);
             ui.horizontal(|ui| {
-                let btn_w = 142.0;
+                let btn_w = 148.0;
                 let gap = ui.spacing().item_spacing.x;
                 let input_w = (ui.available_width() - btn_w - gap).clamp(160.0, 440.0);
                 if ui
@@ -916,10 +925,15 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
                     state.setup.validated_plan = None;
                     state.setup.step2_msg = None;
                 }
+                let btn_label = if state.setup.discovery_busy {
+                    "Working…"
+                } else {
+                    "Discover Models"
+                };
                 if widgets::action_button_sized(
                     ui,
                     Icon::Search,
-                    "Discover Models",
+                    btn_label,
                     ButtonTone::Primary,
                     can_discover,
                     Some(btn_w),
@@ -944,7 +958,70 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
             }));
         }
 
-        if let Some((ok, ref msg)) = state.setup.discovery_msg {
+        if state.setup.discovery_busy {
+            if let Some((_, ref msg)) = state.setup.discovery_msg {
+                ui.add_space(6.0);
+                ui.label(RichText::new(msg).color(pal.accent).size(12.0));
+            }
+        } else if state.setup.discovery_unreachable {
+            let ep_display = state.setup.endpoint_text.trim();
+            let draft_desktop = state.setup.build_desktop_policy();
+            ui.add_space(8.0);
+            Frame::new()
+                .fill(pal.tint(pal.pending, 18))
+                .stroke(Stroke::new(1.0, pal.pending))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(format!("Backend at {ep_display} is not reachable"))
+                            .color(pal.pending)
+                            .strong()
+                            .size(12.5),
+                    );
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new(
+                            "Open your backend app and click Discover again — or type the exact model key manually above (profile validation works offline).",
+                        )
+                        .color(pal.text_secondary)
+                        .size(12.0),
+                    );
+                    if let Some((false, ref detail)) = state.setup.discovery_msg
+                        && !detail.to_ascii_lowercase().contains("catalog connection failed")
+                    {
+                        ui.add_space(3.0);
+                        ui.label(RichText::new(detail).color(pal.error).size(11.5));
+                    }
+                    if let (Some(desktop), Some(ep)) = (draft_desktop, valid_ep)
+                        && ep.ip().is_loopback()
+                    {
+                        ui.add_space(8.0);
+                        if widgets::action_button(
+                            ui,
+                            Icon::Play,
+                            "Launch Backend & Discover",
+                            ButtonTone::Primary,
+                            !state.setup.discovery_busy,
+                            pal,
+                        )
+                        .on_hover_text(
+                            "Verifies your Step 1 local backend executable, starts it without loading any model, and queries installed models. Leaves the backend open.",
+                        )
+                        .clicked()
+                        {
+                            actions.push(UiAction::Enqueue(
+                                WorkerCommand::LaunchBackendAndDiscover {
+                                    plugin_id: state.setup.backend_plugin.clone(),
+                                    endpoint: ep,
+                                    desktop,
+                                },
+                            ));
+                        }
+                    }
+                });
+        } else if let Some((ok, ref msg)) = state.setup.discovery_msg {
             ui.add_space(6.0);
             ui.label(
                 RichText::new(msg)
@@ -1359,7 +1436,7 @@ fn render_step3(
         let should_close = widgets::modal_dialog(
             ctx,
             "setup_guided_manual_modal",
-            ModalSize::Medium,
+            ModalSize::Wide,
             ModalTone::Accent,
             pal,
             |ui, layout, close| {
@@ -1374,8 +1451,8 @@ fn render_step3(
                         widgets::status_pill(ui, &prev.plugin, pal.accent, false, pal);
                     },
                 );
-                ui.add_space(6.0);
-                let body_h = layout.scroll_height(200.0, 160.0, 420.0);
+                ui.add_space(8.0);
+                let body_h = layout.scroll_height(150.0, 260.0, 560.0);
                 widgets::modal_scroll_body(ui, "setup_guided_manual_scroll", body_h, |ui| {
                     render_guided_manual_card(ctx, ui, &mode, pal);
                 });

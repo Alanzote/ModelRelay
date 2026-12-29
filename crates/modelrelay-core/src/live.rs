@@ -51,6 +51,19 @@ pub fn take_last_startup_detail() -> Option<String> {
     LAST_STARTUP_DETAIL.lock().unwrap().take()
 }
 
+/// Opt-in helper for Setup Wizard model discovery: verifies the draft desktop policy
+/// (Windows Authenticode or SHA-256 + canonical executable path), starts the local backend
+/// app (and service listener if configured) until it listens on `port`, and leaves it open
+/// without claiming a relay run lock. Never loads any model.
+pub async fn ensure_desktop_ready_for_discovery(desktop_json: &str, port: u16) -> Result<()> {
+    if port == 0 {
+        return Err(Error::Config);
+    }
+    let desk: desktop::Desktop = serde_json::from_str(desktop_json).map_err(|_| Error::Config)?;
+    let _run = desk.ensure(port, false).await?;
+    Ok(())
+}
+
 pub(crate) struct Launch(
     NamedPipeClient,
     pub(crate) Option<desktop::DesktopRun>,

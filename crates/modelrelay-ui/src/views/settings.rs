@@ -2471,14 +2471,14 @@ pub fn render_guided_manual_card(
     } = mode
     {
         ui.label(RichText::new(title).strong().size(14.0));
-        ui.label(
-            RichText::new("Follow these steps in your host app (ModelRelay does not edit its database directly).")
-                .color(pal.text_muted)
-                .size(12.0),
-        );
         ui.add_space(6.0);
         for (i, step) in steps.iter().enumerate() {
-            ui.label(format!("{}. {step}", i + 1));
+            ui.label(
+                RichText::new(format!("{}. {step}", i + 1))
+                    .color(pal.text_primary)
+                    .size(12.5),
+            );
+            ui.add_space(3.0);
         }
         if !command_args.is_empty() {
             ui.add_space(6.0);
@@ -2501,15 +2501,15 @@ pub fn render_guided_manual_card(
         if let Some(snippet) = snippet_json
             && !snippet.is_empty()
         {
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             let mut copy_buf = snippet.clone();
             ui.add(
                 egui::TextEdit::multiline(&mut copy_buf)
                     .code_editor()
-                    .desired_rows(6)
+                    .desired_rows(8)
                     .desired_width(ui.available_width()),
             );
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             if widgets::action_button(
                 ui,
                 Icon::Copy,
@@ -2526,7 +2526,7 @@ pub fn render_guided_manual_card(
         if let Some(hint) = verify_hint
             && !hint.is_empty()
         {
-            ui.add_space(4.0);
+            ui.add_space(8.0);
             ui.label(RichText::new(hint).color(pal.text_muted).size(12.0));
         }
     }

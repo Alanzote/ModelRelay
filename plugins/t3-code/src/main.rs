@@ -120,11 +120,12 @@ impl IntegrationPlugin for T3CodePlatform {
             title: "ModelRelay MCP for T3 Code".into(),
             steps: vec![
                 "Open T3 Code Settings and add a local stdio MCP server named modelrelay.".into(),
-                "Enter the command and each argument from the snippet, then save. T3 Code shares this MCP server across all T3 providers.".into(),
-                "ModelRelay never modifies internal ~/.t3/ files.".into(),
+                "Enter the command and each argument from the snippet below, then save. T3 Code shares this MCP server across all T3 providers.".into(),
             ],
-            command_args, snippet_json: Some(snippet_json), cli_command: None,
-            verify_hint: Some("Call mr_status in T3 Code.".into()),
+            command_args,
+            snippet_json: Some(snippet_json),
+            cli_command: None,
+            verify_hint: Some("Save in T3 Code's MCP settings. Once you start ModelRelay, T3 Code will connect automatically (or report an error on your first ModelRelay skill if the entry is missing or mistyped).".into()),
         })
     }
 }
@@ -194,6 +195,7 @@ mod tests {
 
     fn check_delivery(params: McpDeliveryParams, expected: &[&str]) {
         let McpDeliveryMode::GuidedManual {
+            steps,
             command_args,
             snippet_json: Some(snippet),
             verify_hint: Some(hint),
@@ -202,8 +204,10 @@ mod tests {
         else {
             panic!()
         };
+        assert_eq!(steps.len(), 2);
         assert_eq!(command_args, expected);
-        assert!(hint.contains("mr_status"));
+        assert!(hint.contains("T3 Code"));
+        assert!(!hint.contains("mr_status"));
         assert_eq!(
             serde_json::from_str::<Value>(&snippet).unwrap(),
             json!({"mcpServers":{"modelrelay":{"command":expected[0],"args":&expected[1..]}}})

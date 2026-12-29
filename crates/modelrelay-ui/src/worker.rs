@@ -795,7 +795,80 @@ async fn handle_sync_command(
         } => {
             let result =
                 query_discover_models(&plugins_dir, &plugin_id, endpoint, allow_remote_backend);
-            WorkerEvent::ModelsDiscovered(result)
+            let unreachable = match &result {
+                Ok(_) => false,
+                Err(msg) => {
+                    let lower = msg.to_ascii_lowercase();
+                    lower.contains("connection failed")
+                        || std::net::TcpStream::connect_timeout(
+                            &endpoint,
+                            std::time::Duration::from_millis(400),
+                        )
+                        .is_err()
+                }
+            };
+            WorkerEvent::ModelsDiscovered {
+                result,
+                unreachable,
+            }
+        }
+        WorkerCommand::LaunchBackendAndDiscover {
+            plugin_id,
+            endpoint,
+            desktop,
+        } => {
+            if !endpoint.ip().is_loopback() {
+                return WorkerEvent::ModelsDiscovered {
+                    result: Err(
+                        "Local backend launch is only available for loopback endpoints.".into(),
+                    ),
+                    unreachable: true,
+                };
+            }
+            let desktop_json = match serde_json::to_string(&desktop) {
+                Ok(j) => j,
+                Err(e) => {
+                    return WorkerEvent::ModelsDiscovered {
+                        result: Err(format!("Invalid local backend policy: {e}")),
+                        unreachable: true,
+                    };
+                }
+            };
+            if let Err(err) =
+                live::ensure_desktop_ready_for_discovery(&desktop_json, endpoint.port()).await
+            {
+                let detail = match err {
+                    Error::Integrity => {
+                        "Local backend executable failed Authenticode/SHA-256 verification. Re-run Auto-Detect on Step 1."
+                            .to_owned()
+                    }
+                    Error::Timeout => format!(
+                        "Launched local backend app, but it did not start listening on {endpoint} within 20s. Open it manually and click Discover again."
+                    ),
+                    Error::Config | Error::Path | Error::File => {
+                        "Invalid or missing local backend executable path in Step 1. Verify the path and try again."
+                            .to_owned()
+                    }
+                    other => format!(
+                        "Could not start local backend app ({other:?}). Start it manually and click Discover again."
+                    ),
+                };
+                return WorkerEvent::ModelsDiscovered {
+                    result: Err(detail),
+                    unreachable: true,
+                };
+            }
+            let result = query_discover_models(&plugins_dir, &plugin_id, endpoint, false);
+            let unreachable = result.is_err()
+                && std::net::TcpStream::connect_timeout(
+                    &endpoint,
+                    std::time::Duration::from_millis(400),
+                )
+                .is_err();
+            WorkerEvent::ModelsDiscovered {
+                result,
+                unreachable,
+            }
         }
         WorkerCommand::LoadStarterPresets { plugin_id } => {
             let result = query_starter_presets(&plugins_dir, &plugin_id);
