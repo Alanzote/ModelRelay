@@ -34,6 +34,14 @@ jobs:
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "windows-x64"
+          workspaces: |
+            . -> target
+            tests/fixtures/mock-backend -> local/mock-build
+            plugins/lmstudio-backend -> local/lmstudio-plugin
+            plugins/opencode-provider -> local/opencode-provider-build
+            plugins/t3-code -> local/t3-code-build
 
       - name: Run unified offline verification suite
         shell: pwsh
@@ -55,6 +63,8 @@ jobs:
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "seam-${{ matrix.os }}"
 
       - name: Verify version metadata
         run: python3 -B tools/version.py check

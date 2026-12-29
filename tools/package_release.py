@@ -109,7 +109,11 @@ def extract_changelog_section(version: str) -> str:
 
 def build_release_binaries(offline: bool) -> None:
     off = ["--offline"] if offline else []
-    run_cmd(["cargo", "build", "--release", "--locked", *off, "--workspace", "--target-dir", "target"])
+    run_cmd([
+        "cargo", "build", "--release", "--locked", *off,
+        "-p", "modelrelay-cli", "-p", "modelrelay-tray",
+        "--target-dir", "target",
+    ])
     run_cmd([
         "cargo", "build", "--release", "--locked", *off,
         "--manifest-path", "plugins/lmstudio-backend/Cargo.toml",

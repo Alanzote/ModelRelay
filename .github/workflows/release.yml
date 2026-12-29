@@ -9,13 +9,9 @@ permissions:
   contents: read
 
 jobs:
-  build-and-verify:
-    name: Build, Verify & Package (Windows x64)
+  verify:
+    name: Verify Offline Suite (Windows x64)
     runs-on: windows-latest
-    outputs:
-      version: ${{ steps.meta.outputs.version }}
-      channel: ${{ steps.meta.outputs.channel }}
-      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout with full tag history
         uses: actions/checkout@v4
@@ -34,6 +30,62 @@ jobs:
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "windows-x64"
+          workspaces: |
+            . -> target
+            tests/fixtures/mock-backend -> local/mock-build
+            plugins/lmstudio-backend -> local/lmstudio-plugin
+            plugins/opencode-provider -> local/opencode-provider-build
+            plugins/t3-code -> local/t3-code-build
+
+      - name: Validate SemVer tag parity
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not $tag.StartsWith("v")) { throw "Tag must start with 'v': $tag" }
+          $ver = $tag.Substring(1)
+          $cargo = Get-Content -LiteralPath Cargo.toml -Raw
+          if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw "Missing version in Cargo.toml" }
+          $wsVer = $Matches[1]
+          if ($ver -cne $wsVer) {
+            throw "Git tag '$tag' does not match Cargo.toml workspace version '$wsVer'"
+          }
+
+      - name: Run full offline verification suite
+        shell: pwsh
+        run: python -B tools/test.py --headless
+
+  package:
+    name: Package & Smoke Test (Windows x64)
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout with full tag history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "windows-x64-release"
+          workspaces: |
+            . -> target
+            plugins/lmstudio-backend -> local/lmstudio-plugin
+            plugins/opencode-provider -> local/opencode-provider-build
+            plugins/t3-code -> local/t3-code-build
 
       - name: Validate SemVer tag parity
         id: meta
@@ -54,10 +106,6 @@ jobs:
           "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "prerelease=$($isPre.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Run full offline verification suite
-        shell: pwsh
-        run: python -B tools/test.py --headless
-
       - name: Package portable bundle and run W02 unpack smoke test
         shell: pwsh
         run: |
@@ -76,7 +124,7 @@ jobs:
 
   sign-and-draft:
     name: Sign Manifest & Create Draft GitHub Release
-    needs: build-and-verify
+    needs: [verify, package]
     runs-on: windows-latest
     environment: release
     permissions:
@@ -92,6 +140,8 @@ jobs:
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "windows-x64"
 
       - name: Download unsigned release bundle
         uses: actions/download-artifact@v4
@@ -148,7 +198,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ github.ref_name }}"
-          $pre = "${{ needs.build-and-verify.outputs.prerelease }}" -eq "true"
+          $pre = "${{ needs.package.outputs.prerelease }}" -eq "true"
           $zips = @(Get-ChildItem -LiteralPath dist -Filter "*.zip" | ForEach-Object { $_.FullName })
           $ghArgs = @(
             "release", "create", $tag,
