@@ -208,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument(
         "--project",
         type=Path,
-        help="Migrate only the store for this Git repository (e.g. <local-drive>\\Repos\\pilot-project)",
+        help="Migrate only the store for this Git repository (e.g. C:\\Path\\To\\Project)",
     )
     group.add_argument(
         "--repo-key",

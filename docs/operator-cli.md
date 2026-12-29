@@ -28,7 +28,7 @@ The operator checks the original process and listener, client connections, two e
 
 Windows builds with application resources show a white and cyan M on a blue tile in File Explorer. Both files use the same artwork. **Properties > Details** distinguishes the `ModelRelay command-line interface` (`modelrelay.exe`, strictly headless with zero GUI dependencies) from the `ModelRelay tray companion` (`modelrelay-tray.exe`, standalone lazy `winit` + `egui_glow` host embedding all 5 tray state icon palettes). Product and file versions follow the application package. Use `modelrelay skills status PROJECT` to check the separate skills release.
 
-In the notification area the M stays white and cyan. The tile behind it changes with relay state. Left-click or right-click opens the borderless `egui` tray popover; double-click (or launching a second instance) focuses the tabbed main companion window (`Overview`, `Projects`, `Settings`, `Diagnostics`, plus the guided 4-step `Initial Setup` wizard when unconfigured). Closing the main window (`X`) hides it back to the tray without stopping the relay or exiting the tray.
+In the notification area the M stays white and cyan. The tile behind it changes with relay state. Left-click or right-click opens the borderless `egui` tray popover; double-click (or launching a second instance) focuses the tabbed main companion window (**Overview**, **Projects**, **Settings**, **Benchmarks**, **Diagnostics**, plus the guided 4-step **Initial Setup** wizard when unconfigured). Closing the main window (`X`) hides it back to the tray without stopping the relay or exiting the tray.
 
 | Tile | Relay status |
 | --- | --- |
@@ -74,7 +74,7 @@ If status is unknown, run `modelrelay status` from the original executable. Mult
 
 ## Find a command
 
-Use [skills and MCP workflow](skills-and-agent.md) to install or inspect the pluggable roles with `modelrelay skills --help`, configure providers/integrations with `modelrelay provider --help` (alias `modelrelay integration`), inspect or approve/revoke plugin pins with `modelrelay plugins --help` (alias `modelrelay plugin`; strictly inert — never executes plugin binaries, with preview + `APPLY` consent and TOCTOU digest re-verification), inspect structured operator logs with `modelrelay logs --help`, and run the MCP server with `modelrelay mcp --help`. Use [local performance diagnostics](diagnostics.md) for `modelrelay diagnostics --help` (including offline `diagnostics report`). Skill, plugin, and provider management work with the relay stopped.
+Use [skills and MCP workflow](skills-and-agent.md) to install or inspect the pluggable roles with `modelrelay skills --help`, manage two-layer project settings with `modelrelay project --help`, configure providers/integrations with `modelrelay provider --help` (alias `modelrelay integration`), inspect or approve/revoke plugin pins with `modelrelay plugins --help` (alias `modelrelay plugin`; strictly inert — never executes plugin binaries, with preview + `APPLY` consent and TOCTOU digest re-verification), manage optional login startup with `modelrelay autostart --help` (alias `modelrelay startup`), inspect structured operator logs with `modelrelay logs --help`, run hardware-agnostic benchmarks with `modelrelay benchmark --help` (alias `modelrelay bench`), and run the MCP server with `modelrelay mcp --help`. Use [local performance diagnostics](diagnostics.md) for `modelrelay diagnostics --help` (including offline `diagnostics report`). Skill, project, plugin, autostart, and provider management work with the relay stopped.
 
 Run `modelrelay.exe` without arguments for the command list. Use `-h` for a summary, `--help` for full help and `-V` or `--version` for the package version. In PowerShell, prefix the executable with `.\` when running it from its own directory.
 
@@ -91,7 +91,7 @@ Clap checks the command and options before execution. A usage error returns exit
 From PowerShell, open the prepared package and start the background relay.
 
 ```powershell
-cd <repo-root>\local\operator
+cd .\local\operator
 .\modelrelay.exe start
 ```
 
@@ -124,7 +124,7 @@ Keep the unauthenticated loopback listener exclusive to trusted clients. Idle ch
 Use a trusted, writable directory with a standalone release executable. Beside it, place:
 
 - `config/relay.json` — reviewed backend, profile, route, and role configuration referencing the backend plugin ID (e.g., `lmstudio`) and executable SHA-256.
-- `config/pins.json` — `relay_sha256` (lowercase SHA-256 of `config/relay.json`), optional `allow_remote_backend: bool` (defaults to `false`; requires `desktop` omitted when non-loopback), and optional `desktop` launch/close policy.
+- `config/pins.json` — `relay_sha256` (lowercase SHA-256 of `config/relay.json`), optional `cancel_mode` (`"drain"` default, or `"abort"` when the pinned backend advertises `"http_cancel"`), optional `allow_remote_backend: bool` (defaults to `false`; requires `desktop` omitted when non-loopback), and optional `desktop` launch/close policy.
 - `config/ui.json` — optional cosmetic UI preferences (`theme`, `window_size`, `default_port`; unpinned and ignored by the daemon).
 - `plugins/<plugin-id>/` — one directory per installed plugin (`backend`, `provider`, `skill_binding`, and `platform`, e.g., `plugins/lmstudio/`, `plugins/opencode/`, `plugins/t3-code/`), each containing its `plugin.json` and executable.
 - `plugins/pins.json` — single `schema: 1` pin registry mapping each enabled plugin ID to `{ kind, manifest_sha256, executable_sha256 }`. The live backend plugin referenced by `config/relay.json` must be pinned here with `kind: "backend"`, capability `"lifecycle"`, and matching `executable_sha256`.
@@ -134,7 +134,7 @@ Use only reviewed inputs from a previous run. Never copy runtime history. These 
 
 ### Image input on the multimodal preset
 
-The [OpenCode provider plugin](../plugins/opencode-provider/) advertises text and image input for both routes (`architect` 524K/32K, `developer` 131K/16K). Skill installation and relay startup leave existing OpenCode settings unchanged; `modelrelay provider` manages `opencode.json` explicitly with receipts, backups, drift detection, and rollback. For a vision-capable backend use `["text", "image"]`. Keep output text-only. Preserve all unrelated settings. Refresh the catalog and verify a new attachment and a native image read. Restore the previous lists on conflict or failed verification if no intervening edits occurred.
+The [OpenCode provider plugin](../plugins/opencode-provider/) advertises text and image input for each route configured in `config/relay.json` (deriving `limit.context`, optional `limit.input`, and `limit.output` from the verified preset). Skill installation and relay startup leave existing OpenCode settings unchanged; `modelrelay provider` manages `opencode.json` explicitly with receipts, backups, drift detection, and rollback. For a vision-capable backend use `["text", "image"]`. Keep output text-only. Preserve all unrelated settings. Refresh the catalog and verify a new attachment and a native image read. Restore the previous lists on conflict or failed verification if no intervening edits occurred.
 
 For a text-only model keep the input list text-only. Image bytes encoded as base64 count toward the 8 MiB request ceiling together with the rest of the conversation. An attachment that was previously omitted must be sent again.
 
@@ -207,15 +207,18 @@ For one unsealed operator journal matching the reviewed configuration and plugin
 
 If the service survived, resolve outstanding work and shut it down normally when safe before retrying. Closing its HTTP listener alone is insufficient. Preserve all journals. Multiple unfinished runs, torn records, receipt mismatches and unverified backends require independent review.
 
-After launch authentication, check `operator-<Unix milliseconds>-<PID>.log` beside the executable for timestamped startup, recovery, ready, block, drain, panic location and exit events. Forced termination may leave no exit event. This alone cannot identify the cause. Keep logs private with the run folders.
+After launch authentication, inspect structured operator logs under `logs/operator-<ts>-<pid>.jsonl` (via `modelrelay logs` or the Diagnostics tab) for timestamped startup, recovery, ready, block, drain, panic location, and exit events. Forced termination may leave no exit event. This alone cannot identify the cause. Keep logs private with the run folders.
 
-## Stopping an agent
+## Stopping an agent (client disconnect handling)
 
-In the offline candidate, a manual stop that closes the client connection looks like any other disconnect. A queued request leaves the FIFO without a load. An admitted request keeps the gate. If the disconnect is observed before dispatch, ModelRelay finishes any preparation already underway, skips inference and verifies the same resident is idle.
+A manual stop that closes the client connection looks like any other disconnect. A queued request leaves the FIFO without a load. An admitted request keeps the gate; if the disconnect is observed before dispatch, ModelRelay finishes any preparation already underway, skips inference, and verifies the same resident is idle.
 
-After dispatch, the backend may continue generating and using hardware. ModelRelay discards remaining output, checks the original JSON or SSE response for a valid end and verifies the same instance is idle with no queued backend work. Other requests wait in order. No inference is replayed. The normal time limits below apply. If SSE bytes have arrived without meaningful progress when disconnected, the stream gets at most two seconds to establish progress. Missing evidence, timeout or an unexpected resident keeps the operator blocked.
+After dispatch, behavior is governed by `cancel_mode` in `config/pins.json` (also configurable in **Settings → Backend & Desktop → Client Disconnect Handling**):
 
-The operator log records `client_disconnected` and, after successful verification, `cancellation_settled`. The `canceled_active` metric counts settled cancellations separately from delivered completions and failures. This does not repair a previously blocked operator. Simulation and bounded qualification retain their original disconnect behavior.
+- **`"drain"` (default):** ModelRelay discards remaining output, checks the original JSON or SSE response for a valid end, and verifies the same instance is idle with no queued backend work. Other requests wait in order and sibling slots are undisturbed. If SSE bytes have arrived without meaningful progress when disconnected, the stream gets at most two seconds to establish progress.
+- **`"abort"` (opt-in, requires backend capability `"http_cancel"`):** ModelRelay drops the upstream HTTP connection immediately (`upstream_abort_sent`), transitions to `Cancelling`, and runs a bounded fail-closed `wait_idle` quiescence barrier (post-progress streaming: `15 s` / `1` idle check; pre-headers or pre-progress streaming before first token: `90 s` / `2` consecutive idle checks separated by `250 ms` dwell) verifying both backend idleness and full config/identity parity before admitting new work. Under `max_parallel >= 2`, dropping Slot 1 ends GPU contention for sibling Slot 2 immediately while holding Slot 1's reservation until active siblings complete and one leader verifies idle. Any timeout or drift latches `BlockReason::CancellationUnverified` without automatic unload.
+
+In both modes, no inference is replayed, and missing evidence, timeout, or an unexpected resident keeps the operator blocked. The operator log records `client_disconnected` (plus `upstream_abort_sent` in abort mode) and, after successful verification, `cancellation_settled`. The `canceled_active` metric counts settled cancellations separately from delivered completions and failures. This does not repair a previously blocked operator. Simulation and bounded qualification retain their original disconnect behavior.
 
 ## Operator timeouts and recovery
 

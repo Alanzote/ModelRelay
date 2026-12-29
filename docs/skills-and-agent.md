@@ -23,6 +23,22 @@ Safety guarantees:
 - **No adoption & drift protection:** `install` refuses pre-existing files; `update`, `uninstall`, and `rollback` compare every managed `SKILL.md` against the recorded receipt hash and refuse if modified. Unrelated skills are untouched.
 - **Link & crash safety:** symlinks, junctions, and hardlinks are rejected; interrupted transactions leave `pending.json` and block further writes until resolved.
 
+## Extensible two-layer project settings (`modelrelay project`)
+
+Projects can declare persistent protected paths and per-role default workspaces without repeating them in every `mr_plan` call:
+
+- **Repository layer (`<main-repo>/.modelrelay/project.json`, `schema: 1`, portable & committed):** Stores `scope.{protected, workspaces}` (with optional `roles`), plus extensible `workflow`, `checks`, `extensions`, and preserved unknown fields. UTF-8 BOMs are stripped safely on read, and `.modelrelay/*` is implicitly protected from worker edits.
+- **Machine-local override (`<install-dir>/project-state/<repo-key>/local.json`, outside Git):** Merges additively over repository settings with backups outside Git, symlink/reparse rejection, overlap refusal, and fail-closed `BatchGuard` enforcement.
+
+Manage settings uniformly through three batch-guarded surfaces:
+```powershell
+modelrelay project status C:\Path\To\Project
+modelrelay project add-protected assets --project C:\Path\To\Project
+modelrelay project add-workspace build --kind generated --roles developer --project C:\Path\To\Project
+modelrelay project remove-workspace build --scope local --project C:\Path\To\Project
+```
+The same engine powers the Tray UI **Projects → Settings…** editor and approval-gated Architect MCP actions (`mr_plan` `action: "propose_project_settings"` / `"apply_project_settings"` requiring exact `proposal_hash`, `user_approved: true`, `reason`, and an idle `BatchGuard`).
+
 ## Typed MCP server (`modelrelay mcp`)
 
 `modelrelay mcp [--role architect|coordinator|developer] [--relay-url http://127.0.0.1:1236]` exposes a strict JSON-RPC 2.0 stdio server (zero non-JSON stdout; diagnostics to stderr only). It runs as an isolated child process independent of the background hardware operator daemon, synchronizes via the OS-locked external store (`current.json`, resolved to the common main repository across linked Git worktrees), and queries relay capacity strictly over loopback `GET /status` (failing closed to `1`).
@@ -31,9 +47,9 @@ Safety guarantees:
 
 | Tool | Purpose |
 | --- | --- |
-| `mr_status` | Store readiness (`none` or active/closed batch summary), loopback relay `capacity`, top-level `roleRoutes`, and optional read-only `researchRouting` (`research_tasks`, `research_override`). |
-| `mr_plan` | Validate (`validate_only: true`) or freeze a typed batch `plan` object directly (supporting per-task cloud-assist `override` and `prefer_direct`), returning deterministic `workflow`, `undeclared_ignored_dirs` warnings, and validate-all multi-blocker diagnostics. |
-| `mr_activate_wave` | Pre-validates `skill_hash`/`route`/`isolation`/`permit_dir` before reserving; unlocks `maxConcurrentWriters: 2` for disjoint writers in `isolation: "worktree"` on verified `max_parallel >= 2` (sharing gitignored `generated` workspaces cleanly); emits enriched `dispatch` (`role`, `skill`, `skillHash`, `route`, `isolation`, optional `override`, `syncWorktreeRequired`, `brief`); and supports Coordinator-owned `action: "replace_pre_ready"` to revoke a failed pre-`READY` child's permit and re-issue a fresh permit without Architect intervention. |
+| `mr_status` | Store readiness (`none` or active/closed batch summary), loopback relay `capacity`, top-level `roleRoutes`, effective `projectSettings` (+ `detectedIgnoredDirs`), and optional read-only `researchRouting` (`research_tasks`, `research_override`). |
+| `mr_plan` | Validate (`validate_only: true`) or freeze a typed batch `plan` (inline or via `plan_file`, auto-merging `projectSettings.scope`, supporting per-task cloud-assist `override` and `prefer_direct`), returning deterministic `workflow` (`next: "delegate_coordinator"` on coordinated multi-task batches), `undeclared_ignored_dirs` warnings, and validate-all multi-blocker diagnostics; also handles approval-gated `propose_project_settings` / `apply_project_settings`. |
+| `mr_activate_wave` | Pre-validates `skill_hash`/`route`/`isolation`/`permit_dir` before reserving; enforces fail-closed `coordinator_required` on coordinated multi-task batches when called directly by Architect; unlocks `maxConcurrentWriters: 2` for disjoint writers in `isolation: "worktree"` on verified `max_parallel >= 2` (sharing gitignored `generated` workspaces cleanly); emits enriched `dispatch` (`role`, `skill`, `skillHash`, `route`, `isolation`, optional `override`, `syncWorktreeRequired`, `brief`, optional `brief_file`); and supports Coordinator-owned `action: "replace_pre_ready"` to revoke a failed pre-`READY` child's permit and re-issue a fresh permit without Architect intervention. |
 | `mr_submit` | Worker `submit` (`outcome`, `checks` mapping check name → numeric exit code `0` for pass, `deliverables`, `predicates`, `unchanged`), `progress` (`milestone`), `task`, `resume`, and Wave 2+ worktree `action: "sync_worktree"` (with optional `worktree` path). Preserves `42a4f72` generated-workspace sealing and `6426346` recoverable stray regular `create` handling inside worktrees. |
 | `mr_settle` | Dispatcher settlement (`assignment`, `permit` or `permit_file`, `native_id`, `child_id`, `skill_hash`, optional `route`, `next: true`, and `cleanup_worktree: bool` defaulting to `false`). Atomically integrates verified worktree deliverables onto the main checkout, refuses non-destructively with `reader_active` while a `readOnly` sibling is active, auto-deletes `permit_file` on success, and never permanently blocks the batch on recoverable receipt errors. |
 | `mr_review` | Compact batch/assignment review, `settledSummary`, recorded `amendments`, redacted `failedAttempts`, worktree metadata (`isolation`, `worktreePath`), and optional scoped `diff` (`diff_assignment`, `diff_filter`, `include_patches`). Redacts `permit_digest`, `before`, `after`. |

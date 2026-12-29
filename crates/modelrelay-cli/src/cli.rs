@@ -218,8 +218,8 @@ Review the preview and type APPLY to confirm. Keep this installation for rollbac
     /// Manage extensible per-project settings (.modelrelay/project.json and local overrides)
     #[command(after_long_help = r"Examples:
   modelrelay project status C:\Projects\Example
-  modelrelay project add-protected original --project C:\Projects\Example
-  modelrelay project add-workspace build-windows --kind generated --roles developer --project C:\Projects\Example
+  modelrelay project add-protected assets --project C:\Projects\Example
+  modelrelay project add-workspace build --kind generated --roles developer --project C:\Projects\Example
 
 Use --scope repo (default, portable .modelrelay/project.json) or --scope local (this machine only).
 Only apply changes between batches. Review the preview and type APPLY to confirm.")]

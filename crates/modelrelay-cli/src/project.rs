@@ -54,7 +54,7 @@ pub enum Action {
     },
     /// Add a protected path or directory to project settings
     AddProtected {
-        /// Repo-relative path or directory to protect (e.g. original)
+        /// Repo-relative path or directory to protect (e.g. assets, fixtures)
         path: String,
         /// Existing project root
         #[arg(long, default_value = ".")]
@@ -82,7 +82,7 @@ pub enum Action {
     },
     /// Add or update a per-role default workspace rule
     AddWorkspace {
-        /// Repo-relative directory path (e.g. build-windows, .tools/cmake-deps/sdl3-build, _rea)
+        /// Repo-relative directory path (e.g. build, target, .cache/deps)
         path: String,
         /// Workspace kind
         #[arg(long, value_enum, default_value = "generated")]

@@ -47,7 +47,7 @@ These measurements isolate engine capacity. They do not measure warm agent histo
 Start with this shorter preview. Append `--run` only in the exclusive window described above.
 
 ```powershell
-python -B tools/parallel_compare.py --suite pilot project --contexts 64 128 --history-k 16 --rounds 1
+python -B tools/parallel_compare.py --suite pilot-project --contexts 64 128 --history-k 16 --rounds 1
 ```
 
 This schedules 12 fresh engine loads, 144 requests and 164,352 generated tokens. For a longer-context comparison use `--contexts 96 128 --history-k 32`. Omit `--history-k` to run all fitting sizes. Use two or more rounds for reversed ordering. Each mode starts a separate server so a previous history cannot prime its cache. Load and tokenization are outside the comparison. On interruption the entire unfinished conversation pair restarts. Completed cases are preserved. Resume requires the original script version and options.

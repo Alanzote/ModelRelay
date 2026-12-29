@@ -1,6 +1,6 @@
 # OpenCode & T3 Code Platform Integration
 
-ModelRelay preserves native OpenCode and T3 Code behavior—it never implements a second agent runtime, host-side orchestration engine, or private T3 session API. As of `v3.3`/`v3.4`, all OpenCode and T3 Code schemas live exclusively inside dedicated pinned plugins built on [`crates/modelrelay-plugin-sdk`](../crates/modelrelay-plugin-sdk/) rather than core crates.
+ModelRelay preserves native OpenCode and T3 Code behavior—it never implements a second agent runtime, host-side orchestration engine, or private T3 session API. All OpenCode and T3 Code schemas live exclusively inside dedicated SHA-256-pinned plugins (`modelrelay plugins`) built on [`crates/modelrelay-plugin-sdk`](../crates/modelrelay-plugin-sdk/) rather than core crates.
 
 ## OpenCode (Agentic Platform — `plugins/opencode-provider`)
 
@@ -37,10 +37,10 @@ Between batches, review the new preset and its `config/pins.json` relay hash. De
 
 ## T3 Code (Skill & Shared MCP Platform — `plugins/t3-code`)
 
-- **Multi-capability platform plugin:** Replaces `plugins/t3-opencode-binding` with [`plugins/t3-code`](../plugins/t3-code/) (`kind: "platform"`, `id: "t3-code"`, capabilities `["skill_binding", "mcp_config"]` served over composable `serve_integration`):
-  - **`skill_binding`:** Parameterizes `WORKER_MD` over `{{skills_dir}}`, checks the `ModelRelay v3.4` header, supports worktree skill-path fallback, and consumes `mr_plan.workflow`, `mr_status.researchRouting`, and `mr_activate_wave.assignments[].dispatch` (`isolation`, `route`, `skill`, `skillHash`, optional cloud-assist `override`, `sync_worktree`, `mode: "async"`).
+- **Multi-capability platform plugin:** [`plugins/t3-code`](../plugins/t3-code/) (`kind: "platform"`, `id: "t3-code"`, capabilities `["skill_binding", "mcp_config"]` served over composable `serve_integration`):
+  - **`skill_binding`:** Parameterizes `WORKER_MD` over `{{skills_dir}}` and `{{version}}` (rendered dynamically from `modelrelay_skills::VERSION`, e.g., `ModelRelay 0.1.0`), supports worktree skill-path fallback, and consumes `mr_plan.workflow`, `mr_status.researchRouting`, and `mr_activate_wave.assignments[].dispatch` (`isolation`, `route`, `skill`, `skillHash`, optional cloud-assist `override`, `sync_worktree`, `mode: "async"`).
   - **`mcp_config` (`McpDeliveryMode::GuidedManual`):** `modelrelay integration plan t3-code` renders the exact pinned `["<abs-path-to-modelrelay.exe>", "mcp", ...]` command, JSON snippet, and T3 Code setup steps without mutating `~/.t3/` private databases. When T3 Code owns shared `modelrelay` MCP across providers, scope `opencode` to `modelrelay provider update opencode --target provider` to avoid duplicate MCP server registration (non-blocking duplicate-MCP advisories surface in both CLI and `Settings → Integrations`).
-- **Project-local skills:** Installed via `modelrelay skills install PROJECT --binding t3-code` into `.opencode/skills/modelrelay-{architect,coordinator,developer}/SKILL.md` (existing `v3.3 (t3-opencode)` and `v3.2` receipts upgrade and roll back cleanly; see [`docs/skills-and-agent.md`](skills-and-agent.md)).
+- **Project-local skills & settings:** Install role skills via `modelrelay skills install PROJECT --binding t3-code` into `.opencode/skills/modelrelay-{architect,coordinator,developer}/SKILL.md` (earlier skill receipts upgrade and roll back cleanly), and configure portable protected paths / workspaces via `modelrelay project` (see [`docs/skills-and-agent.md`](skills-and-agent.md)).
 - **Route mapping ([`crates/modelrelay-skills/templates/routes.json`](../crates/modelrelay-skills/templates/routes.json)):**
   - Implementation: Architect → `modelrelay/architect`; Coordinator & Developer → `modelrelay/developer` (unless an explicit user-authorized assignment `override` specifies an external provider/model route).
   - Research-only: Research Architect & Research Coordinator → `modelrelay/architect` (serial, read-only, no Developer).

@@ -31,10 +31,12 @@ modelrelay diagnostics report path\to\session-0.export.jsonl --json
 
 The report prints:
 - Session metadata (`schema`, `relay`, `standard`/`detailed`, `sealed`, duration, request outcomes, `dropped`).
-- Lifecycle totals (`startup`, `transition`, `reload`, `reuse`, `short_residency_switches`) and non-empty `queue_reasons`.
+- Lifecycle totals (`startup`, `transition`, `reload`, `reuse`, `short_residency_switches`), cancellation settle telemetry (`aborted_cancels`, `median_cancel_settle_ms`, `max_cancel_settle_ms` when `cancel_mode: "abort"` is used), and non-empty `queue_reasons`.
 - Wall-clock timing totals (`queue`, `prepare`, `load`, `unload`, `ttft`, `gen`, longest frame gap).
 - Per-profile medians (TTFT, generation span, prompt/completion tokens, estimated & engine tok/s).
 - Hardware summary when `detailed` samples are present (mean/median/max GPU %, zero-GPU sample count, peak/total VRAM MiB, mean/max power W, max temperature °C, median PCIe RX kB/s, mean CPU %).
+
+> **Tip:** [`modelrelay benchmark agentic`](benchmarks.md) automatically integrates with relay diagnostics capture to summarize end-to-end agentic runs alongside Git/check assertions.
 
 ## Storage & interpretation
 

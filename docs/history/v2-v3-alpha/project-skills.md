@@ -102,7 +102,7 @@ A successful Coordinator should have zero shell calls after its own hash. Native
 
 ## Live v2.4 pilot
 
-On 2026-12-17 the second local deployment completed 25 requests with one startup load, 24 reuses, zero profile transitions, zero reloads and zero failures. The parent selected the research paths. Temporary project skills were verified and removed. pilot project's three installed files matched the release. Its existing conversation was not reloaded.
+On 2026-12-17 the second local deployment completed 25 requests with one startup load, 24 reuses, zero profile transitions, zero reloads and zero failures. The parent selected the research paths. Temporary project skills were verified and removed. the pilot project's three installed files matched the release. Its existing conversation was not reloaded.
 
 - Direct research used four requests. The Architect loaded the expected skill body, verified its hash, sent READY, read the assigned source and returned DONE with correct citations in one turn.
 - Two overlapping live SSE requests produced one active and one queued request. Queue time increased by 6.458 seconds. Both streams terminated normally. No live deadline was deliberately exhausted.

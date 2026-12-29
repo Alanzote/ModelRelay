@@ -34,7 +34,7 @@ Cargo.toml                           # Pure virtual workspace + [workspace.packa
 crates/
   modelrelay-bench/                  # Hardware-agnostic benchmark engine (lifecycle, raw_engine_benchmark, agentic suites, compare, promote)
   modelrelay-core/                   # Core supervisor, proxy, scheduler, control pipe, diagnostics, recovery, plugin_host, JSONL logger
-  modelrelay-ops/                    # Shared transactional engine (provider/integration, skills + active-batch guard, config_mgr, plugins, reports, logs)
+  modelrelay-ops/                    # Shared transactional engine (provider/integration, skills + active-batch guard, config_mgr, plugins, project_settings, autostart, reports, logs)
   modelrelay-cli/                    # Lean headless `modelrelay.exe` CLI binary (zero GUI deps) + integration tests (`tests/acceptance.rs`)
   modelrelay-tray/                   # Standalone lazy `winit` + `egui_glow` `modelrelay-tray.exe` companion binary (embeds 5 tray state icons)
   modelrelay-tray-platform/          # Pure cross-platform OS traits (PlatformTray, SingleInstance, HostLifetime, OsTheme, FilePicker)
@@ -54,7 +54,7 @@ tests/
   offline/                           # Deterministic offline regression suites (`mcp_contract.py`, `provider_and_mcp_acceptance.py`, etc.)
   desktop/                           # Job-free Windows desktop, control-pipe, deadline, concurrency, and tray suites
   opencode/                          # Opt-in OpenCode binary compatibility & skill delivery suites
-benchmarks/                          # Standalone llama-server engine parameter benchmarks
+benchmarks/                          # Declarative end-to-end agentic benchmark suites (e.g., benchmarks/taskboard/)
 resources/windows/                   # Shared Windows shell & tray icons / RC templates
 tools/                               # Unified test runner (`test.ps1`), version checker (`version.ps1`), store migration & icon generator
 ```
@@ -64,7 +64,7 @@ tools/                               # Unified test runner (`test.ps1`), version
 - **HTTP endpoints (loopback only):** `GET /health`, `GET /status`, `GET /metrics`, `GET /v1/models`, `POST /v1/chat/completions`.
 - **Single-model residency (`max_resident_profiles = 1`):** Only one profile is loaded at a time.
 - **Qualified same-profile concurrency (`max_parallel: 1..=4`):** Opt-in profiles with `unified_kv_cache: true` allow concurrent same-profile requests to share the verified resident subject to conservative KV budgeting and a starvation-free drain barrier with bounded per-profile `switch_grace_ms` (`0..=15_000`). See [`docs/concurrency.md`](concurrency.md).
-- **Request limits & isolation:** Serialized chat requests are capped at 8 MiB; per-slot cancellation drains disconnected upstream streams without disturbing siblings while blocking new admissions on any ambiguous failure.
+- **Request limits & cancellation:** Serialized chat requests are capped at 8 MiB. Under default `cancel_mode: "drain"`, a client disconnect drains the upstream stream without disturbing sibling slots; under opt-in `cancel_mode: "abort"` (requires backend capability `"http_cancel"`), the upstream HTTP connection is dropped immediately and a fail-closed `wait_idle` quiescence barrier verifies backend idleness and config parity before admitting new work. Any ambiguous failure or timeout permanently blocks admissions until verified recovery.
 - **Control plane:** CLI and Windows tray share one supervisor via per-run authenticated Windows named pipes (`PID` + creation time + user + executable image verification). No shutdown or diagnostics control is exposed on the HTTP listener.
 
-For the versioning contract, see [`docs/versioning.md`](versioning.md) and [`CHANGELOG.md`](../CHANGELOG.md); for the `egui` tray & companion UI spec, see [`docs/ui-tray-plan.md`](ui-tray-plan.md). Archived pre-reset specifications (`v3.3`, `v3.4`) and historical reports live in [`docs/history/`](history/README.md) alongside [`DECISIONS.md`](../DECISIONS.md).
+For the versioning contract, see [`docs/versioning.md`](versioning.md) and [`CHANGELOG.md`](../CHANGELOG.md); for current CLI and tray companion operation, see [`docs/operator-cli.md`](operator-cli.md). Archived pre-reset specifications (`v3.3`, `v3.4`, `ui-tray-plan`) and historical reports live in [`docs/history/`](history/README.md) alongside [`DECISIONS.md`](../DECISIONS.md).

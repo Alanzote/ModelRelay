@@ -112,7 +112,7 @@ The matched v2.7 control also passed independent contract review (`modelrelay-ve
 
 ### Cleanup verification
 
-Both temporary T3 project registrations were deleted (`t3_project_delete`). Both temp fixture directories and the disposable Alpha agent state directory were removed. Stopping the owned test operator drained cleanly (`drain_complete`, `exit_DesktopClose`, exit 3 because the pre-existing LM Studio server-only listener on `127.0.0.1:1234` remained open). Port `127.0.0.1:1236` closed, zero `modelrelay` processes remained and `lms ps` reported no loaded models. pilot project and all installed releases remained unchanged on v2.7.
+Both temporary T3 project registrations were deleted (`t3_project_delete`). Both temp fixture directories and the disposable Alpha agent state directory were removed. Stopping the owned test operator drained cleanly (`drain_complete`, `exit_DesktopClose`, exit 3 because the pre-existing LM Studio server-only listener on `127.0.0.1:1234` remained open). Port `127.0.0.1:1236` closed, zero `modelrelay` processes remained and `lms ps` reported no loaded models. The pilot project and all installed releases remained unchanged on v2.7.
 
 ## Round 3 repeat — Alpha 3 (`v3-alpha3`) and live progress telemetry | 2026-12-20
 
@@ -142,7 +142,7 @@ All five Alpha 3 scenarios passed (`receipt: true`, `terminal: true`, `correct: 
 
 ### Cleanup verification
 
-`local/operator/modelrelay.exe stop` exited `0` ("Verified empty at shutdown. External backend left running."). Port `127.0.0.1:1236` closed, zero `modelrelay` processes remained, `lms ps` reported no loaded models, and the pre-existing LM Studio server-only runtime stayed open on `127.0.0.1:1234`. pilot project remains on v2.7 pending explicit rollout approval.
+`local/operator/modelrelay.exe stop` exited `0` ("Verified empty at shutdown. External backend left running."). Port `127.0.0.1:1236` closed, zero `modelrelay` processes remained, `lms ps` reported no loaded models, and the pre-existing LM Studio server-only runtime stayed open on `127.0.0.1:1234`. The pilot project remains on v2.7 pending explicit rollout approval.
 
 ## Round 4 timing validation — `v2.7` vs `v3-alpha3` (reversed order + variance pass) | 2026-12-20
 
@@ -186,7 +186,7 @@ Compared with Round 4 Alpha 3 (311.15 s, 32 requests, 231.10 s outside Developer
 
 ### Cleanup verification
 
-Both disposable Round 5 T3 projects were deleted, temp fixtures and disposable Alpha state were removed, `local/operator/modelrelay.exe stop` exited `0`, port `127.0.0.1:1236` closed, zero `modelrelay` processes remained, and `lms ps` reported no loaded models. pilot project remains on v2.7.
+Both disposable Round 5 T3 projects were deleted, temp fixtures and disposable Alpha state were removed, `local/operator/modelrelay.exe stop` exited `0`, port `127.0.0.1:1236` closed, zero `modelrelay` processes remained, and `lms ps` reported no loaded models. The pilot project remains on v2.7.
 
 ## Round 6 optimization — `v3-alpha5` (inline frozen brief + flag-based `submit`/`settle`) vs `v2.7` | 2026-12-20
 
@@ -205,4 +205,4 @@ Across the entire steady-state loop (`T1→T2 handoff` + `T2 Developer` + `Final
 
 ### Cleanup verification
 
-Both disposable Round 6 T3 projects were deleted, temp fixtures and disposable Alpha state were removed, `local/operator/modelrelay.exe stop` exited `0`, port `127.0.0.1:1236` closed, zero `modelrelay` processes remained, and `lms ps` reported no loaded models. pilot project remains on v2.7.
+Both disposable Round 6 T3 projects were deleted, temp fixtures and disposable Alpha state were removed, `local/operator/modelrelay.exe stop` exited `0`, port `127.0.0.1:1236` closed, zero `modelrelay` processes remained, and `lms ps` reported no loaded models. The pilot project remains on v2.7.
