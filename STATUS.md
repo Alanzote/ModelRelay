@@ -1,5 +1,17 @@
 # ModelRelay status
 
+## 5-Step Setup Wizard (`App & Updates` Onboarding Step) | 2026-12-29
+
+- **5-step Setup Wizard ([`crates/modelrelay-ui/src/{state,worker,widgets,views/{setup,settings}}.rs`](crates/modelrelay-ui/src/)):**
+  - Expanded the Setup Wizard from 4 to 5 steps (`Backend` · `Models` · `Integrations` · `App & Updates` · `Review`) with clipped 5-column `stepper_item` labels fitting cleanly down to `840px` min width.
+  - Added optional **Step 4 (`App & Updates`)** with **Release Update Checks** (channel, opt-in auto-check default OFF, interval — re-planning `config/pins.json` only if modified before Step 5) and **Login Companion** (opt-in per-user sign-in startup default OFF, detecting and preserving `Installed` / `ConflictExternal` / `UnsupportedPlatform` states on re-runs, and running `autostart::install` as an independent transaction after `config/` applies cleanly so any OS conflict never breaks config setup).
+  - Added the matching **App & Updates** summary card on **Step 5 (`Review & Apply`)** and expanded `crates/modelrelay-ui/tests/headless_ui.rs` to cover all 5 steps, Step 4 opt-in state, Step 4 → Step 5 re-plan auto-advance, and post-apply `LoadAutostartStatus`/`LoadUpdateStatus` refreshes.
+- **Directly measured verification (`rustc 1.101.0`):**
+  - `cargo fmt --all -- --check`, strict `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` (0 warnings), `modelrelay-ui` (`13/13` unit + `9/9` `headless_ui`), `modelrelay-tray --lib` (`1/1`), `python -B tools/version.py check`, `tests/offline/windows_resources.ps1 -Directory local/operator`, and `git diff --check` all passed.
+- **User-reported interactive review (`2026-12-29`):**
+  - Deployed preview `local/operator/modelrelay-tray.exe` (`98EB5142…`) 5-step Setup Wizard walkthrough: **PASS**.
+- **NOT RUN in this batch:** Live desktop `tray_harness` / `tray_win32_e2e` (active desktop session steals focus during `POPOVER_BLUR_GRACE`).
+
 ## Tray UI `Settings → App & Updates` Tab, Layout Fixes & Live `v0.1.0` Self-Update Deployment | 2026-12-29
 
 - **Live `local/operator/` self-update deployment (`v0.1.0` from published GitHub Release):**

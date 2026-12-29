@@ -86,7 +86,7 @@ modelrelay-v0.1.0-windows-x86_64.zip
     └── receipt.json                # Initial ownership receipt for clean-machine installs
 ```
 
-- **Zero machine-specific config in `.zip`:** Neither `config/relay.json` nor `config/pins.json` is shipped in the archive. Unzipping on a clean Windows machine and launching `modelrelay-tray.exe` immediately opens the 4-step **Initial Setup** wizard with all bundled first-party plugins pre-pinned and SHA-256 verified.
+- **Zero machine-specific config in `.zip`:** Neither `config/relay.json` nor `config/pins.json` is shipped in the archive. Unzipping on a clean Windows machine and launching `modelrelay-tray.exe` immediately opens the 5-step **Initial Setup** wizard with all bundled first-party plugins pre-pinned and SHA-256 verified.
 - **No blind overwrite on update:** During an in-place self-update, the updater **never** overwrites an existing install's `plugins/pins.json` or `update-state/receipt.json` with the archive's template files; it reads only the tracked binary/plugin files and reconciles existing pins transactionally (Section 5).
 - **Third-party plugin safety:** Any unknown plugin placed in `plugins/` remains inert and unpinned until explicitly approved via `modelrelay plugins approve` or Settings → *Plugins & Pins*.
 

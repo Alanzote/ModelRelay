@@ -157,7 +157,7 @@ def render_readme_first(version: str, repo: str) -> str:
         "Quick Start:\n"
         "  1. Extract this archive into a user-writable folder (no admin rights required).\n"
         "  2. Double-click modelrelay-tray.exe (or run `modelrelay tray`) to open the\n"
-        "     4-step Initial Setup wizard.\n"
+        "     5-step Initial Setup wizard.\n"
         "  3. Bundled first-party plugins (lmstudio, opencode, t3-code) are pre-pinned\n"
         "     by SHA-256 in plugins/pins.json. Any third-party plugin added later stays\n"
         "     inert until explicitly approved.\n"

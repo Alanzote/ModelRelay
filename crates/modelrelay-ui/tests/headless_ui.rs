@@ -368,7 +368,7 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
         run_headless_frame(&ctx, &mut state);
     }
 
-    // 6. Setup wizard across all 4 steps.
+    // 6. Setup wizard across all 5 steps.
     let _ = state.handle_action(UiAction::OpenSetupWizard);
     state.apply_worker_event(WorkerEvent::StarterPresetsLoaded(Ok(vec![StarterPreset {
         id: "starter".into(),
@@ -394,7 +394,7 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
         }],
     }])));
     state.setup.mcp_owner = McpOwnerChoice::SharedPlatform("host-platform".into());
-    for step in 1..=4 {
+    for step in 1..=5 {
         state.setup.step = step;
         run_headless_frame(&ctx, &mut state);
     }
@@ -1494,23 +1494,44 @@ fn setup_wizard_chrome_hardware_presets_overwrite_guard_and_benchmarks_handoff()
     state.setup.auto_advance_step2 = true;
     state.apply_worker_event(WorkerEvent::ConfigPlanned {
         for_setup: true,
-        result: Ok(sample_plan),
+        result: Ok(sample_plan.clone()),
     });
     assert_eq!(state.setup.step, 3);
     assert!(!state.setup.validating_step2);
     assert!(!state.setup.auto_advance_step2);
     assert!(state.setup.validated_plan.is_some());
 
-    // Step 3 guided manual MCP setup callout + confirmation checkbox, then Step 4 split cards.
+    // Step 3 guided manual MCP setup callout + confirmation checkbox.
     state.setup.mcp_owner = McpOwnerChoice::SharedPlatform("host-platform".into());
     run_headless_frame(&ctx, &mut state);
     state.setup.guided_mcp_confirmed = true;
     run_headless_frame(&ctx, &mut state);
 
+    // Step 4 App & Updates (defaults OFF, opt-in toggle + re-plan advance to Step 5).
     state.setup.step = 4;
+    assert!(!state.setup.update_policy.auto_check);
+    assert!(!state.setup.autostart_enable);
+    run_headless_frame(&ctx, &mut state);
+    state.setup.update_policy.auto_check = true;
+    state.setup.autostart_enable = true;
+    state.setup.autostart_start_relay = true;
     run_headless_frame(&ctx, &mut state);
 
-    // Apply & Open Benchmarks handoff routes cleanly to Benchmarks tab.
+    state.setup.validating_step2 = true;
+    state.setup.auto_advance_step4 = true;
+    state.apply_worker_event(WorkerEvent::ConfigPlanned {
+        for_setup: true,
+        result: Ok(sample_plan),
+    });
+    assert_eq!(state.setup.step, 5);
+    assert!(!state.setup.auto_advance_step4);
+    assert_eq!(
+        state.setup.planned_update_policy.as_ref(),
+        Some(&state.setup.update_policy)
+    );
+    run_headless_frame(&ctx, &mut state);
+
+    // Apply & Open Benchmarks handoff routes cleanly to Benchmarks tab and refreshes autostart/updates.
     state.setup.open_benchmarks_after_apply = true;
     let follow = state.apply_worker_event(WorkerEvent::ConfigApplied {
         for_setup: true,
@@ -1522,6 +1543,16 @@ fn setup_wizard_chrome_hardware_presets_overwrite_guard_and_benchmarks_handoff()
         follow
             .iter()
             .any(|c| matches!(c, modelrelay_ui::WorkerCommand::LoadBenchmarksData))
+    );
+    assert!(
+        follow
+            .iter()
+            .any(|c| matches!(c, modelrelay_ui::WorkerCommand::LoadAutostartStatus))
+    );
+    assert!(
+        follow
+            .iter()
+            .any(|c| matches!(c, modelrelay_ui::WorkerCommand::LoadUpdateStatus))
     );
 }
 

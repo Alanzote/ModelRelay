@@ -622,12 +622,14 @@ pub fn stepper_item(ui: &mut Ui, num: u8, label: &str, current_step: u8, pal: &P
         };
         let galley =
             ui.painter()
-                .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), txt_col);
-        ui.painter().galley(
-            pos2(rect.left() + 34.0, rect.center().y - galley.size().y * 0.5),
-            galley,
-            txt_col,
-        );
+                .layout_no_wrap(label.to_owned(), FontId::proportional(12.0), txt_col);
+        ui.painter()
+            .with_clip_rect(rect.shrink2(vec2(6.0, 0.0)))
+            .galley(
+                pos2(rect.left() + 34.0, rect.center().y - galley.size().y * 0.5),
+                galley,
+                txt_col,
+            );
     }
 }
 

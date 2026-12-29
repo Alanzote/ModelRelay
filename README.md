@@ -11,7 +11,7 @@ It manages single-GPU hardware profiles cleanly without replacing your inference
 - **Safe single-model residency & profile switching:** Keeps at most one hardware profile loaded at a time (e.g., long-context `architect` vs. multi-slot `developer`), attaches to an existing verified backend or launches an authorized local desktop/service on demand, and fails closed on unknown residency or drift.
 - **Same-profile concurrency & switch grace:** Supports opt-in `max_parallel` (`1..=4`) with unified KV budgeting, starvation-free drain barriers, and bounded `switch_grace_ms` to prevent profile ping-pong evictions.
 - **Raw HTTP/SSE fidelity & capability-gated HTTP cancellation:** Proxies `/v1/chat/completions` directly to the loopback backend preserving SSE chunks, tool call IDs, reasoning deltas, and multimodal `image_url` payloads byte-for-byte. Supports both default `drain` and opt-in `abort` (`cancel_mode: "abort"` + bounded `wait_idle` quiescence verification).
-- **Lean CLI + dedicated Windows Tray & Desktop Companion:** `modelrelay.exe` is strictly headless (zero GUI crate dependencies). `modelrelay-tray.exe` runs a sleeping, zero-idle-redraw `winit` + `egui_glow` tray icon, borderless status popover, 5-tab companion window (**Overview**, **Projects**, **Settings**, **Benchmarks**, **Diagnostics**), 4-step **Initial Setup** wizard, and optional per-user login startup (`modelrelay autostart`).
+- **Lean CLI + dedicated Windows Tray & Desktop Companion:** `modelrelay.exe` is strictly headless (zero GUI crate dependencies). `modelrelay-tray.exe` runs a sleeping, zero-idle-redraw `winit` + `egui_glow` tray icon, borderless status popover, 5-tab companion window (**Overview**, **Projects**, **Settings**, **Benchmarks**, **Diagnostics**), 5-step **Initial Setup** wizard, and optional per-user login startup (`modelrelay autostart`).
 - **Independently compiled, SHA-256-pinned plugins:** Core and UI contain zero vendor/model/platform hardcoding. First-party plugins (`lmstudio-backend`, `opencode-provider`, `t3-code`) communicate over a shared typed SDK (`modelrelay-plugin-sdk`) and require explicit SHA-256 approval in `plugins/pins.json`.
 - **Typed stdio MCP server & pluggable role skills (`modelrelay mcp`, `modelrelay skills`, `modelrelay project`):** Exposes a static 7-tool JSON-RPC 2.0 MCP surface (`mr_status`, `mr_plan`, `mr_activate_wave`, `mr_submit`, `mr_settle`, `mr_review`, `mr_close`) with worktree-isolated parallel writers, file-operation `amend_scope`, two-layer `.modelrelay/project.json` settings, and transactional skill installation guarded against active batches.
 - **Content-free diagnostics & hardware-agnostic benchmarks:** Opt-in local diagnostics (`modelrelay diagnostics`) with native Windows NVML/CPU/RAM sampling and offline reports, plus `modelrelay benchmark` (`discover`, `verify`, `prefill`, `sweep`, `switch`, `agentic`, `compare`, `promote`) with VRAM/WDDM `spill_risk` guardrails.
@@ -38,7 +38,7 @@ It manages single-GPU hardware profiles cleanly without replacing your inference
     <td width="50%" valign="top">
       <a href="docs/assets/setup-wizard.png"><img src="docs/assets/setup-wizard.png" alt="ModelRelay Initial Setup Wizard — model discovery and GPU-tier starter profiles" /></a>
       <br />
-      <sub><b>Initial Setup Wizard:</b> Guided 4-step setup with plugin SHA-256 approval, model discovery, and GPU-VRAM-aware starter profiles.</sub>
+      <sub><b>Initial Setup Wizard:</b> Guided 5-step setup with plugin SHA-256 approval, model discovery, GPU-VRAM-aware starter profiles, and optional app/update preferences.</sub>
     </td>
     <td width="50%" valign="top">
       <a href="docs/assets/benchmarks.png"><img src="docs/assets/benchmarks.png" alt="ModelRelay Benchmarks — sweep candidate ranking and VRAM spill guardrails" /></a>
@@ -104,7 +104,7 @@ Copy-Item local\t3-code-build\release\t3-code.exe, plugins\t3-code\plugin.json "
 
 ### 1. First-Time Setup (Tray Wizard or CLI)
 
-**Recommended (GUI):** Double-click `modelrelay-tray.exe` (or run `.\modelrelay.exe tray`) inside your staged directory. When `config/relay.json` is not yet configured, ModelRelay opens the 4-step **Initial Setup** wizard to:
+**Recommended (GUI):** Double-click `modelrelay-tray.exe` (or run `.\modelrelay.exe tray`) inside your staged directory. When `config/relay.json` is not yet configured, ModelRelay opens the 5-step **Initial Setup** wizard to:
 1. Inspect and approve installed plugins (`plugins/pins.json`).
 2. Configure your backend endpoint, discover local models, and pick starter hardware profiles & routes (`config/relay.json` + `config/pins.json`).
 3. Configure integrations (**OpenCode** provider/MCP and **T3 Code** guided MCP instructions).

@@ -1028,7 +1028,14 @@ pub struct SetupWizardState {
     pub guided_mcp_confirmed: bool,
     pub step3_preview: Option<IntegrationPreview>,
     pub step3_msg: Option<(bool, String)>,
-    // Step 4
+    // Step 4 (App & Updates — optional, defaults OFF)
+    pub update_policy: UpdatePolicy,
+    pub planned_update_policy: Option<UpdatePolicy>,
+    pub auto_advance_step4: bool,
+    pub autostart_enable: bool,
+    pub autostart_start_relay: bool,
+    pub autostart_delay_secs: u16,
+    // Step 5 (Review & Apply)
     pub overwrite_confirmed: bool,
     pub open_benchmarks_after_apply: bool,
     pub show_raw_review_json: bool,
@@ -1077,6 +1084,12 @@ impl Default for SetupWizardState {
             guided_mcp_confirmed: false,
             step3_preview: None,
             step3_msg: None,
+            update_policy: UpdatePolicy::default(),
+            planned_update_policy: None,
+            auto_advance_step4: false,
+            autostart_enable: false,
+            autostart_start_relay: false,
+            autostart_delay_secs: 5,
             overwrite_confirmed: false,
             open_benchmarks_after_apply: false,
             show_raw_review_json: false,
@@ -1373,6 +1386,7 @@ pub enum WorkerCommand {
         start_after_port: Option<u16>,
         for_setup: bool,
         setup_provider: Option<ProviderOptions>,
+        setup_autostart: Option<AutostartOptions>,
     },
     RollbackConfig,
     // Integrations
@@ -2086,6 +2100,16 @@ impl AppState {
                 self.setup.validating_step2 = false;
                 self.setup.auto_advance_step2 = false;
                 self.setup.guided_mcp_confirmed = false;
+                self.setup.update_policy = if self.settings.loaded.is_some() {
+                    self.settings.update_policy.clone()
+                } else {
+                    UpdatePolicy::default()
+                };
+                self.setup.planned_update_policy = None;
+                self.setup.auto_advance_step4 = false;
+                self.setup.autostart_enable = false;
+                self.setup.autostart_start_relay = false;
+                self.setup.autostart_delay_secs = 5;
                 self.setup.overwrite_confirmed = false;
                 self.setup.open_benchmarks_after_apply = false;
                 self.setup.show_raw_review_json = false;
@@ -2094,6 +2118,7 @@ impl AppState {
                 self.main_visible = true;
                 vec![
                     WorkerCommand::LoadSettingsData,
+                    WorkerCommand::LoadAutostartStatus,
                     WorkerCommand::LoadOverviewExtras,
                 ]
             }
@@ -2603,18 +2628,24 @@ impl AppState {
             WorkerEvent::ConfigPlanned { for_setup, result } => {
                 if for_setup {
                     self.setup.validating_step2 = false;
-                    let advance = std::mem::take(&mut self.setup.auto_advance_step2);
+                    let advance2 = std::mem::take(&mut self.setup.auto_advance_step2);
+                    let advance4 = std::mem::take(&mut self.setup.auto_advance_step4);
                     match result {
                         Ok(plan) => {
                             self.setup.validated_plan = Some(plan);
+                            self.setup.planned_update_policy =
+                                Some(self.setup.update_policy.clone());
                             self.setup.step2_msg =
                                 Some((true, "Profiles validated against backend plugin.".into()));
-                            if advance && self.setup.step == 2 {
+                            if advance2 && self.setup.step == 2 {
                                 self.setup.step = 3;
+                            } else if advance4 && self.setup.step == 4 {
+                                self.setup.step = 5;
                             }
                         }
                         Err(e) => {
                             self.setup.validated_plan = None;
+                            self.setup.planned_update_policy = None;
                             self.setup.step2_msg = Some((false, e));
                         }
                     }
@@ -2650,8 +2681,11 @@ impl AppState {
                             let go_bench = self.setup.open_benchmarks_after_apply;
                             self.setup.open_benchmarks_after_apply = false;
                             self.setup.overwrite_confirmed = false;
+                            self.setup.autostart_enable = false;
                             self.setup.result_msg = Some((true, msg));
                             self.setup.active = false;
+                            followup.push(WorkerCommand::LoadAutostartStatus);
+                            followup.push(WorkerCommand::LoadUpdateStatus);
                             if go_bench {
                                 self.active_tab = Tab::Benchmarks;
                                 followup.push(WorkerCommand::LoadBenchmarksData);

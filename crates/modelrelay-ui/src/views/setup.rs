@@ -1,9 +1,10 @@
-//! Contextual 4-step `Initial Setup` wizard (`Backend & Plugins`, `Models & Profiles`,
-//! `Integrations`, `Review & Apply`) following the Settings pinned-header / scrollable-body /
+//! Contextual 5-step `Initial Setup` wizard (`Backend`, `Models`, `Integrations`,
+//! `App & Updates`, `Review`) following the Settings pinned-header / scrollable-body /
 //! pinned-footer layout pattern and reusing shared Settings components.
 //!
 //! Strictly capability-driven and vendor-agnostic; never auto-loads a model when idle.
 use crate::{
+    MAX_LOGIN_DELAY_SECS,
     icons::Icon,
     state::{AppState, HashTarget, McpOwnerChoice, UiAction, WorkerCommand},
     theme::Palette,
@@ -14,8 +15,12 @@ use crate::{
     window::MAIN_FOOTER_HEIGHT,
 };
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui};
-use modelrelay_core::DesktopVerifyMode;
+use modelrelay_core::{
+    DesktopVerifyMode, MAX_UPDATE_CHECK_INTERVAL_HOURS, MIN_UPDATE_CHECK_INTERVAL_HOURS,
+    UpdateChannel,
+};
 use modelrelay_ops::{
+    autostart::{AutostartStatusKind, Options as AutostartOptions},
     plugins::PluginPinStatus,
     provider::{Action as ProviderAction, IntegrationDelivery, Options as ProviderOptions},
 };
@@ -71,19 +76,23 @@ pub fn render_setup_wizard(
                     }
                 });
             });
-            ui.label(
-                RichText::new(
-                    "Connect your backend, choose a model and starter profiles, and optionally link client integrations. Setup never loads a model automatically.",
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Connect your backend, choose a model and starter profiles, and optionally configure integrations, login startup, and update checks. Setup never loads a model automatically.",
+                    )
+                    .color(pal.text_muted)
+                    .size(12.0),
                 )
-                .color(pal.text_muted)
-                .size(12.0),
+                .wrap(),
             );
             ui.add_space(10.0);
-            ui.columns(4, |cols| {
-                widgets::stepper_item(&mut cols[0], 1, "Backend & Plugins", state.setup.step, pal);
-                widgets::stepper_item(&mut cols[1], 2, "Models & Profiles", state.setup.step, pal);
+            ui.columns(5, |cols| {
+                widgets::stepper_item(&mut cols[0], 1, "Backend", state.setup.step, pal);
+                widgets::stepper_item(&mut cols[1], 2, "Models", state.setup.step, pal);
                 widgets::stepper_item(&mut cols[2], 3, "Integrations", state.setup.step, pal);
-                widgets::stepper_item(&mut cols[3], 4, "Review & Apply", state.setup.step, pal);
+                widgets::stepper_item(&mut cols[3], 4, "App & Updates", state.setup.step, pal);
+                widgets::stepper_item(&mut cols[4], 5, "Review", state.setup.step, pal);
             });
             let r = ui.max_rect();
             ui.painter().hline(
@@ -125,7 +134,8 @@ pub fn render_setup_wizard(
                 1 => render_step1(ui, state, pal, picker, actions),
                 2 => render_step2(ui, state, pal, actions),
                 3 => render_step3(ctx, ui, state, pal, actions),
-                _ => render_step4(ui, state, pal),
+                4 => render_step4_app_updates(ui, state, pal),
+                _ => render_step5_review(ui, state, pal),
             });
         });
 }
@@ -148,11 +158,11 @@ fn render_setup_footer(
                     .is_ok();
                 let can_next = !state.setup.backend_plugin.is_empty() && valid_ep;
                 let hint = if state.setup.backend_plugin.is_empty() {
-                    "Step 1 of 4 — Approve and select a backend plugin to continue."
+                    "Step 1 of 5 — Approve and select a backend plugin to continue."
                 } else if !valid_ep {
-                    "Step 1 of 4 — Enter a valid IP:port backend address to continue."
+                    "Step 1 of 5 — Enter a valid IP:port backend address to continue."
                 } else {
-                    "Step 1 of 4 — Backend connection ready."
+                    "Step 1 of 5 — Backend connection ready."
                 };
                 ui.label(RichText::new(hint).color(pal.text_muted).size(12.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -194,15 +204,15 @@ fn render_setup_footer(
                     && !state.setup.profiles.is_empty()
                     && !state.setup.validating_step2;
                 let hint = if state.setup.validating_step2 {
-                    "Step 2 of 4 — Validating profiles against backend plugin…"
+                    "Step 2 of 5 — Validating profiles against backend plugin…"
                 } else if state.setup.model_key.trim().is_empty() {
-                    "Step 2 of 4 — Discover or enter a model key to continue."
+                    "Step 2 of 5 — Discover or enter a model key to continue."
                 } else if state.setup.profiles.is_empty() {
-                    "Step 2 of 4 — Waiting for starter profiles from backend plugin."
+                    "Step 2 of 5 — Waiting for starter profiles from backend plugin."
                 } else if state.setup.validated_plan.is_some() {
-                    "Step 2 of 4 — Profiles validated."
+                    "Step 2 of 5 — Profiles validated."
                 } else {
-                    "Step 2 of 4 — Profiles are validated automatically when you continue."
+                    "Step 2 of 5 — Profiles are validated automatically when you continue."
                 };
                 ui.label(RichText::new(hint).color(pal.text_muted).size(12.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -237,7 +247,7 @@ fn render_setup_footer(
                                         allow_remote_backend: state.setup.allow_remote_backend,
                                         cancel_mode: modelrelay_core::CancelMode::Drain,
                                         desktop,
-                                        update: None,
+                                        update: Some(state.setup.update_policy.clone()),
                                         for_setup: true,
                                     }));
                                 }
@@ -270,7 +280,7 @@ fn render_setup_footer(
                 let hint = if !guided_mcp_ok {
                     "Complete and confirm the manual MCP setup steps above to continue."
                 } else {
-                    "Step 3 of 4 — Integrations are optional and can be changed anytime in Settings."
+                    "Step 3 of 5 — Integrations are optional and can be changed anytime in Settings."
                 };
                 ui.label(
                     RichText::new(hint)
@@ -285,7 +295,7 @@ fn render_setup_footer(
                     if widgets::action_button(
                         ui,
                         Icon::ChevronRight,
-                        "Next: Review & Apply",
+                        "Next: App & Updates",
                         ButtonTone::Primary,
                         guided_mcp_ok,
                         pal,
@@ -293,6 +303,76 @@ fn render_setup_footer(
                     .clicked()
                     {
                         state.setup.step = 4;
+                        if state.settings.autostart.preview.is_none() {
+                            actions.push(UiAction::Enqueue(WorkerCommand::LoadAutostartStatus));
+                        }
+                    }
+                });
+            }
+            4 => {
+                if widgets::action_button(
+                    ui,
+                    Icon::ChevronLeft,
+                    "Back",
+                    ButtonTone::Default,
+                    true,
+                    pal,
+                )
+                .clicked()
+                {
+                    state.setup.step = 3;
+                }
+                ui.add_space(10.0);
+                let hint = if state.setup.validating_step2 {
+                    "Step 4 of 5 — Updating configuration plan…"
+                } else {
+                    "Step 4 of 5 — Optional; both defaults stay off and can be changed in Settings."
+                };
+                ui.label(RichText::new(hint).color(pal.text_muted).size(12.0));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let needs_replan = state.setup.validated_plan.is_none()
+                        || state.setup.planned_update_policy.as_ref()
+                            != Some(&state.setup.update_policy);
+                    let next_label = if state.setup.validating_step2 {
+                        "Preparing…"
+                    } else {
+                        "Next: Review & Apply"
+                    };
+                    if widgets::action_button(
+                        ui,
+                        Icon::ChevronRight,
+                        next_label,
+                        ButtonTone::Primary,
+                        !state.setup.validating_step2,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        if !needs_replan {
+                            state.setup.step = 5;
+                        } else {
+                            match state
+                                .setup
+                                .build_setup_draft(&state.settings.discovered_plugins)
+                            {
+                                Ok((relay, desktop)) => {
+                                    state.setup.validating_step2 = true;
+                                    state.setup.auto_advance_step4 = true;
+                                    actions.push(UiAction::Enqueue(WorkerCommand::PlanConfig {
+                                        relay,
+                                        allow_remote_backend: state.setup.allow_remote_backend,
+                                        cancel_mode: modelrelay_core::CancelMode::Drain,
+                                        desktop,
+                                        update: Some(state.setup.update_policy.clone()),
+                                        for_setup: true,
+                                    }));
+                                }
+                                Err(e) => {
+                                    state.setup.step2_msg = Some((false, e));
+                                    state.setup.step = 2;
+                                }
+                            }
+                        }
                     }
                 });
             }
@@ -307,7 +387,7 @@ fn render_setup_footer(
                 )
                 .clicked()
                 {
-                    state.setup.step = 3;
+                    state.setup.step = 4;
                 }
                 let has_existing = state.settings.loaded.is_some();
                 let overwrite_ok = !has_existing || state.setup.overwrite_confirmed;
@@ -327,7 +407,7 @@ fn render_setup_footer(
                 } else if !overwrite_ok {
                     "Confirm overwriting your existing configuration above."
                 } else {
-                    "Step 4 of 4 — Ready to save configuration (relay stays stopped)."
+                    "Step 5 of 5 — Ready to save configuration (relay stays stopped)."
                 };
                 ui.label(
                     RichText::new(hint)
@@ -352,6 +432,18 @@ fn render_setup_footer(
                                 modelrelay_exe: None,
                             })
                     };
+                    let build_autostart = |state: &AppState| -> Option<AutostartOptions> {
+                        if !state.setup.autostart_enable || !can_opt_in_autostart(state) {
+                            return None;
+                        }
+                        Some(AutostartOptions {
+                            installation_dir: None,
+                            start_relay: state.setup.autostart_start_relay,
+                            port: state.setup.autostart_start_relay.then_some(state.port),
+                            delay_secs: state.setup.autostart_delay_secs.min(MAX_LOGIN_DELAY_SECS),
+                            ..AutostartOptions::default()
+                        })
+                    };
                     if let Some(plan) = state.setup.validated_plan.clone() {
                         if widgets::action_button(
                             ui,
@@ -365,12 +457,14 @@ fn render_setup_footer(
                         {
                             state.setup.open_benchmarks_after_apply = false;
                             let setup_provider = build_provider(state);
+                            let setup_autostart = build_autostart(state);
                             actions.push(UiAction::Enqueue(WorkerCommand::ApplyConfig {
                                 plan: plan.clone(),
                                 stop_run_id: None,
                                 start_after_port: None,
                                 for_setup: true,
                                 setup_provider,
+                                setup_autostart,
                             }));
                         }
                         if widgets::action_button(
@@ -388,12 +482,14 @@ fn render_setup_footer(
                         {
                             state.setup.open_benchmarks_after_apply = true;
                             let setup_provider = build_provider(state);
+                            let setup_autostart = build_autostart(state);
                             actions.push(UiAction::Enqueue(WorkerCommand::ApplyConfig {
                                 plan,
                                 stop_run_id: None,
                                 start_after_port: None,
                                 for_setup: true,
                                 setup_provider,
+                                setup_autostart,
                             }));
                         }
                     }
@@ -1485,7 +1581,208 @@ fn render_step3(
     }
 }
 
-fn render_step4(ui: &mut Ui, state: &mut AppState, pal: &Palette) {
+fn can_opt_in_autostart(state: &AppState) -> bool {
+    !matches!(
+        state.settings.autostart.preview.as_ref().map(|p| p.status),
+        Some(
+            AutostartStatusKind::Installed
+                | AutostartStatusKind::ConflictExternal
+                | AutostartStatusKind::UnsupportedPlatform
+        )
+    )
+}
+
+fn render_step4_app_updates(ui: &mut Ui, state: &mut AppState, pal: &Palette) {
+    // Card 1: Automatic Update Checks (stored in config/pins.json)
+    widgets::card(ui, pal, |ui| {
+        widgets::header_row(ui, |ui| {
+            ui.label(
+                RichText::new("1. Release Update Checks")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(14.5),
+            );
+            ui.add_space(6.0);
+            widgets::status_pill(
+                ui,
+                if state.setup.update_policy.auto_check {
+                    "Auto-check on"
+                } else {
+                    "Manual only"
+                },
+                if state.setup.update_policy.auto_check {
+                    pal.accent
+                } else {
+                    pal.text_muted
+                },
+                false,
+                pal,
+            );
+        });
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Checks are manual by default (zero unsolicited network traffic). Even if periodic checks are enabled, downloads and installs always verify Ed25519 signatures and require explicit confirmation.",
+                )
+                .color(pal.text_muted)
+                .size(12.0),
+            )
+            .wrap(),
+        );
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Channel")
+                    .color(pal.text_secondary)
+                    .size(12.0),
+            );
+            ui.add_space(6.0);
+            for (ch, label) in [
+                (UpdateChannel::Stable, "Stable"),
+                (UpdateChannel::Prerelease, "Pre-release"),
+            ] {
+                let selected = state.setup.update_policy.channel == ch;
+                if ui.selectable_label(selected, label).clicked() && !selected {
+                    state.setup.update_policy.channel = ch;
+                }
+            }
+            ui.add_space(14.0);
+            ui.checkbox(
+                &mut state.setup.update_policy.auto_check,
+                "Check for updates automatically",
+            );
+            if state.setup.update_policy.auto_check {
+                ui.add_space(8.0);
+                ui.label(RichText::new("Every").color(pal.text_muted).size(12.0));
+                ui.add(
+                    egui::DragValue::new(&mut state.setup.update_policy.check_interval_hours)
+                        .range(MIN_UPDATE_CHECK_INTERVAL_HOURS..=MAX_UPDATE_CHECK_INTERVAL_HOURS)
+                        .suffix(" h"),
+                );
+            }
+        });
+    });
+
+    ui.add_space(12.0);
+
+    // Card 2: Login Companion (separate transactional HKCU\...\Run opt-in)
+    widgets::card(ui, pal, |ui| {
+        let preview_status = state.settings.autostart.preview.as_ref().map(|p| p.status);
+        let (pill_label, pill_color) = match preview_status {
+            Some(AutostartStatusKind::Installed) => ("Already enabled", pal.running),
+            Some(AutostartStatusKind::ConflictExternal) => ("External entry", pal.pending),
+            Some(AutostartStatusKind::UnsupportedPlatform) => ("Unsupported OS", pal.text_muted),
+            _ if state.setup.autostart_enable => ("Will install", pal.accent),
+            _ => ("Optional", pal.text_muted),
+        };
+        widgets::header_row(ui, |ui| {
+            ui.label(
+                RichText::new("2. Login Companion")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(14.5),
+            );
+            ui.add_space(6.0);
+            widgets::status_pill(ui, pill_label, pill_color, false, pal);
+        });
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Optionally launch the sleeping tray companion when you sign in (per-user, zero admin elevation, reversible in Settings → App & Updates, never auto-loads a model).",
+                )
+                .color(pal.text_muted)
+                .size(12.0),
+            )
+            .wrap(),
+        );
+        ui.add_space(10.0);
+
+        match preview_status {
+            Some(AutostartStatusKind::Installed) => {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Login Companion is already configured on this machine and will be preserved unchanged. You can update or uninstall it anytime in Settings → App & Updates.",
+                        )
+                        .color(pal.text_secondary)
+                        .size(12.0),
+                    )
+                    .wrap(),
+                );
+            }
+            Some(AutostartStatusKind::ConflictExternal) => {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "An unmanaged startup entry already exists. Setup will not overwrite it — inspect or resolve it anytime in Settings → App & Updates.",
+                        )
+                        .color(pal.pending)
+                        .size(12.0),
+                    )
+                    .wrap(),
+                );
+            }
+            Some(AutostartStatusKind::UnsupportedPlatform) => {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Login Companion is not yet supported on this operating system.",
+                        )
+                        .color(pal.text_muted)
+                        .size(12.0),
+                    )
+                    .wrap(),
+                );
+            }
+            _ => {
+                ui.checkbox(
+                    &mut state.setup.autostart_enable,
+                    "Launch tray companion when I sign in",
+                );
+                if state.setup.autostart_enable {
+                    ui.add_space(6.0);
+                    ui.indent("setup_autostart_opts", |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(
+                                &mut state.setup.autostart_start_relay,
+                                "Start ModelRelay automatically on sign-in",
+                            )
+                            .on_hover_text(
+                                "Starts the verified background relay listener on sign-in without loading any model.",
+                            );
+                            if state.setup.autostart_start_relay {
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new("Startup delay")
+                                        .color(pal.text_muted)
+                                        .size(12.0),
+                                );
+                                ui.add(
+                                    egui::DragValue::new(&mut state.setup.autostart_delay_secs)
+                                        .range(0..=MAX_LOGIN_DELAY_SECS)
+                                        .suffix(" s"),
+                                );
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Installed per-user after configuration saves cleanly. If your OS already has an unrelated entry, config still succeeds and you can review it in Settings → App & Updates.",
+                                )
+                                .color(pal.text_muted)
+                                .size(11.5),
+                            )
+                            .wrap(),
+                        );
+                    });
+                }
+            }
+        }
+    });
+}
+
+fn render_step5_review(ui: &mut Ui, state: &mut AppState, pal: &Palette) {
     // Overwrite warning when a valid configuration already exists.
     if let Some(ref existing) = state.settings.loaded {
         Frame::new()
@@ -1813,7 +2110,88 @@ fn render_step4(ui: &mut Ui, state: &mut AppState, pal: &Palette) {
 
     ui.add_space(12.0);
 
-    // Card 4: Dedicated Raw Configuration & Checksum section
+    // Card 4: App & Updates (matches Step 4)
+    widgets::card(ui, pal, |ui| {
+        ui.label(
+            RichText::new("App & Updates")
+                .color(pal.text_primary)
+                .strong()
+                .size(14.5),
+        );
+        ui.label(
+            RichText::new("Release update check policy and login startup preference from Step 4.")
+                .color(pal.text_muted)
+                .size(12.0),
+        );
+        ui.add_space(10.0);
+
+        let ch_lbl = match state.setup.update_policy.channel {
+            UpdateChannel::Stable => "Stable",
+            UpdateChannel::Prerelease => "Pre-release",
+        };
+        let update_summary = if state.setup.update_policy.auto_check {
+            format!(
+                "{ch_lbl} · check every {} h (downloads require confirmation)",
+                state.setup.update_policy.check_interval_hours
+            )
+        } else {
+            format!("{ch_lbl} · manual check only (zero unsolicited network traffic)")
+        };
+        let autostart_summary = match state.settings.autostart.preview.as_ref().map(|p| p.status) {
+            Some(AutostartStatusKind::Installed) => {
+                "Already enabled (preserved unchanged)".to_owned()
+            }
+            Some(AutostartStatusKind::ConflictExternal) => {
+                "External entry detected (left untouched)".to_owned()
+            }
+            Some(AutostartStatusKind::UnsupportedPlatform) => "Not supported on this OS".to_owned(),
+            _ if state.setup.autostart_enable => {
+                if state.setup.autostart_start_relay {
+                    format!(
+                        "Install on sign-in (tray + start relay on port {} after {} s)",
+                        state.port,
+                        state.setup.autostart_delay_secs.min(MAX_LOGIN_DELAY_SECS)
+                    )
+                } else {
+                    "Install on sign-in (sleeping tray only)".to_owned()
+                }
+            }
+            _ => "Skipped (configure anytime in Settings → App & Updates)".to_owned(),
+        };
+
+        egui::Grid::new("setup_review_app_updates_grid")
+            .num_columns(2)
+            .spacing([18.0, 6.0])
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new("Release updates")
+                        .color(pal.text_muted)
+                        .size(12.0),
+                );
+                ui.label(
+                    RichText::new(update_summary)
+                        .color(pal.text_primary)
+                        .size(12.0),
+                );
+                ui.end_row();
+
+                ui.label(
+                    RichText::new("Login companion")
+                        .color(pal.text_muted)
+                        .size(12.0),
+                );
+                ui.label(
+                    RichText::new(autostart_summary)
+                        .color(pal.text_primary)
+                        .size(12.0),
+                );
+                ui.end_row();
+            });
+    });
+
+    ui.add_space(12.0);
+
+    // Card 5: Dedicated Raw Configuration & Checksum section
     if let Some(ref plan) = state.setup.validated_plan {
         widgets::card(ui, pal, |ui| {
             widgets::header_row(ui, |ui| {

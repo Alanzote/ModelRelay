@@ -668,6 +668,7 @@ async fn handle_sync_command(
             start_after_port,
             for_setup,
             setup_provider,
+            setup_autostart,
         } => {
             let result = async {
                 if let Some(ref run_id) = stop_run_id {
@@ -695,6 +696,17 @@ async fn handle_sync_command(
                     &applied.relay_sha256[..12],
                     applied.backup_dir.display()
                 );
+                if let Some(mut auto_opts) = setup_autostart {
+                    auto_opts.installation_dir = Some(install_dir.to_path_buf());
+                    match autostart::prepare(autostart::Action::Install, &auto_opts)
+                        .and_then(autostart::commit)
+                    {
+                        Ok(_) => msg.push_str(" Login companion enabled."),
+                        Err(e) => msg.push_str(&format!(
+                            " Login companion was not installed ({e}); manage in Settings → App & Updates."
+                        )),
+                    }
+                }
                 if let Some(port) = start_after_port {
                     require_empty_runs()
                         .map_err(|e| format!("applied config, but restart blocked ({e:?})"))?;

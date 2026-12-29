@@ -104,7 +104,7 @@ pub fn render_settings(
                         true,
                         pal,
                     )
-                    .on_hover_text("Re-run the guided 4-step initial setup wizard")
+                    .on_hover_text("Re-run the guided 5-step initial setup wizard")
                     .clicked()
                     {
                         actions.push(UiAction::OpenSetupWizard);
@@ -3505,6 +3505,7 @@ fn render_config_plan_modal(
                                         start_after_port: None,
                                         for_setup: false,
                                         setup_provider: None,
+                                        setup_autostart: None,
                                     }));
                                 }
                             }
@@ -3529,6 +3530,7 @@ fn render_config_plan_modal(
                                             .then_some(state.port),
                                         for_setup: false,
                                         setup_provider: None,
+                                        setup_autostart: None,
                                     }));
                                 }
                             }
