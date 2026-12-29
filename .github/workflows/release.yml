@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "v[0-9]+.[0-9]+.[0-9]+*"
+      - "v[0-9]*.*.*"
 
 permissions:
   contents: read
@@ -149,7 +149,7 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $pre = "${{ needs.build-and-verify.outputs.prerelease }}" -eq "true"
-          $zips = Get-ChildItem -LiteralPath dist -Filter "*.zip" | ForEach-Object { $_.FullName }
+          $zips = @(Get-ChildItem -LiteralPath dist -Filter "*.zip" | ForEach-Object { $_.FullName })
           $ghArgs = @(
             "release", "create", $tag,
             "--draft",
