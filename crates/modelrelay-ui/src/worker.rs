@@ -1127,6 +1127,10 @@ fn auto_detect_desktop(
         }
         None => None,
     };
+    let authenticode_supported = modelrelay_core::verify_authenticode(&image).is_ok()
+        && probe_image
+            .as_ref()
+            .is_none_or(|p| modelrelay_core::verify_authenticode(p).is_ok());
 
     let host = endpoint
         .map(|e| e.ip().to_string())
@@ -1151,6 +1155,7 @@ fn auto_detect_desktop(
     Ok(DetectedDesktopConfig {
         image,
         sha256,
+        authenticode_supported,
         launch_args: preset.launch_args.join(" "),
         window_class: preset.window_class.clone().unwrap_or_default(),
         probe_image,

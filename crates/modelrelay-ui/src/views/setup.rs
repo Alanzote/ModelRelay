@@ -415,58 +415,64 @@ fn render_step1(
                                         pin: true,
                                     }));
                                 }
-                                let left_w = (ui.available_width() - 8.0).max(80.0);
+                                ui.add_space(8.0);
+                                let left_w = ui.available_width().max(80.0);
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(left_w, 26.0),
                                     Layout::left_to_right(Align::Center),
                                     |ui| {
                                         ui.set_min_height(26.0);
                                         ui.set_max_width(left_w);
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(p.display_title())
-                                                    .color(pal.text_primary)
-                                                    .strong()
-                                                    .size(13.0),
-                                            )
-                                            .truncate(),
+                                        ui.label(
+                                            RichText::new(p.display_title())
+                                                .color(pal.text_primary)
+                                                .strong()
+                                                .size(13.0),
                                         );
                                         if let Some(kind) =
                                             p.kind.as_deref().or(p.pinned_kind.as_deref())
                                         {
                                             widgets::plugin_kind_pill(ui, kind, pal);
                                         }
+                                        let show_id =
+                                            p.display_name.as_deref().is_some_and(|n| n != p.id);
+                                        if show_id || p.version.is_some() || p.author.is_some() {
+                                            let mut job = egui::text::LayoutJob::default();
+                                            let font = egui::FontId::proportional(11.5);
+                                            let fmt_id = egui::TextFormat::simple(
+                                                font.clone(),
+                                                pal.text_secondary,
+                                            );
+                                            let fmt_muted =
+                                                egui::TextFormat::simple(font, pal.text_muted);
+                                            let mut first = true;
+                                            if show_id {
+                                                job.append(&p.id, 0.0, fmt_id);
+                                                first = false;
+                                            }
+                                            if let Some(ref ver) = p.version {
+                                                if !first {
+                                                    job.append(" · ", 0.0, fmt_muted.clone());
+                                                }
+                                                job.append(
+                                                    &format!("v{ver}"),
+                                                    0.0,
+                                                    fmt_muted.clone(),
+                                                );
+                                                first = false;
+                                            }
+                                            if let Some(ref author) = p.author {
+                                                if !first {
+                                                    job.append(" · ", 0.0, fmt_muted.clone());
+                                                }
+                                                job.append(&format!("by {author}"), 0.0, fmt_muted);
+                                            }
+                                            ui.add(egui::Label::new(job).truncate());
+                                        }
                                     },
                                 );
                             },
                         );
-                        let show_id = p.display_name.as_deref().is_some_and(|n| n != p.id);
-                        if show_id || p.version.is_some() || p.author.is_some() {
-                            ui.add_space(2.0);
-                            let mut job = egui::text::LayoutJob::default();
-                            let font = egui::FontId::proportional(11.5);
-                            let fmt_id = egui::TextFormat::simple(font.clone(), pal.text_secondary);
-                            let fmt_muted = egui::TextFormat::simple(font, pal.text_muted);
-                            let mut first = true;
-                            if show_id {
-                                job.append(&p.id, 0.0, fmt_id);
-                                first = false;
-                            }
-                            if let Some(ref ver) = p.version {
-                                if !first {
-                                    job.append(" · ", 0.0, fmt_muted.clone());
-                                }
-                                job.append(&format!("v{ver}"), 0.0, fmt_muted.clone());
-                                first = false;
-                            }
-                            if let Some(ref author) = p.author {
-                                if !first {
-                                    job.append(" · ", 0.0, fmt_muted.clone());
-                                }
-                                job.append(&format!("by {author}"), 0.0, fmt_muted);
-                            }
-                            ui.label(job);
-                        }
                         if let Some(ref desc) = p.description {
                             ui.add_space(3.0);
                             ui.label(RichText::new(desc).color(pal.text_secondary).size(11.5));

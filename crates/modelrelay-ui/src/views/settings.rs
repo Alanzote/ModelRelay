@@ -2649,8 +2649,9 @@ fn render_plugins_pins(
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
 
-                        // Header row: status + action pinned right; Display Name + Type pill bounded left
-                        // so narrow window widths never clip or overlap controls.
+                        // Header row: status + action pinned right; flush-left Display Name + Type pill
+                        // + uniform-proportional `id · vX.Y.Z · by Author` (with `.truncate()`) on ONE
+                        // aligned row so body spacing matches 100% and narrow widths never clip.
                         ui.allocate_ui_with_layout(
                             egui::vec2(ui.available_width(), 28.0),
                             Layout::right_to_left(Align::Center),
@@ -2696,72 +2697,65 @@ fn render_plugins_pins(
                                     PluginPinStatus::InvalidManifest => {}
                                 }
                                 widgets::status_pill(ui, st_lbl, st_col, st_dot, pal);
+                                ui.add_space(8.0);
 
-                                let left_w = (ui.available_width() - 8.0).max(80.0);
+                                let left_w = ui.available_width().max(80.0);
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(left_w, 28.0),
                                     Layout::left_to_right(Align::Center),
                                     |ui| {
                                         ui.set_min_height(28.0);
                                         ui.set_max_width(left_w);
-                                        let has_kind = p.kind.is_some() || p.pinned_kind.is_some();
-                                        let title_max = if has_kind {
-                                            (left_w - 96.0).max(60.0)
-                                        } else {
-                                            left_w
-                                        };
-                                        ui.scope(|ui| {
-                                            ui.set_max_width(title_max);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(p.display_title())
-                                                        .color(pal.text_primary)
-                                                        .strong()
-                                                        .size(13.5),
-                                                )
-                                                .truncate(),
-                                            );
-                                        });
+                                        ui.label(
+                                            RichText::new(p.display_title())
+                                                .color(pal.text_primary)
+                                                .strong()
+                                                .size(13.5),
+                                        );
                                         if let Some(kind) =
                                             p.kind.as_deref().or(p.pinned_kind.as_deref())
                                         {
                                             widgets::plugin_kind_pill(ui, kind, pal);
                                         }
+                                        let show_id =
+                                            p.display_name.as_deref().is_some_and(|n| n != p.id);
+                                        if show_id || p.version.is_some() || p.author.is_some() {
+                                            let mut job = egui::text::LayoutJob::default();
+                                            let font = egui::FontId::proportional(12.0);
+                                            let fmt_id = egui::TextFormat::simple(
+                                                font.clone(),
+                                                pal.text_secondary,
+                                            );
+                                            let fmt_muted =
+                                                egui::TextFormat::simple(font, pal.text_muted);
+                                            let mut first = true;
+                                            if show_id {
+                                                job.append(&p.id, 0.0, fmt_id);
+                                                first = false;
+                                            }
+                                            if let Some(ref ver) = p.version {
+                                                if !first {
+                                                    job.append(" · ", 0.0, fmt_muted.clone());
+                                                }
+                                                job.append(
+                                                    &format!("v{ver}"),
+                                                    0.0,
+                                                    fmt_muted.clone(),
+                                                );
+                                                first = false;
+                                            }
+                                            if let Some(ref author) = p.author {
+                                                if !first {
+                                                    job.append(" · ", 0.0, fmt_muted.clone());
+                                                }
+                                                job.append(&format!("by {author}"), 0.0, fmt_muted);
+                                            }
+                                            ui.add(egui::Label::new(job).truncate());
+                                        }
                                     },
                                 );
                             },
                         );
-
-                        // Dedicated metadata sub-line (ID · version · author) using one uniform
-                        // proportional font so all tokens share identical vertical alignment and
-                        // wrap cleanly without colliding with right-aligned header controls.
-                        let show_id = p.display_name.as_deref().is_some_and(|n| n != p.id);
-                        if show_id || p.version.is_some() || p.author.is_some() {
-                            ui.add_space(2.0);
-                            let mut job = egui::text::LayoutJob::default();
-                            let font = egui::FontId::proportional(11.5);
-                            let fmt_id = egui::TextFormat::simple(font.clone(), pal.text_secondary);
-                            let fmt_muted = egui::TextFormat::simple(font, pal.text_muted);
-                            let mut first = true;
-                            if show_id {
-                                job.append(&p.id, 0.0, fmt_id);
-                                first = false;
-                            }
-                            if let Some(ref ver) = p.version {
-                                if !first {
-                                    job.append(" · ", 0.0, fmt_muted.clone());
-                                }
-                                job.append(&format!("v{ver}"), 0.0, fmt_muted.clone());
-                                first = false;
-                            }
-                            if let Some(ref author) = p.author {
-                                if !first {
-                                    job.append(" · ", 0.0, fmt_muted.clone());
-                                }
-                                job.append(&format!("by {author}"), 0.0, fmt_muted);
-                            }
-                            ui.label(job);
-                        }
 
                         // Description or problem callout.
                         if let Some(ref detail) = p.detail {
@@ -2804,7 +2798,7 @@ fn render_plugins_pins(
                             || p.homepage.is_some();
                         if has_footer {
                             ui.add_space(7.0);
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let mut need_sep = false;
                                 if let Some(ref exe) = p.executable {

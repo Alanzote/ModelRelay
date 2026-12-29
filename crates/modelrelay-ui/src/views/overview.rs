@@ -1,26 +1,19 @@
-//! Tab 1 — `Overview`: live relay control hero with 1-click diagnostics, GPU & host VRAM
-//! telemetry, 4-tile clickable System Status strip, configured routes table, recent operator
-//! activity feed, and full structured Doctor report modal.
+//! Tab 1 — `Overview`: unified `Relay Status` card (showing live values when running and `—`
+//! when stopped), Host & GPU telemetry, configured routes table, recent operator activity feed,
+//! and structured Doctor health report modal.
 use crate::{
     icons::Icon,
-    state::{
-        AppState, DiagnosticsSectionTab, RelaySnapshot, SettingsSectionTab, Tab, UiAction,
-        WorkerCommand,
-    },
+    state::{AppState, DiagnosticsSectionTab, RelaySnapshot, UiAction, WorkerCommand},
     theme::Palette,
     widgets::{self, ButtonTone, ModalSize, ModalTone},
 };
 use egui::{Align, CornerRadius, Frame, Layout, Margin, ProgressBar, RichText, Stroke, Ui};
 use modelrelay_core::{
-    CancelMode, DesktopVerifyMode,
+    DesktopVerifyMode,
     control::{self, Diagnostics as DiagOp},
     logging::LogLevel,
 };
-use modelrelay_ops::{
-    autostart::{AutostartStatusKind, OsApprovalState},
-    doctor::DoctorSeverity,
-    plugins::PluginPinStatus,
-};
+use modelrelay_ops::doctor::DoctorSeverity;
 
 pub fn render_overview(
     ctx: &egui::Context,
@@ -73,29 +66,23 @@ pub fn render_overview(
         });
     });
     ui.label(
-        RichText::new(
-            "Live relay status, hardware headroom, integrations, recent activity, and configured routes.",
-        )
-        .color(pal.text_muted)
-        .size(12.0),
+        RichText::new("Relay status, hardware headroom, configured routes, and recent activity.")
+            .color(pal.text_muted)
+            .size(12.0),
     );
 
     ui.add_space(12.0);
 
-    // 2. Hero Status Card
-    render_hero_card(ctx, ui, state, pal, actions);
+    // 2. Unified Relay Status Card
+    render_relay_status_card(ctx, ui, state, pal, actions);
 
-    // 3. Live Host & GPU Telemetry Card (when monitor info or samples are available)
+    // 3. Live Host & GPU Telemetry Card
     if state.host_info.is_some() || state.hw_sample.is_some() {
         ui.add_space(12.0);
         render_telemetry_card(ui, state, pal, actions);
     }
 
-    // 4. 4-Tile Clickable System Status Strip
-    ui.add_space(12.0);
-    render_system_status_strip(ui, state, pal, actions);
-
-    // 5. Configured Routes & Capacity Table
+    // 4. Configured Routes & Capacity Table
     if let Some(ref loaded) = state.settings.loaded
         && !loaded.relay.routes.is_empty()
     {
@@ -103,48 +90,27 @@ pub fn render_overview(
         render_routes_card(ui, loaded, pal);
     }
 
-    // 6. Recent Operator Activity Mini-Feed
+    // 5. Recent Operator Activity Mini-Feed
     ui.add_space(12.0);
     render_recent_activity_card(ui, state, pal, actions);
 
     if let Some(ref err) = state.last_error {
         ui.add_space(10.0);
         ui.label(RichText::new(err).color(pal.error).size(12.5));
-    } else if let Some(ref notice) = state.last_notice {
-        ui.add_space(10.0);
-        ui.label(RichText::new(notice).color(pal.text_muted).size(12.5));
     }
 
-    // 7. Full Structured Doctor Health Report Modal
+    // 6. Full Structured Doctor Health Report Modal
     render_doctor_modal(ctx, state, pal, actions);
 }
 
-fn render_hero_card(
+fn render_relay_status_card(
     ctx: &egui::Context,
     ui: &mut Ui,
     state: &AppState,
     pal: &Palette,
     actions: &mut Vec<UiAction>,
 ) {
-    let cancel_mode_lbl = match state
-        .settings
-        .loaded
-        .as_ref()
-        .map(|l| l.pins.cancel_mode)
-        .unwrap_or(state.settings.cancel_mode)
-    {
-        CancelMode::Abort => "Cancel: Abort",
-        CancelMode::Drain => "Cancel: Drain",
-    };
-
     widgets::card(ui, pal, |ui| match &state.snapshot {
-        RelaySnapshot::Checking => {
-            ui.label(
-                RichText::new("Checking relay status...")
-                    .color(pal.text_muted)
-                    .size(13.5),
-            );
-        }
         RelaySnapshot::Unconfigured => {
             ui.label(
                 RichText::new("Welcome to ModelRelay")
@@ -174,308 +140,267 @@ fn render_hero_card(
                 actions.push(UiAction::OpenSetupWizard);
             }
         }
-        RelaySnapshot::Stopped => {
+        _ => {
+            let running = match &state.snapshot {
+                RelaySnapshot::Running(s) => Some(s.as_ref()),
+                _ => None,
+            };
+
+            // Determine cohesive supervision / mode pill for the header.
+            let (mode_pill_lbl, mode_pill_col, mode_pill_tip) = if let Some(s) = running {
+                if !s.backend.ip().is_loopback() {
+                    (
+                        "Remote LAN/VPN",
+                        pal.pending,
+                        "Backend traffic is unencrypted HTTP/WebSocket. Use only over a trusted LAN or private VPN.",
+                    )
+                } else if s.desktop_close {
+                    (
+                        "Managed Backend",
+                        pal.accent,
+                        "ModelRelay launched this local backend app and can stop it gracefully when idle.",
+                    )
+                } else {
+                    (
+                        "External Backend",
+                        pal.text_secondary,
+                        "Backend runs independently and stays open when ModelRelay stops.",
+                    )
+                }
+            } else if let Some(ref loaded) = state.settings.loaded {
+                if loaded.pins.allow_remote_backend {
+                    (
+                        "Remote LAN/VPN",
+                        pal.pending,
+                        "Configured for a non-loopback backend over a trusted LAN or private VPN.",
+                    )
+                } else if let Some(ref d) = loaded.pins.desktop {
+                    match d.verify {
+                        DesktopVerifyMode::Authenticode => (
+                            "Managed · Authenticode",
+                            pal.accent,
+                            "Local backend app supervision enabled with Windows Authenticode verification.",
+                        ),
+                        DesktopVerifyMode::Sha256 => (
+                            "Managed · SHA-256",
+                            pal.accent,
+                            "Local backend app supervision enabled with strict SHA-256 digest pinning.",
+                        ),
+                    }
+                } else {
+                    (
+                        "External Backend",
+                        pal.text_secondary,
+                        "Attaches to an already-running backend and leaves it open on Stop.",
+                    )
+                }
+            } else {
+                ("Local Loopback", pal.text_muted, "Loopback relay proxy.")
+            };
+
+            // Header row: Relay Status + mode pill on left; run ID / PID (or configured port) on right.
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Relay is stopped")
-                        .color(pal.text_primary)
-                        .strong()
-                        .size(15.0),
-                );
-                ui.add_space(6.0);
-                widgets::status_pill(ui, cancel_mode_lbl, pal.text_secondary, false, pal);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("127.0.0.1:{}", state.port))
-                            .monospace()
-                            .color(pal.text_muted)
-                            .size(12.0),
-                    );
-                });
-            });
-            ui.add_space(6.0);
-            if let Some(ref loaded) = state.settings.loaded {
-                let backend_str = loaded
-                    .relay
-                    .backends
-                    .first()
-                    .map(|b| format!("{} ({})", b.plugin, b.endpoint))
-                    .unwrap_or_else(|| "none".into());
-                let supervision_str = match &loaded.pins.desktop {
-                    Some(d) => match d.verify {
-                        DesktopVerifyMode::Authenticode => "Managed app (Authenticode)",
-                        DesktopVerifyMode::Sha256 => "Managed app (SHA-256)",
-                    },
-                    None => "External backend",
-                };
-                ui.columns(3, |cols| {
-                    cols[0].label(RichText::new("BACKEND").color(pal.text_muted).size(10.5));
-                    cols[0].label(
-                        RichText::new(&backend_str)
-                            .monospace()
-                            .color(pal.text_primary)
-                            .size(12.0),
-                    );
-                    cols[1].label(
-                        RichText::new("SUPERVISION")
-                            .color(pal.text_muted)
-                            .size(10.5),
-                    );
-                    cols[1].label(
-                        RichText::new(supervision_str)
-                            .color(pal.text_primary)
-                            .size(12.0),
-                    );
-                    cols[2].label(RichText::new("PROFILES").color(pal.text_muted).size(10.5));
-                    cols[2].label(
-                        RichText::new(format!(
-                            "{} profile(s) · {} route(s)",
-                            loaded.relay.profiles.len(),
-                            loaded.relay.routes.len()
-                        ))
-                        .color(pal.text_primary)
-                        .size(12.0),
-                    );
-                });
-                ui.add_space(10.0);
-            }
-            ui.horizontal_wrapped(|ui| {
-                if widgets::action_button(
-                    ui,
-                    Icon::Play,
-                    "Start Relay",
-                    ButtonTone::Primary,
-                    state.can_start(),
-                    pal,
-                )
-                .clicked()
-                {
-                    actions.push(UiAction::Start);
-                }
-                if widgets::action_button(
-                    ui,
-                    Icon::Benchmarks,
-                    "Open Benchmarks",
-                    ButtonTone::Default,
-                    true,
-                    pal,
-                )
-                .clicked()
-                {
-                    actions.push(UiAction::OpenTab(Tab::Benchmarks));
-                }
-                if widgets::action_button(
-                    ui,
-                    Icon::Settings,
-                    "Edit Settings",
-                    ButtonTone::Default,
-                    true,
-                    pal,
-                )
-                .clicked()
-                {
-                    actions.push(UiAction::OpenSettingsSection(
-                        SettingsSectionTab::RelayProfiles,
-                    ));
-                }
-            });
-        }
-        RelaySnapshot::RecoveryRequired => {
-            ui.label(
-                RichText::new("Recovery required")
-                    .color(pal.error)
-                    .strong()
-                    .size(15.0),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    "The previous relay session ended unexpectedly. Verify your backend is idle with no models busy, inspect Operator Logs if needed, then click Recover & Start.",
-                )
-                .color(pal.text_secondary)
-                .size(12.5),
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if widgets::action_button(
-                    ui,
-                    Icon::Play,
-                    "Recover & Start",
-                    ButtonTone::Primary,
-                    state.can_start(),
-                    pal,
-                )
-                .clicked()
-                {
-                    actions.push(UiAction::Start);
-                }
-                if widgets::action_button(
-                    ui,
-                    Icon::Diagnostics,
-                    "View Operator Logs",
-                    ButtonTone::Default,
-                    true,
-                    pal,
-                )
-                .clicked()
-                {
-                    actions.push(UiAction::OpenDiagnosticsSection(
-                        DiagnosticsSectionTab::OperatorLogs,
-                    ));
-                }
-            });
-        }
-        RelaySnapshot::Unknown(err) => {
-            ui.label(
-                RichText::new(format!("Unable to verify relay status ({err:?})"))
-                    .color(pal.error)
-                    .strong()
-                    .size(14.5),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    "Status updates automatically, or run `modelrelay status` from a terminal.",
-                )
-                .color(pal.text_muted)
-                .size(12.5),
-            );
-        }
-        RelaySnapshot::Running(s) => {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Active Relay Session")
+                    RichText::new("Relay Status")
                         .color(pal.text_primary)
                         .strong()
                         .size(14.5),
                 );
                 ui.add_space(6.0);
-                widgets::status_pill(ui, cancel_mode_lbl, pal.accent, false, pal);
+                widgets::status_pill(ui, mode_pill_lbl, mode_pill_col, false, pal);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let right_meta = match running {
+                        Some(s) => format!("{} · PID {}", s.run_id, s.pid),
+                        None => match &state.snapshot {
+                            RelaySnapshot::Checking => "Checking…".to_owned(),
+                            RelaySnapshot::RecoveryRequired => "Recovery required".to_owned(),
+                            RelaySnapshot::Unknown(err) => format!("Unverified ({err:?})"),
+                            _ => format!("127.0.0.1:{}", state.port),
+                        },
+                    };
+                    let right_col = match &state.snapshot {
+                        RelaySnapshot::RecoveryRequired | RelaySnapshot::Unknown(_) => pal.error,
+                        _ => pal.text_muted,
+                    };
                     ui.label(
-                        RichText::new(format!("{} · PID {}", s.run_id, s.pid))
+                        RichText::new(right_meta)
                             .monospace()
-                            .color(pal.text_muted)
+                            .color(right_col)
                             .size(11.5),
                     );
                 });
             });
 
+            if matches!(state.snapshot, RelaySnapshot::RecoveryRequired) {
+                ui.add_space(6.0);
+                Frame::new()
+                    .fill(pal.tint(pal.error, 16))
+                    .stroke(Stroke::new(1.0, pal.error))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(
+                                "Previous relay session ended unexpectedly. Confirm your backend is idle, inspect Operator Logs if needed, then click Recover & Start in the top bar.",
+                            )
+                            .color(pal.text_primary)
+                            .size(12.0),
+                        );
+                    });
+            }
+
             ui.add_space(8.0);
-            let remote = !s.backend.ip().is_loopback();
-            let backend_mode = if remote {
-                "Remote (unencrypted LAN/VPN)"
-            } else if s.desktop_close {
-                "Managed local app"
+
+            // Cohesive 3-column metadata strip (displays `—` when unavailable/stopped).
+            let listener_val = running
+                .map(|s| format!("http://{}", s.listener))
+                .unwrap_or_else(|| "—".to_owned());
+            let (backend_val, backend_col) = if let Some(s) = running {
+                (
+                    s.backend.to_string(),
+                    if !s.backend.ip().is_loopback() {
+                        pal.pending
+                    } else {
+                        pal.text_primary
+                    },
+                )
+            } else if let Some(b) = state
+                .settings
+                .loaded
+                .as_ref()
+                .and_then(|l| l.relay.backends.first())
+            {
+                (format!("{} ({})", b.endpoint, b.plugin), pal.text_secondary)
             } else {
-                "External backend"
+                ("—".to_owned(), pal.text_muted)
             };
-            let backend_tip = if remote {
-                "Backend traffic is unencrypted HTTP/WebSocket. Use only over a trusted LAN or private VPN."
-            } else if s.desktop_close {
-                "ModelRelay can launch and gracefully close this local backend app when idle."
-            } else {
-                "Your backend runs independently and stays open when ModelRelay stops."
-            };
+            let resident_val = running
+                .and_then(|s| {
+                    s.active_profile
+                        .as_deref()
+                        .or(s.last_verified_profile.as_deref())
+                })
+                .unwrap_or("—");
 
             ui.columns(3, |cols| {
                 cols[0].label(RichText::new("LISTENER").color(pal.text_muted).size(10.5));
                 cols[0].label(
-                    RichText::new(format!("http://{}", s.listener))
+                    RichText::new(&listener_val)
                         .monospace()
-                        .color(pal.text_primary)
+                        .color(if running.is_some() {
+                            pal.text_primary
+                        } else {
+                            pal.text_muted
+                        })
                         .size(12.5),
                 );
 
                 cols[1].label(RichText::new("BACKEND").color(pal.text_muted).size(10.5));
                 cols[1]
                     .label(
-                        RichText::new(format!("{} ({backend_mode})", s.backend))
+                        RichText::new(&backend_val)
                             .monospace()
-                            .color(if remote {
-                                pal.pending
-                            } else {
-                                pal.text_primary
-                            })
+                            .color(backend_col)
                             .size(12.5),
                     )
-                    .on_hover_text(backend_tip);
+                    .on_hover_text(mode_pill_tip);
 
                 cols[2].label(
-                    RichText::new("LAST PROFILE")
+                    RichText::new("RESIDENT PROFILE")
                         .color(pal.text_muted)
                         .size(10.5),
                 );
                 cols[2]
                     .label(
-                        RichText::new(s.last_verified_profile.as_deref().unwrap_or("none"))
+                        RichText::new(resident_val)
                             .monospace()
-                            .color(pal.text_primary)
+                            .color(if resident_val == "—" {
+                                pal.text_muted
+                            } else {
+                                pal.text_primary
+                            })
                             .size(12.5),
                     )
-                    .on_hover_text("Most recent profile verified by ModelRelay");
+                    .on_hover_text("Active or most recently verified hardware profile");
             });
 
             ui.add_space(10.0);
-            ui.columns(4, |cols| {
-                widgets::kpi_tile(
-                    &mut cols[0],
-                    "Active",
-                    &s.active.to_string(),
+
+            // 4 KPI tiles (uniformly display `—` when relay is not running).
+            let (active_str, active_col) = match running {
+                Some(s) => (
+                    s.active.to_string(),
                     if s.active > 0 {
                         pal.accent
                     } else {
                         pal.text_primary
                     },
-                    pal,
-                );
-                widgets::kpi_tile(
-                    &mut cols[1],
-                    "Queued",
-                    &s.queued.to_string(),
+                ),
+                None => ("—".to_owned(), pal.text_muted),
+            };
+            let (queued_str, queued_col) = match running {
+                Some(s) => (
+                    s.queued.to_string(),
                     if s.queued > 0 {
                         pal.pending
                     } else {
                         pal.text_primary
                     },
-                    pal,
-                );
-                widgets::kpi_tile(
-                    &mut cols[2],
-                    "Draining",
+                ),
+                None => ("—".to_owned(), pal.text_muted),
+            };
+            let (drain_str, drain_col) = match running {
+                Some(s) => (
                     if s.draining { "yes" } else { "no" },
                     if s.draining {
                         pal.pending
                     } else {
                         pal.text_primary
                     },
-                    pal,
-                );
-                widgets::kpi_tile(
-                    &mut cols[3],
-                    "Quick Switches",
-                    &s.short_residency_switches.to_string(),
+                ),
+                None => ("—", pal.text_muted),
+            };
+            let (switches_str, switches_col) = match running {
+                Some(s) => (
+                    s.short_residency_switches.to_string(),
                     if s.short_residency_switches > 0 {
                         pal.pending
                     } else {
                         pal.text_primary
                     },
+                ),
+                None => ("—".to_owned(), pal.text_muted),
+            };
+
+            ui.columns(4, |cols| {
+                widgets::kpi_tile(&mut cols[0], "Active", &active_str, active_col, pal);
+                widgets::kpi_tile(&mut cols[1], "Queued", &queued_str, queued_col, pal);
+                widgets::kpi_tile(&mut cols[2], "Draining", drain_str, drain_col, pal);
+                widgets::kpi_tile(
+                    &mut cols[3],
+                    "Quick Switches",
+                    &switches_str,
+                    switches_col,
                     pal,
                 );
             });
 
-            if let Some(p) = control::format_phase(
-                s.phase,
-                s.active_profile.as_deref(),
-                s.load_progress,
-                s.phase_chunks,
-                s.phase_elapsed_ms,
-                s.active,
-            ) {
+            // Live activity bar (only when active phase / model load is running).
+            if let Some(s) = running
+                && let Some(p) = control::format_phase(
+                    s.phase,
+                    s.active_profile.as_deref(),
+                    s.load_progress,
+                    s.phase_chunks,
+                    s.phase_elapsed_ms,
+                    s.active,
+                )
+            {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Activity:").color(pal.text_muted).size(12.5));
-                    ui.label(RichText::new(p).color(pal.accent).size(12.5));
+                    ui.label(RichText::new("Activity:").color(pal.text_muted).size(12.0));
+                    ui.label(RichText::new(p).color(pal.accent).size(12.0));
                 });
                 if s.phase == control::Phase::Loading
                     && let Some(pct) = s.load_progress
@@ -483,104 +408,101 @@ fn render_hero_card(
                     ui.add_space(4.0);
                     ui.add(
                         ProgressBar::new((pct.min(100) as f32) / 100.0)
-                            .desired_height(7.0)
+                            .desired_height(6.0)
                             .fill(pal.accent),
                     );
                 }
             }
 
-            // 1-click inline Diagnostics toggle bar
+            // Compact Diagnostics Capture Bar (always present; buttons disabled when relay is stopped).
             ui.add_space(10.0);
             Frame::new()
                 .fill(pal.bg_inset)
                 .stroke(Stroke::new(1.0, pal.border_soft))
                 .corner_radius(CornerRadius::same(4))
-                .inner_margin(Margin::symmetric(10, 7))
+                .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        let d_lower = s.diagnostics.to_ascii_lowercase();
-                        let (diag_lbl, diag_col) = if d_lower.contains("recording") {
-                            (format!("Diagnostics: {}", s.diagnostics), pal.running)
-                        } else if d_lower.contains("exported") {
-                            ("Diagnostics: Exported".to_owned(), pal.accent)
-                        } else if d_lower.contains("stopped") {
-                            ("Diagnostics: Stopped".to_owned(), pal.text_secondary)
-                        } else {
-                            ("Diagnostics: Off".to_owned(), pal.text_secondary)
+                    ui.horizontal(|ui| {
+                        let (diag_lbl, diag_col) = match running {
+                            Some(s) => {
+                                let d_lower = s.diagnostics.to_ascii_lowercase();
+                                if d_lower.contains("recording") {
+                                    (format!("Diagnostics: {}", s.diagnostics), pal.running)
+                                } else if d_lower.contains("exported") {
+                                    ("Diagnostics: Exported".to_owned(), pal.accent)
+                                } else if d_lower.contains("stopped") {
+                                    ("Diagnostics: Stopped".to_owned(), pal.text_secondary)
+                                } else {
+                                    ("Diagnostics: Off".to_owned(), pal.text_secondary)
+                                }
+                            }
+                            None => ("Diagnostics: Off".to_owned(), pal.text_muted),
                         };
-                        ui.label(RichText::new(diag_lbl).color(diag_col).strong().size(12.0));
-                        ui.add_space(8.0);
-                        if state.can_start_diagnostics() {
+                        ui.label(RichText::new(diag_lbl).color(diag_col).strong().size(11.5));
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let can_export = state.can_export_diagnostics();
+                            let can_stop = state.can_stop_diagnostics();
+                            let can_start = state.can_start_diagnostics();
+                            if widgets::action_button(
+                                ui,
+                                Icon::Export,
+                                "Export",
+                                ButtonTone::Default,
+                                can_export,
+                                pal,
+                            )
+                            .clicked()
+                            {
+                                actions.push(UiAction::Diagnostics(DiagOp::Export));
+                            }
+                            if widgets::action_button(
+                                ui,
+                                Icon::Stop,
+                                "Stop",
+                                ButtonTone::Default,
+                                can_stop,
+                                pal,
+                            )
+                            .clicked()
+                            {
+                                actions.push(UiAction::Diagnostics(DiagOp::Stop));
+                            }
+                            if widgets::action_button(
+                                ui,
+                                Icon::Play,
+                                "Detailed",
+                                ButtonTone::Default,
+                                can_start,
+                                pal,
+                            )
+                            .on_hover_text("Start detailed diagnostics capture with GPU telemetry")
+                            .clicked()
+                            {
+                                actions.push(UiAction::Diagnostics(DiagOp::Detailed));
+                            }
                             if widgets::action_button(
                                 ui,
                                 Icon::Play,
                                 "Standard",
                                 ButtonTone::Default,
-                                true,
+                                can_start,
                                 pal,
                             )
+                            .on_hover_text("Start standard request-timing diagnostics capture")
                             .clicked()
                             {
                                 actions.push(UiAction::Diagnostics(DiagOp::Standard));
-                            }
-                            if widgets::action_button(
-                                ui,
-                                Icon::Play,
-                                "Detailed (GPU)",
-                                ButtonTone::Default,
-                                true,
-                                pal,
-                            )
-                            .clicked()
-                            {
-                                actions.push(UiAction::Diagnostics(DiagOp::Detailed));
-                            }
-                        }
-                        if state.can_stop_diagnostics()
-                            && widgets::action_button(
-                                ui,
-                                Icon::Stop,
-                                "Stop Capture",
-                                ButtonTone::Default,
-                                true,
-                                pal,
-                            )
-                            .clicked()
-                        {
-                            actions.push(UiAction::Diagnostics(DiagOp::Stop));
-                        }
-                        if state.can_export_diagnostics()
-                            && widgets::action_button(
-                                ui,
-                                Icon::Export,
-                                "Export",
-                                ButtonTone::Default,
-                                true,
-                                pal,
-                            )
-                            .clicked()
-                        {
-                            actions.push(UiAction::Diagnostics(DiagOp::Export));
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if widgets::action_button(
-                                ui,
-                                Icon::Diagnostics,
-                                "Open Diagnostics",
-                                ButtonTone::Subtle,
-                                true,
-                                pal,
-                            )
-                            .clicked()
-                            {
-                                actions.push(UiAction::OpenTab(Tab::Diagnostics));
                             }
                         });
                     });
                 });
 
-            if s.blocked {
+            // Blocked action callout (if running & blocked)
+            if let Some(s) = running
+                && s.blocked
+            {
                 ui.add_space(10.0);
                 let details =
                     control::format_blocked_details(s.blocked_reason, s.blocked_detail.as_deref());
@@ -757,150 +679,6 @@ fn render_telemetry_card(
             widgets::kpi_tile(&mut cols[3], "System RAM", &ram_str, pal.text_primary, pal);
         });
     });
-}
-
-fn render_system_status_strip(
-    ui: &mut Ui,
-    state: &AppState,
-    pal: &Palette,
-    actions: &mut Vec<UiAction>,
-) {
-    let plugins_total = state.settings.discovered_plugins.len();
-    let plugins_ok = state
-        .settings
-        .discovered_plugins
-        .iter()
-        .filter(|p| p.status == PluginPinStatus::PinnedAndVerified)
-        .count();
-    let plugins_pending = plugins_total.saturating_sub(plugins_ok);
-    let plugins_val = if plugins_total == 0 {
-        "None scanned".to_owned()
-    } else if plugins_pending == 0 {
-        format!("{plugins_ok} approved")
-    } else {
-        format!("{plugins_ok}/{plugins_total} ({plugins_pending} pending)")
-    };
-    let plugins_col = if plugins_pending > 0 {
-        pal.pending
-    } else {
-        pal.running
-    };
-
-    let int_val = if state.integration_statuses.is_empty() {
-        "Configure in Settings".to_owned()
-    } else {
-        state
-            .integration_statuses
-            .iter()
-            .take(2)
-            .map(|(_, name, st)| {
-                let short = name.split_whitespace().next().unwrap_or(name);
-                format!("{short}: {st}")
-            })
-            .collect::<Vec<_>>()
-            .join(" · ")
-    };
-
-    let proj = &state.projects_badge;
-    let proj_val = if proj.total == 0 {
-        "No managed projects".to_owned()
-    } else if proj.active_batches > 0 {
-        format!("{} proj · {} active batch", proj.total, proj.active_batches)
-    } else if proj.updates > 0 {
-        format!("{} proj · {} update(s)", proj.total, proj.updates)
-    } else {
-        format!("{} proj · up to date", proj.total)
-    };
-    let proj_col = if proj.active_batches > 0 || proj.drift_or_error > 0 {
-        pal.pending
-    } else if proj.total > 0 {
-        pal.running
-    } else {
-        pal.text_secondary
-    };
-
-    let (login_val, login_col): (&'static str, egui::Color32) =
-        match state.settings.autostart.preview.as_ref() {
-            Some(prev) => match prev.status {
-                AutostartStatusKind::Installed => match prev.approval {
-                    OsApprovalState::DisabledByOs => ("Disabled in Windows", pal.pending),
-                    _ => {
-                        let mode = prev
-                            .current_spec
-                            .as_ref()
-                            .map(|s| {
-                                if s.start_relay {
-                                    "Tray + auto-start"
-                                } else {
-                                    "Tray only"
-                                }
-                            })
-                            .unwrap_or("Enabled");
-                        (mode, pal.running)
-                    }
-                },
-                AutostartStatusKind::NotInstalled => ("Not installed", pal.text_secondary),
-                AutostartStatusKind::ConflictExternal | AutostartStatusKind::RemovedExternally => {
-                    ("Needs attention", pal.pending)
-                }
-                AutostartStatusKind::UnsupportedPlatform => ("Unsupported OS", pal.text_muted),
-            },
-            None => ("Checking…", pal.text_muted),
-        };
-
-    ui.columns(4, |cols| {
-        if status_jump_tile(&mut cols[0], "PLUGINS", &plugins_val, plugins_col, pal) {
-            actions.push(UiAction::OpenSettingsSection(
-                SettingsSectionTab::PluginsPins,
-            ));
-        }
-        if status_jump_tile(
-            &mut cols[1],
-            "INTEGRATIONS",
-            &int_val,
-            pal.text_primary,
-            pal,
-        ) {
-            actions.push(UiAction::OpenSettingsSection(
-                SettingsSectionTab::Integrations,
-            ));
-        }
-        if status_jump_tile(&mut cols[2], "PROJECTS & SKILLS", &proj_val, proj_col, pal) {
-            actions.push(UiAction::OpenTab(Tab::Projects));
-        }
-        if status_jump_tile(&mut cols[3], "LOGIN COMPANION", login_val, login_col, pal) {
-            actions.push(UiAction::OpenSettingsSection(
-                SettingsSectionTab::BackendDesktop,
-            ));
-        }
-    });
-}
-
-fn status_jump_tile(
-    ui: &mut Ui,
-    label: &str,
-    value: &str,
-    value_col: egui::Color32,
-    pal: &Palette,
-) -> bool {
-    let resp = Frame::new()
-        .fill(pal.bg_card)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(label).color(pal.text_muted).size(10.0));
-            ui.add_space(2.0);
-            ui.add(
-                egui::Label::new(RichText::new(value).color(value_col).strong().size(12.0))
-                    .truncate(),
-            );
-        })
-        .response
-        .interact(egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    resp.clicked()
 }
 
 fn render_routes_card(

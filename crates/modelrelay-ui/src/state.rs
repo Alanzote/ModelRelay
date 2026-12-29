@@ -300,6 +300,14 @@ pub struct TraySummary {
     pub tooltip: String,
 }
 
+fn default_ui_desktop_verify() -> DesktopVerifyMode {
+    if cfg!(windows) {
+        DesktopVerifyMode::Authenticode
+    } else {
+        DesktopVerifyMode::Sha256
+    }
+}
+
 /// Editable draft for one profile including parsed settings map and raw-JSON fallback.
 #[derive(Clone, Debug)]
 pub struct ProfileDraft {
@@ -681,7 +689,7 @@ impl Default for SettingsState {
             routes: Vec::new(),
             roles: Vec::new(),
             desktop_enabled: false,
-            desktop_verify: DesktopVerifyMode::Sha256,
+            desktop_verify: default_ui_desktop_verify(),
             desktop_image: String::new(),
             desktop_sha256: String::new(),
             desktop_launch_args: String::new(),
@@ -1005,7 +1013,7 @@ impl Default for SetupWizardState {
             endpoint_text: String::new(),
             allow_remote_backend: false,
             desktop_enabled: false,
-            desktop_verify: DesktopVerifyMode::Sha256,
+            desktop_verify: default_ui_desktop_verify(),
             desktop_image: String::new(),
             desktop_sha256: String::new(),
             desktop_launch_args: String::new(),
@@ -1416,6 +1424,7 @@ pub enum HashTarget {
 pub struct DetectedDesktopConfig {
     pub image: PathBuf,
     pub sha256: String,
+    pub authenticode_supported: bool,
     pub launch_args: String,
     pub window_class: String,
     pub probe_image: Option<PathBuf>,
@@ -2374,14 +2383,32 @@ impl AppState {
             WorkerEvent::DesktopAutoDetected { for_setup, result } => match result {
                 Ok(det) => {
                     let has_probe = det.probe_image.is_some();
-                    let msg = if has_probe {
-                        "Auto-detected local backend app and CLI with verified digests.".to_owned()
+                    let verify_mode = if det.authenticode_supported {
+                        DesktopVerifyMode::Authenticode
                     } else {
-                        "Auto-detected local backend app (probe CLI not found in default path)."
-                            .to_owned()
+                        DesktopVerifyMode::Sha256
+                    };
+                    let msg = match (has_probe, det.authenticode_supported) {
+                        (true, true) => {
+                            "Auto-detected signed local backend app and CLI (Windows Authenticode verified)."
+                                .to_owned()
+                        }
+                        (false, true) => {
+                            "Auto-detected signed local backend app via Windows Authenticode (probe CLI not found in default path)."
+                                .to_owned()
+                        }
+                        (true, false) => {
+                            "Auto-detected local backend app and CLI with verified SHA-256 digests."
+                                .to_owned()
+                        }
+                        (false, false) => {
+                            "Auto-detected local backend app with SHA-256 digest (probe CLI not found in default path)."
+                                .to_owned()
+                        }
                     };
                     if for_setup {
                         self.setup.desktop_enabled = true;
+                        self.setup.desktop_verify = verify_mode;
                         self.setup.desktop_image = det.image.display().to_string();
                         self.setup.desktop_sha256 = det.sha256;
                         self.setup.desktop_launch_args = det.launch_args;
@@ -2398,6 +2425,7 @@ impl AppState {
                         self.setup.desktop_detect_msg = Some((true, msg));
                     } else {
                         self.settings.desktop_enabled = true;
+                        self.settings.desktop_verify = verify_mode;
                         self.settings.desktop_image = det.image.display().to_string();
                         self.settings.desktop_sha256 = det.sha256;
                         self.settings.desktop_launch_args = det.launch_args;
