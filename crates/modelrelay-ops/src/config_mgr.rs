@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use modelrelay_core::{
-    CancelMode,
+    CancelMode, DesktopVerifyMode,
     plugin_host::{PluginClient, load_pins},
 };
 use modelrelay_plugin_sdk::{
@@ -106,6 +106,7 @@ pub struct ClosePolicyDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<ServicePolicyDoc>,
     pub probe_image: PathBuf,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub probe_sha256: String,
     pub probe_args: Vec<String>,
 }
@@ -114,7 +115,10 @@ pub struct ClosePolicyDoc {
 #[serde(deny_unknown_fields)]
 pub struct DesktopPolicyDoc {
     pub image: PathBuf,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "DesktopVerifyMode::is_default")]
+    pub verify: DesktopVerifyMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launch_args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -249,6 +253,45 @@ pub fn validate_operator_config(
         return Err(
             "local desktop policy cannot be enabled when allow_remote_backend is true".to_owned(),
         );
+    }
+    if let Some(ref desktop) = pins.desktop {
+        if desktop.image.as_os_str().is_empty() || !desktop.image.is_absolute() {
+            return Err("desktop.image must be an absolute local executable path".to_owned());
+        }
+        match desktop.verify {
+            DesktopVerifyMode::Sha256 => {
+                if !is_hex64(&desktop.sha256) {
+                    return Err(
+                        "desktop.sha256 must be a valid 64-char hex digest when verify is sha256"
+                            .to_owned(),
+                    );
+                }
+                if let Some(ref close) = desktop.close
+                    && !is_hex64(&close.probe_sha256)
+                {
+                    return Err(
+                        "desktop.close.probe_sha256 must be a valid 64-char hex digest when verify is sha256"
+                            .to_owned(),
+                    );
+                }
+            }
+            DesktopVerifyMode::Authenticode => {
+                if !desktop.sha256.is_empty() && !is_hex64(&desktop.sha256) {
+                    return Err(
+                        "desktop.sha256 must be empty or a valid 64-char hex digest".to_owned()
+                    );
+                }
+                if let Some(ref close) = desktop.close
+                    && !close.probe_sha256.is_empty()
+                    && !is_hex64(&close.probe_sha256)
+                {
+                    return Err(
+                        "desktop.close.probe_sha256 must be empty or a valid 64-char hex digest"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
     }
     let backend = &relay.backends[0];
     if !valid_id(&backend.id) || !valid_id(&backend.plugin) || !is_hex64(&backend.sha256) {
@@ -773,6 +816,7 @@ mod tests {
         let desktop = DesktopPolicyDoc {
             image: PathBuf::from(r"C:\Fake\app.exe"),
             sha256: "a".repeat(64),
+            verify: DesktopVerifyMode::Sha256,
             launch_args: vec![],
             close: None,
         };

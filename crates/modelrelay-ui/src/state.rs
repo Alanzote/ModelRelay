@@ -12,9 +12,10 @@ use modelrelay_bench::{
     agentic::{AgenticDriver, AgenticProgress, AgenticRunOptions},
 };
 use modelrelay_core::{
-    Error,
+    DesktopVerifyMode, Error,
     control::{self, Diagnostics as DiagOp, Status},
-    logging::LogLevel,
+    hardware::{HostInfo, Sample},
+    logging::{LogLevel, LogRecord},
 };
 use modelrelay_ops::{
     autostart::{Action as AutostartAction, AutostartPreview, Options as AutostartOptions},
@@ -23,6 +24,7 @@ use modelrelay_ops::{
         ProfileDoc, RelayConfigDoc, RoleDoc, RouteDoc, ServicePolicyDoc,
     },
     diagnostics_report::Report,
+    doctor::DoctorReport,
     logs::{LogInspectResult, LogQuery},
     plugins::DiscoveredPlugin,
     project_settings::{
@@ -616,6 +618,7 @@ pub struct SettingsState {
     pub roles: Vec<RoleDoc>,
     // Local desktop policy (loopback only)
     pub desktop_enabled: bool,
+    pub desktop_verify: DesktopVerifyMode,
     pub desktop_image: String,
     pub desktop_sha256: String,
     pub desktop_launch_args: String,
@@ -678,6 +681,7 @@ impl Default for SettingsState {
             routes: Vec::new(),
             roles: Vec::new(),
             desktop_enabled: false,
+            desktop_verify: DesktopVerifyMode::Sha256,
             desktop_image: String::new(),
             desktop_sha256: String::new(),
             desktop_launch_args: String::new(),
@@ -740,6 +744,7 @@ impl SettingsState {
 
         if let Some(ref d) = loaded.pins.desktop {
             self.desktop_enabled = true;
+            self.desktop_verify = d.verify;
             self.desktop_image = d.image.display().to_string();
             self.desktop_sha256 = d.sha256.clone();
             self.desktop_launch_args = d.launch_args.join(" ");
@@ -884,9 +889,19 @@ impl SettingsState {
             };
             Some(DesktopPolicyDoc {
                 image: PathBuf::from(self.desktop_image.trim()),
-                sha256: self.desktop_sha256.trim().to_owned(),
+                sha256: if self.desktop_verify == DesktopVerifyMode::Authenticode {
+                    String::new()
+                } else {
+                    self.desktop_sha256.trim().to_owned()
+                },
+                verify: self.desktop_verify,
                 launch_args,
-                close,
+                close: close.map(|mut c| {
+                    if self.desktop_verify == DesktopVerifyMode::Authenticode {
+                        c.probe_sha256.clear();
+                    }
+                    c
+                }),
             })
         } else {
             None
@@ -944,6 +959,7 @@ pub struct SetupWizardState {
     pub endpoint_text: String,
     pub allow_remote_backend: bool,
     pub desktop_enabled: bool,
+    pub desktop_verify: DesktopVerifyMode,
     pub desktop_image: String,
     pub desktop_sha256: String,
     pub desktop_launch_args: String,
@@ -973,6 +989,9 @@ pub struct SetupWizardState {
     pub step3_preview: Option<IntegrationPreview>,
     pub step3_msg: Option<(bool, String)>,
     // Step 4
+    pub overwrite_confirmed: bool,
+    pub open_benchmarks_after_apply: bool,
+    pub show_raw_review_json: bool,
     pub result_msg: Option<(bool, String)>,
 }
 
@@ -986,6 +1005,7 @@ impl Default for SetupWizardState {
             endpoint_text: String::new(),
             allow_remote_backend: false,
             desktop_enabled: false,
+            desktop_verify: DesktopVerifyMode::Sha256,
             desktop_image: String::new(),
             desktop_sha256: String::new(),
             desktop_launch_args: String::new(),
@@ -1012,12 +1032,32 @@ impl Default for SetupWizardState {
             mcp_owner: McpOwnerChoice::Skip,
             step3_preview: None,
             step3_msg: None,
+            overwrite_confirmed: false,
+            open_benchmarks_after_apply: false,
+            show_raw_review_json: false,
             result_msg: None,
         }
     }
 }
 
 impl SetupWizardState {
+    /// Suggest a hardware-tier starter preset index based on detected GPU VRAM (generic heuristic).
+    pub fn recommended_preset_index(&self, host: Option<&HostInfo>) -> Option<usize> {
+        if self.presets.is_empty() {
+            return None;
+        }
+        let vram_gib = host
+            .and_then(|h| h.gpu_vram_total_bytes)
+            .map(|b| (b as f64) / (1024.0 * 1024.0 * 1024.0))?;
+        let target_id = if vram_gib >= 22.0 {
+            "high-vram-dual"
+        } else if vram_gib >= 15.0 {
+            "balanced-dual"
+        } else {
+            "standard-single"
+        };
+        self.presets.iter().position(|p| p.id == target_id)
+    }
     /// Compute the effective provider target for Step 3: when a shared platform host owns MCP,
     /// the LLM provider is automatically scoped to `Provider` (avoiding duplicate MCP registration).
     pub fn effective_provider_target(&self) -> ProviderTarget {
@@ -1174,9 +1214,19 @@ impl SetupWizardState {
             };
             Some(DesktopPolicyDoc {
                 image: PathBuf::from(self.desktop_image.trim()),
-                sha256: self.desktop_sha256.trim().to_owned(),
+                sha256: if self.desktop_verify == DesktopVerifyMode::Authenticode {
+                    String::new()
+                } else {
+                    self.desktop_sha256.trim().to_owned()
+                },
+                verify: self.desktop_verify,
                 launch_args,
-                close,
+                close: close.map(|mut c| {
+                    if self.desktop_verify == DesktopVerifyMode::Authenticode {
+                        c.probe_sha256.clear();
+                    }
+                    c
+                }),
             })
         } else {
             None
@@ -1189,6 +1239,7 @@ impl SetupWizardState {
 #[derive(Clone, Debug)]
 pub enum WorkerCommand {
     Inspect,
+    LoadOverviewExtras,
     Start {
         port: u16,
     },
@@ -1388,6 +1439,13 @@ pub enum WorkerEvent {
     DoctorFinished {
         ok: bool,
         message: String,
+        report: DoctorReport,
+    },
+    OverviewExtrasLoaded {
+        host: HostInfo,
+        sample: Sample,
+        recent_logs: Vec<LogRecord>,
+        integration_statuses: Vec<(String, String, String)>,
     },
     ProjectsLoaded(Result<Vec<ManagedProjectSummary>, String>),
     SkillsPrepared {
@@ -1494,6 +1552,8 @@ pub enum UiAction {
     Diagnostics(DiagOp),
     RunDoctor,
     OpenTab(Tab),
+    OpenSettingsSection(SettingsSectionTab),
+    OpenDiagnosticsSection(DiagnosticsSectionTab),
     OpenSetupWizard,
     CloseSetupWizard,
     ClosePopover,
@@ -1513,6 +1573,12 @@ pub struct AppState {
     pub last_notice: Option<String>,
     pub last_error: Option<String>,
     pub doctor_result: Option<(bool, String)>,
+    pub doctor_report: Option<DoctorReport>,
+    pub doctor_modal_open: bool,
+    pub host_info: Option<HostInfo>,
+    pub hw_sample: Option<Sample>,
+    pub recent_logs: Vec<LogRecord>,
+    pub integration_statuses: Vec<(String, String, String)>,
     pub active_tab: Tab,
     pub main_visible: bool,
     pub popover_open: bool,
@@ -1545,6 +1611,12 @@ impl AppState {
             last_notice: None,
             last_error: None,
             doctor_result: None,
+            doctor_report: None,
+            doctor_modal_open: false,
+            host_info: None,
+            hw_sample: None,
+            recent_logs: Vec::new(),
+            integration_statuses: Vec::new(),
             active_tab: Tab::Overview,
             main_visible: false,
             popover_open: false,
@@ -1763,7 +1835,12 @@ impl AppState {
 
     fn tab_enter_commands(&self, tab: Tab) -> Vec<WorkerCommand> {
         match tab {
-            Tab::Overview => vec![WorkerCommand::LoadSettingsData],
+            Tab::Overview => vec![
+                WorkerCommand::LoadSettingsData,
+                WorkerCommand::LoadAutostartStatus,
+                WorkerCommand::RefreshProjectsBadge,
+                WorkerCommand::LoadOverviewExtras,
+            ],
             Tab::Projects => vec![WorkerCommand::LoadProjects, WorkerCommand::LoadSettingsData],
             Tab::Settings => vec![
                 WorkerCommand::LoadSettingsData,
@@ -1874,13 +1951,35 @@ impl AppState {
                 self.main_visible = true;
                 self.tab_enter_commands(tab)
             }
+            UiAction::OpenSettingsSection(sec) => {
+                self.active_tab = Tab::Settings;
+                self.settings.section = sec;
+                self.setup.active = false;
+                self.popover_open = false;
+                self.main_visible = true;
+                self.tab_enter_commands(Tab::Settings)
+            }
+            UiAction::OpenDiagnosticsSection(sec) => {
+                self.active_tab = Tab::Diagnostics;
+                self.diagnostics.section = sec;
+                self.setup.active = false;
+                self.popover_open = false;
+                self.main_visible = true;
+                self.tab_enter_commands(Tab::Diagnostics)
+            }
             UiAction::OpenSetupWizard => {
                 self.setup.active = true;
                 self.setup.step = 1;
+                self.setup.overwrite_confirmed = false;
+                self.setup.open_benchmarks_after_apply = false;
+                self.setup.show_raw_review_json = false;
                 self.setup.result_msg = None;
                 self.popover_open = false;
                 self.main_visible = true;
-                vec![WorkerCommand::LoadSettingsData]
+                vec![
+                    WorkerCommand::LoadSettingsData,
+                    WorkerCommand::LoadOverviewExtras,
+                ]
             }
             UiAction::CloseSetupWizard => {
                 self.setup.active = false;
@@ -1977,11 +2076,28 @@ impl AppState {
             WorkerEvent::ProjectsBadge(badge) => {
                 self.projects_badge = badge;
             }
-            WorkerEvent::DoctorFinished { ok, message } => {
+            WorkerEvent::DoctorFinished {
+                ok,
+                message,
+                report,
+            } => {
                 if self.pending == Some(LifecycleOp::Doctor) {
                     self.pending = None;
                 }
                 self.doctor_result = Some((ok, message));
+                self.doctor_report = Some(report);
+                self.doctor_modal_open = true;
+            }
+            WorkerEvent::OverviewExtrasLoaded {
+                host,
+                sample,
+                recent_logs,
+                integration_statuses,
+            } => {
+                self.host_info = Some(host);
+                self.hw_sample = Some(sample);
+                self.recent_logs = recent_logs;
+                self.integration_statuses = integration_statuses;
             }
             WorkerEvent::ProjectsLoaded(res) => {
                 self.projects.loading = false;
@@ -2349,9 +2465,18 @@ impl AppState {
                         self.settings.review_error = None;
                         self.settings.config_msg = Some((true, msg.clone()));
                         if for_setup {
+                            let go_bench = self.setup.open_benchmarks_after_apply;
+                            self.setup.open_benchmarks_after_apply = false;
+                            self.setup.overwrite_confirmed = false;
                             self.setup.result_msg = Some((true, msg));
                             self.setup.active = false;
-                            self.active_tab = Tab::Overview;
+                            if go_bench {
+                                self.active_tab = Tab::Benchmarks;
+                                followup.push(WorkerCommand::LoadBenchmarksData);
+                            } else {
+                                self.active_tab = Tab::Overview;
+                                followup.push(WorkerCommand::LoadOverviewExtras);
+                            }
                         }
                         followup.push(WorkerCommand::Inspect);
                         followup.push(WorkerCommand::LoadSettingsData);
@@ -2564,7 +2689,11 @@ impl AppState {
                 Ok(presets) => {
                     self.setup.presets = presets;
                     if !self.setup.presets.is_empty() {
-                        self.setup.apply_starter_preset(0);
+                        let idx = self
+                            .setup
+                            .recommended_preset_index(self.host_info.as_ref())
+                            .unwrap_or(0);
+                        self.setup.apply_starter_preset(idx);
                     }
                 }
                 Err(e) => {

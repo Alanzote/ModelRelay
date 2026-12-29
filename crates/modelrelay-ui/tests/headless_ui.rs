@@ -1225,3 +1225,197 @@ fn benchmarks_tab_renders_all_subtabs_live_progress_and_promote_preview() {
         run_at_viewport(&mut state, w, h);
     }
 }
+
+#[test]
+fn overview_telemetry_status_strip_feed_and_doctor_modal_render_cleanly() {
+    use modelrelay_core::{
+        hardware::{HostInfo, Sample},
+        logging::{LogLevel, LogRecord},
+    };
+    use modelrelay_ops::doctor::{DoctorCheck, DoctorReport, DoctorSeverity};
+
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        PathBuf::from(r"C:\OverviewTest"),
+        Some(1236),
+        UiPrefs::default(),
+        true,
+    );
+    state.snapshot = RelaySnapshot::Stopped;
+    state.pending = None;
+    state.active_tab = Tab::Overview;
+
+    state.apply_worker_event(WorkerEvent::OverviewExtrasLoaded {
+        host: HostInfo {
+            os: "windows".into(),
+            arch: "x86_64".into(),
+            cpu_logical_cores: Some(16),
+            ram_total_bytes: Some(64 * 1024 * 1024 * 1024),
+            gpu_index: Some(0),
+            gpu_name: Some("Mock GPU 24G".into()),
+            gpu_driver: Some("560.00".into()),
+            gpu_vram_total_bytes: Some(24 * 1024 * 1024 * 1024),
+        },
+        sample: Sample {
+            gpu_pct: Some(14),
+            gpu_memory_used_bytes: Some(23 * 1024 * 1024 * 1024 + 512 * 1024 * 1024),
+            gpu_memory_total_bytes: Some(24 * 1024 * 1024 * 1024),
+            temperature_c: Some(58),
+            power_mw: Some(95_000),
+            ram_total_bytes: Some(64 * 1024 * 1024 * 1024),
+            ram_available_bytes: Some(40 * 1024 * 1024 * 1024),
+            ..Sample::default()
+        },
+        recent_logs: vec![LogRecord {
+            schema: 1,
+            ts: "2026-12-28T22:00:00Z".into(),
+            level: LogLevel::Info,
+            component: "operator".into(),
+            event: "ready".into(),
+            pid: 1234,
+            run_id: Some("run-1".into()),
+            request_id: None,
+            plugin_id: None,
+            reason: None,
+            detail: Some("loopback listener ready".into()),
+            fields: Default::default(),
+        }],
+        integration_statuses: vec![(
+            "sample-provider".into(),
+            "Sample Provider".into(),
+            "Managed".into(),
+        )],
+    });
+
+    state.apply_worker_event(WorkerEvent::DoctorFinished {
+        ok: true,
+        message: "All 6 health checks passed for port 1236.".into(),
+        report: DoctorReport {
+            overall_ok: true,
+            port: 1236,
+            relay_running: false,
+            headline: "All 6 health checks passed for port 1236.".into(),
+            checks: vec![
+                DoctorCheck {
+                    name: "Relay Configuration".into(),
+                    status: DoctorSeverity::Pass,
+                    summary: "1 model(s), 2 profile(s), 2 route(s)".into(),
+                    detail: Some("relay.json SHA-256: abcdef0123456789…".into()),
+                    remediation: None,
+                },
+                DoctorCheck {
+                    name: "Desktop Auto-Start Policy".into(),
+                    status: DoctorSeverity::Pass,
+                    summary: "Verified via Windows Authenticode signature".into(),
+                    detail: None,
+                    remediation: None,
+                },
+            ],
+        },
+    });
+    assert!(state.doctor_modal_open);
+    run_headless_frame(&ctx, &mut state);
+
+    // Jump actions from Overview status tiles switch tabs/sections cleanly.
+    let _ = state.handle_action(UiAction::OpenSettingsSection(
+        modelrelay_ui::state::SettingsSectionTab::PluginsPins,
+    ));
+    assert_eq!(state.active_tab, Tab::Settings);
+    assert_eq!(
+        state.settings.section,
+        modelrelay_ui::state::SettingsSectionTab::PluginsPins
+    );
+    let _ = state.handle_action(UiAction::OpenDiagnosticsSection(
+        modelrelay_ui::state::DiagnosticsSectionTab::OperatorLogs,
+    ));
+    assert_eq!(state.active_tab, Tab::Diagnostics);
+    assert_eq!(
+        state.diagnostics.section,
+        modelrelay_ui::state::DiagnosticsSectionTab::OperatorLogs
+    );
+}
+
+#[test]
+fn setup_wizard_chrome_hardware_presets_overwrite_guard_and_benchmarks_handoff() {
+    use modelrelay_core::{DesktopVerifyMode, hardware::HostInfo};
+    use modelrelay_plugin_sdk::backend::{
+        StarterPreset, StarterProfileSpec, StarterRoleSpec, StarterRouteSpec,
+    };
+
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        PathBuf::from(r"C:\SetupTest"),
+        Some(1236),
+        UiPrefs::default(),
+        true,
+    );
+    state.snapshot = RelaySnapshot::Stopped;
+    state.pending = None;
+    state.host_info = Some(HostInfo {
+        os: "windows".into(),
+        arch: "x86_64".into(),
+        cpu_logical_cores: Some(16),
+        ram_total_bytes: Some(64 * 1024 * 1024 * 1024),
+        gpu_index: Some(0),
+        gpu_name: Some("Mock GPU 24G".into()),
+        gpu_driver: Some("560.00".into()),
+        gpu_vram_total_bytes: Some(24 * 1024 * 1024 * 1024),
+    });
+
+    let _ = state.handle_action(UiAction::OpenSetupWizard);
+    assert!(state.setup.active);
+    state.setup.desktop_enabled = true;
+    state.setup.desktop_verify = DesktopVerifyMode::Authenticode;
+    state.setup.endpoint_text = "127.0.0.1:1234".into();
+    run_headless_frame(&ctx, &mut state);
+
+    // Step 2: 3 hardware-tier presets auto-pick high-vram-dual on 24 GiB GPU.
+    let mk_preset = |id: &str, name: &str| StarterPreset {
+        id: id.into(),
+        name: name.into(),
+        description: "Sample hardware tier.".into(),
+        profiles: vec![StarterProfileSpec {
+            id: "default".into(),
+            context: 32768,
+            max_parallel: 1,
+            unified_kv_cache: false,
+            switch_grace_ms: 0,
+            settings: serde_json::json!({}),
+        }],
+        routes: vec![StarterRouteSpec {
+            id: "developer".into(),
+            profile: "default".into(),
+            input_limit: None,
+            output_cap: 8192,
+        }],
+        roles: vec![StarterRoleSpec {
+            id: "developer".into(),
+            route: "developer".into(),
+        }],
+    };
+    state.apply_worker_event(WorkerEvent::StarterPresetsLoaded(Ok(vec![
+        mk_preset("standard-single", "Standard Single"),
+        mk_preset("balanced-dual", "Balanced Dual"),
+        mk_preset("high-vram-dual", "High-VRAM Dual"),
+    ])));
+    assert_eq!(state.setup.selected_preset, 2);
+
+    for step in [2u8, 3, 4] {
+        state.setup.step = step;
+        run_headless_frame(&ctx, &mut state);
+    }
+
+    // Apply & Open Benchmarks handoff routes cleanly to Benchmarks tab.
+    state.setup.open_benchmarks_after_apply = true;
+    let follow = state.apply_worker_event(WorkerEvent::ConfigApplied {
+        for_setup: true,
+        result: Ok("Configuration applied.".into()),
+    });
+    assert!(!state.setup.active);
+    assert_eq!(state.active_tab, Tab::Benchmarks);
+    assert!(
+        follow
+            .iter()
+            .any(|c| matches!(c, modelrelay_ui::WorkerCommand::LoadBenchmarksData))
+    );
+}

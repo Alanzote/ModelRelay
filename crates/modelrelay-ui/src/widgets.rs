@@ -1312,20 +1312,18 @@ pub fn plugin_kind_pill(ui: &mut Ui, kind: &str, pal: &Palette) {
         );
     }
     resp.on_hover_ui(|ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(info.label.as_ref())
-                    .color(pal.text_primary)
-                    .strong()
-                    .size(12.0),
-            );
-            ui.label(
-                RichText::new(format!("({})", info.id))
-                    .monospace()
-                    .color(pal.text_muted)
-                    .size(11.0),
-            );
-        });
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            info.label.as_ref(),
+            0.0,
+            egui::TextFormat::simple(FontId::proportional(12.0), pal.text_primary),
+        );
+        job.append(
+            &format!(" · {}", info.id),
+            0.0,
+            egui::TextFormat::simple(FontId::proportional(12.0), pal.text_muted),
+        );
+        ui.label(job);
         ui.label(
             RichText::new(info.summary)
                 .color(pal.text_secondary)
@@ -1375,20 +1373,18 @@ pub fn capability_chip(ui: &mut Ui, cap: &str, pal: &Palette) {
         );
     }
     resp.on_hover_ui(|ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(info.label.as_ref())
-                    .color(pal.text_primary)
-                    .strong()
-                    .size(12.0),
-            );
-            ui.label(
-                RichText::new(cap)
-                    .monospace()
-                    .color(pal.text_muted)
-                    .size(11.0),
-            );
-        });
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            info.label.as_ref(),
+            0.0,
+            egui::TextFormat::simple(FontId::proportional(12.0), pal.text_primary),
+        );
+        job.append(
+            &format!(" · {cap}"),
+            0.0,
+            egui::TextFormat::simple(FontId::proportional(12.0), pal.text_muted),
+        );
+        ui.label(job);
         ui.label(
             RichText::new(info.summary)
                 .color(pal.text_secondary)

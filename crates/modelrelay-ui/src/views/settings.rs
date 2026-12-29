@@ -1029,8 +1029,48 @@ fn render_relay_profiles(
     });
 }
 
+/// Shared verification mode selector for local desktop app supervision (used by Settings & Setup).
+pub(crate) fn render_desktop_verify_selector(
+    ui: &mut Ui,
+    verify: &mut modelrelay_core::DesktopVerifyMode,
+    pal: &Palette,
+) -> bool {
+    let mut changed = false;
+    widgets::field_label(ui, "BINARY VERIFICATION", pal);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        changed |= ui
+            .radio_value(
+                verify,
+                modelrelay_core::DesktopVerifyMode::Sha256,
+                "Strict SHA-256 Pin",
+            )
+            .on_hover_text("Pins the exact executable SHA-256 digest. App updates require refreshing the hash via Auto-Detect.")
+            .changed();
+        changed |= ui
+            .radio_value(
+                verify,
+                modelrelay_core::DesktopVerifyMode::Authenticode,
+                "Windows Authenticode Signature",
+            )
+            .on_hover_text("Verifies the canonical executable path and trusted Windows Authenticode signature on every launch, allowing signed app updates without manual re-pinning. Still fails closed on unsigned, tampered, moved, or symlinked executables.")
+            .changed();
+    });
+    let note = match verify {
+        modelrelay_core::DesktopVerifyMode::Sha256 => {
+            "Verifies exact SHA-256 digest before launch. Frequent backend app updates will require re-running Auto-Detect."
+        }
+        modelrelay_core::DesktopVerifyMode::Authenticode => {
+            "Verifies trusted Windows Authenticode signature + canonical path before launch. Survives signed backend updates cleanly; fails closed if unsigned or tampered."
+        }
+    };
+    ui.label(RichText::new(note).color(pal.text_muted).size(11.5));
+    changed
+}
+
+/// Shared inline text input + right-aligned action button row (used by Settings & Setup).
 #[allow(clippy::too_many_arguments)]
-fn input_with_button_row(
+pub(crate) fn input_with_button_row(
     ui: &mut Ui,
     value: &mut String,
     hint: &str,
@@ -1490,8 +1530,11 @@ fn render_backend_desktop(
                                 .strong()
                                 .size(13.0),
                         );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if !state.settings.desktop_sha256.is_empty() {
+                        if state.settings.desktop_verify
+                            == modelrelay_core::DesktopVerifyMode::Sha256
+                            && !state.settings.desktop_sha256.is_empty()
+                        {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(
                                     RichText::new(format!(
                                         "SHA-256: {}…",
@@ -1502,10 +1545,20 @@ fn render_backend_desktop(
                                     .color(pal.text_muted)
                                     .size(11.0),
                                 );
-                            }
-                        });
+                            });
+                        } else if state.settings.desktop_verify
+                            == modelrelay_core::DesktopVerifyMode::Authenticode
+                        {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                widgets::status_pill(ui, "Authenticode", pal.accent, false, pal);
+                            });
+                        }
                     });
                     ui.add_space(8.0);
+                    if render_desktop_verify_selector(ui, &mut state.settings.desktop_verify, pal) {
+                        state.settings.dirty = true;
+                    }
+                    ui.add_space(10.0);
 
                     widgets::field_label(ui, "EXECUTABLE PATH", pal);
                     let (exe_changed, browse_clicked) = input_with_button_row(
@@ -2744,51 +2797,69 @@ fn render_plugins_pins(
                             widgets::capability_chip_strip(ui, &p.capabilities, pal);
                         }
 
-                        // Technical footer strip: binary, SHA-256 digest (copyable), optional homepage link.
+                        // Technical footer strip: binary · click-to-copy SHA-256 · optional homepage link,
+                        // all sharing identical 11.5 proportional font & Align::Center row alignment.
                         let has_footer = p.executable.is_some()
                             || p.executable_sha256.is_some()
                             || p.homepage.is_some();
                         if has_footer {
                             ui.add_space(7.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let mut need_sep = false;
                                 if let Some(ref exe) = p.executable {
                                     ui.label(
                                         RichText::new(exe)
-                                            .monospace()
                                             .color(pal.text_muted)
-                                            .size(11.0),
+                                            .size(11.5),
                                     );
+                                    need_sep = true;
                                 }
                                 if let Some(ref sha) = p.executable_sha256 {
+                                    if need_sep {
+                                        ui.label(
+                                            RichText::new("·")
+                                                .color(pal.text_muted)
+                                                .size(11.5),
+                                        );
+                                    }
                                     let short = &sha[..12.min(sha.len())];
                                     let tip = match p.manifest_sha256.as_deref() {
                                         Some(msha) => format!(
-                                            "Binary SHA-256:\n{sha}\n\nManifest SHA-256:\n{msha}"
+                                            "Binary SHA-256:\n{sha}\n\nManifest SHA-256:\n{msha}\n\nClick to copy binary SHA-256"
                                         ),
-                                        None => format!("Binary SHA-256:\n{sha}"),
+                                        None => format!(
+                                            "Binary SHA-256:\n{sha}\n\nClick to copy binary SHA-256"
+                                        ),
                                     };
-                                    ui.label(
-                                        RichText::new(format!("sha256:{short}…"))
-                                            .monospace()
-                                            .color(pal.text_muted)
-                                            .size(11.0),
-                                    )
-                                    .on_hover_text(tip);
-                                    if widgets::icon_button(
-                                        ui,
-                                        Icon::Copy,
-                                        "Copy binary SHA-256",
-                                        true,
-                                        20.0,
-                                        pal,
-                                    )
-                                    .clicked()
-                                    {
+                                    let sha_resp = ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(format!("sha256:{short}…"))
+                                                    .color(pal.text_secondary)
+                                                    .size(11.5),
+                                            )
+                                            .sense(egui::Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(tip);
+                                    if sha_resp.clicked() {
                                         ui.ctx().copy_text(sha.clone());
+                                        state.last_notice = Some(format!(
+                                            "Copied {} binary SHA-256 to clipboard.",
+                                            p.display_title()
+                                        ));
                                     }
+                                    need_sep = true;
                                 }
                                 if let Some(ref url) = p.homepage {
+                                    if need_sep {
+                                        ui.label(
+                                            RichText::new("·")
+                                                .color(pal.text_muted)
+                                                .size(11.5),
+                                        );
+                                    }
                                     ui.hyperlink_to(
                                         RichText::new("Homepage").color(pal.accent).size(11.5),
                                         url,

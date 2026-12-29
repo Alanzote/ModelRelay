@@ -17,7 +17,10 @@ use windows_sys::Win32::{
 #[serde(deny_unknown_fields)]
 pub(super) struct Desktop {
     pub image: PathBuf,
+    #[serde(default)]
     pub sha256: String,
+    #[serde(default)]
+    pub verify: crate::DesktopVerifyMode,
     #[serde(default)]
     launch_args: Vec<String>,
     #[serde(default, deserialize_with = "present")]
@@ -32,6 +35,7 @@ struct Close {
     #[serde(default, deserialize_with = "present")]
     service: Option<Service>,
     probe_image: PathBuf,
+    #[serde(default)]
     probe_sha256: String,
     probe_args: Vec<String>,
 }
@@ -107,6 +111,7 @@ impl Desktop {
                 Desktop {
                     image: c.probe_image.clone(),
                     sha256: c.probe_sha256.clone(),
+                    verify: self.verify,
                     launch_args: Vec::new(),
                     close: None,
                 }
@@ -122,10 +127,14 @@ impl Desktop {
             None => "Leave open after Stop.".into(),
             Some(c) if c.service.is_some() => {
                 let v = c.service.as_ref().unwrap();
+                let pin_label = if self.verify == crate::DesktopVerifyMode::Authenticode {
+                    "Authenticode".to_owned()
+                } else {
+                    format!("SHA-256 {}", c.probe_sha256)
+                };
                 format!(
-                    "Controller {} SHA-256 {} status {:?} start {:?} idle probe {:?}. {} Attached listeners stay open. The runtime stays open. Exclusive use required because another client or runtime could race the final checks.",
+                    "Controller {} {pin_label} status {:?} start {:?} idle probe {:?}. {} Attached listeners stay open. The runtime stays open. Exclusive use required because another client or runtime could race the final checks.",
                     c.probe_image.display(),
-                    c.probe_sha256,
                     v.status_args,
                     v.start_args,
                     c.probe_args,
@@ -137,13 +146,19 @@ impl Desktop {
                     )
                 )
             }
-            Some(c) => format!(
-                "Stop and Restart request graceful close only for a desktop launched by this run after idle checks. Attached desktops stay open. Window class {:?}\nProbe {} SHA-256 {} args {:?}",
-                c.window_class.as_deref().unwrap_or_default(),
-                c.probe_image.display(),
-                c.probe_sha256,
-                c.probe_args
-            ),
+            Some(c) => {
+                let pin_label = if self.verify == crate::DesktopVerifyMode::Authenticode {
+                    "Authenticode".to_owned()
+                } else {
+                    format!("SHA-256 {}", c.probe_sha256)
+                };
+                format!(
+                    "Stop and Restart request graceful close only for a desktop launched by this run after idle checks. Attached desktops stay open. Window class {:?}\nProbe {} {pin_label} args {:?}",
+                    c.window_class.as_deref().unwrap_or_default(),
+                    c.probe_image.display(),
+                    c.probe_args
+                )
+            }
         };
         if self.launch_args.is_empty() {
             close
@@ -157,16 +172,20 @@ impl Desktop {
     fn pin_image(&self) -> Result<File> {
         let path = &self.image;
         let s = path.to_str().ok_or(Error::Path)?;
+        let valid_sha = self.sha256.len() == 64
+            && self
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'));
         if !path.is_absolute()
             || !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
             || s[2..].contains(':')
             || s.chars().any(char::is_control)
             || !s.to_ascii_lowercase().ends_with(".exe")
-            || self.sha256.len() != 64
-            || !self
-                .sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            || (self.verify == crate::DesktopVerifyMode::Sha256 && !valid_sha)
+            || (self.verify == crate::DesktopVerifyMode::Authenticode
+                && !self.sha256.is_empty()
+                && !valid_sha)
         {
             return Err(Error::Config);
         }
@@ -174,23 +193,26 @@ impl Desktop {
         if canonical.to_str().and_then(|v| v.strip_prefix(r"\\?\")) != Some(s) {
             return Err(Error::Path);
         }
-        let file = OpenOptions::new()
+        let mut file = OpenOptions::new()
             .read(true)
             .share_mode(1)
             .open(&canonical)
             .map_err(|_| Error::File)?;
         let meta = file.metadata().map_err(|_| Error::File)?;
-        const LIMIT: u64 = 256 * 1024 * 1024;
-        if !meta.is_file() || meta.len() == 0 || meta.len() > LIMIT {
+        if !meta.is_file() || meta.len() == 0 || meta.len() > crate::MAX_EXECUTABLE_BYTES {
             return Err(Error::File);
         }
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
-        (&file)
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| Error::File)?;
-        if bytes.len() as u64 != meta.len() || crate::config::sha256(&bytes)? != self.sha256 {
-            return Err(Error::Integrity);
+        match self.verify {
+            crate::DesktopVerifyMode::Sha256 => {
+                if crate::config::sha256_file(&mut file, crate::MAX_EXECUTABLE_BYTES)?
+                    != self.sha256
+                {
+                    return Err(Error::Integrity);
+                }
+            }
+            crate::DesktopVerifyMode::Authenticode => {
+                crate::config::verify_authenticode_handle(&canonical, &file)?;
+            }
         }
         Ok(file)
     }

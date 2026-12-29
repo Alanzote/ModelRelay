@@ -273,68 +273,162 @@ fn checked(value: impl Serialize) -> serde_json::Result<Value> {
     })
 }
 
-fn profile(
+fn minimal_profile(
     id: &str,
-    native: &str,
     context: u32,
     max_parallel: u32,
+    unified_kv_cache: bool,
     switch_grace_ms: u64,
 ) -> serde_json::Result<StarterProfileSpec> {
-    let mut load: Fields = serde_json::from_str(native)?;
-    let mut template = Value::Null;
-    for field in &mut load.fields {
-        match field.key.as_str() {
-            "llm.load.contextLength" => field.value = context.into(),
-            "llm.load.numParallelSessions" => field.value = max_parallel.into(),
-            "llm.load.promptTemplate" => template = field.value.clone(),
-            _ => (),
-        }
-    }
-    load.fields.push(Field {
-        key: "llm.load.llama.cpuThreadPoolSize".into(),
-        value: 8.into(),
-    });
-    template["stopStrings"] = Value::Array(Vec::new());
+    let load = Fields {
+        fields: vec![
+            Field {
+                key: "llm.load.contextLength".into(),
+                value: context.into(),
+            },
+            Field {
+                key: "llm.load.numParallelSessions".into(),
+                value: max_parallel.into(),
+            },
+            Field {
+                key: "llm.load.useUnifiedKvCache".into(),
+                value: unified_kv_cache.into(),
+            },
+            Field {
+                key: "llm.load.llama.flashAttention".into(),
+                value: true.into(),
+            },
+            Field {
+                key: "llm.load.llama.kCacheQuantizationType".into(),
+                value: checked("q8_0")?,
+            },
+            Field {
+                key: "llm.load.llama.vCacheQuantizationType".into(),
+                value: checked("q8_0")?,
+            },
+            Field {
+                key: "llm.load.llama.tryMmap".into(),
+                value: true.into(),
+            },
+            Field {
+                key: "llm.load.llama.keepModelInMemory".into(),
+                value: false.into(),
+            },
+            Field {
+                key: "llm.load.llama.cpuThreadPoolSize".into(),
+                value: 8.into(),
+            },
+        ],
+    };
     let prediction = Fields {
-        fields: [
-            ("temperature", 1.into()),
-            ("promptTemplate", template),
-            ("llama.cpuThreads", 12.into()),
-            ("vision.userMaxImageDimensionPixels", checked(2048)?),
-            ("vision.ignoreModelPreferredMaxImageDimension", false.into()),
-            ("topKSampling", 20.into()),
-            ("topPSampling", checked(0.95)?),
-            ("minPSampling", checked(0)?),
-            ("reasoning.budgetTokens", checked(8192)?),
-        ]
-        .into_iter()
-        .map(|(name, value)| Field {
-            key: format!("llm.prediction.{name}"),
-            value,
-        })
-        .collect(),
+        fields: vec![
+            Field {
+                key: "llm.prediction.temperature".into(),
+                value: 1.into(),
+            },
+            Field {
+                key: "llm.prediction.llama.cpuThreads".into(),
+                value: 12.into(),
+            },
+        ],
     };
     Ok(StarterProfileSpec {
         id: id.into(),
         context,
         max_parallel,
-        unified_kv_cache: true,
+        unified_kv_cache,
         switch_grace_ms,
         settings: serde_json::to_value(Settings { load, prediction })?,
     })
 }
 
 pub(in crate::native) fn presets() -> serde_json::Result<StarterPresetsReply> {
-    Ok(StarterPresetsReply{presets:vec![StarterPreset{
-        id:"dual-architect-developer".into(),name:"Dual-Profile (Architect 512K + Developer 128K/2)".into(),
-        description:"Select one compatible local model for both profiles. Coordinator and Developer share two sessions.".into(),
-        profiles:vec![
-            profile("architect",include_str!("../../../../fixtures/architect-sdk-native.json"),524288,1,2000)?,
-            profile("developer",include_str!("../../../../fixtures/developer-sdk-native.json"),131072,2,1500)?,
+    let roles = || {
+        [
+            ("architect", "architect"),
+            ("coordinator", "developer"),
+            ("developer", "developer"),
+        ]
+        .into_iter()
+        .map(|(id, route)| StarterRoleSpec {
+            id: id.into(),
+            route: route.into(),
+        })
+        .collect()
+    };
+    Ok(StarterPresetsReply {
+        presets: vec![
+            StarterPreset {
+                id: "standard-single".into(),
+                name: "Standard Single-Profile (32K, 1 slot)".into(),
+                description: "Conservative model-agnostic baseline for 8–16 GB VRAM. Shares one 32K single-slot profile across Architect and Developer with zero profile switches and lets LM Studio pick GPU offload defaults.".into(),
+                profiles: vec![minimal_profile("default", 32768, 1, false, 0)?],
+                routes: vec![
+                    StarterRouteSpec {
+                        id: "architect".into(),
+                        profile: "default".into(),
+                        input_limit: None,
+                        output_cap: 8192,
+                    },
+                    StarterRouteSpec {
+                        id: "developer".into(),
+                        profile: "default".into(),
+                        input_limit: None,
+                        output_cap: 8192,
+                    },
+                ],
+                roles: roles(),
+            },
+            StarterPreset {
+                id: "balanced-dual".into(),
+                name: "Balanced Dual-Profile (128K + 64K/2)".into(),
+                description: "Model-agnostic dual profile for 16–24 GB VRAM. Long-context single-slot Architect (128K) paired with 2-slot unified-KV Developer/Coordinator (64K/2).".into(),
+                profiles: vec![
+                    minimal_profile("architect", 131072, 1, false, 2000)?,
+                    minimal_profile("developer", 65536, 2, true, 1500)?,
+                ],
+                routes: vec![
+                    StarterRouteSpec {
+                        id: "architect".into(),
+                        profile: "architect".into(),
+                        input_limit: None,
+                        output_cap: 16384,
+                    },
+                    StarterRouteSpec {
+                        id: "developer".into(),
+                        profile: "developer".into(),
+                        input_limit: Some(57344),
+                        output_cap: 8192,
+                    },
+                ],
+                roles: roles(),
+            },
+            StarterPreset {
+                id: "high-vram-dual".into(),
+                name: "High-VRAM Dual-Profile (512K + 192K/2)".into(),
+                description: "High-capacity dual profile for 24+ GB VRAM. 512K Architect paired with 192K 2-slot unified-KV Developer/Coordinator. Tune GPU offload or MTP afterward with Benchmarks.".into(),
+                profiles: vec![
+                    minimal_profile("architect", 524288, 1, true, 2000)?,
+                    minimal_profile("developer", 196608, 2, true, 1500)?,
+                ],
+                routes: vec![
+                    StarterRouteSpec {
+                        id: "architect".into(),
+                        profile: "architect".into(),
+                        input_limit: None,
+                        output_cap: 32768,
+                    },
+                    StarterRouteSpec {
+                        id: "developer".into(),
+                        profile: "developer".into(),
+                        input_limit: Some(180224),
+                        output_cap: 16384,
+                    },
+                ],
+                roles: roles(),
+            },
         ],
-        routes:[("architect",None,32768),("developer",Some(114688),16384)].into_iter().map(|(id,input_limit,output_cap)|StarterRouteSpec{id:id.into(),profile:id.into(),input_limit,output_cap}).collect(),
-        roles:[("architect","architect"),("coordinator","developer"),("developer","developer")].into_iter().map(|(id,route)|StarterRoleSpec{id:id.into(),route:route.into()}).collect()
-    }]})
+    })
 }
 
 #[cfg(test)]
@@ -342,6 +436,27 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::net::TcpListener;
+
+    #[test]
+    fn starter_presets_cover_three_hardware_tiers_and_pass_validation() {
+        let reply = presets().unwrap();
+        assert_eq!(reply.presets.len(), 3);
+        for preset in &reply.presets {
+            assert!(!preset.profiles.is_empty());
+            for spec in &preset.profiles {
+                let raw = serde_json::json!({
+                    "model": "sample/local-model",
+                    "context": spec.context,
+                    "max_parallel": spec.max_parallel,
+                    "unified_kv_cache": spec.unified_kv_cache,
+                    "settings": spec.settings,
+                });
+                let parsed = crate::Profile::parse(&raw.to_string()).expect("profile parse");
+                assert!(!parsed.load.is_empty() && !parsed.prediction.is_empty());
+                assert!(parsed.load.contains_key("llm.load.contextLength"));
+            }
+        }
+    }
 
     #[test]
     fn schema_has_typed_sections() {

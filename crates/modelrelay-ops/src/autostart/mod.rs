@@ -365,7 +365,7 @@ fn classify_status(
     }
 }
 
-fn build_spec(install_dir: &Path, companion: &Path, opts: &Options) -> OpsResult<AutostartSpec> {
+fn validate_option_flags(opts: &Options) -> OpsResult<()> {
     if opts.delay_secs > MAX_DELAY_SECS {
         return Err(format!(
             "startup delay {} s exceeds maximum of {MAX_DELAY_SECS} s",
@@ -375,6 +375,11 @@ fn build_spec(install_dir: &Path, companion: &Path, opts: &Options) -> OpsResult
     if opts.delay_secs > 0 && !opts.start_relay {
         return Err("--delay requires --start-relay".to_owned());
     }
+    Ok(())
+}
+
+fn build_spec(install_dir: &Path, companion: &Path, opts: &Options) -> OpsResult<AutostartSpec> {
+    validate_option_flags(opts)?;
     let verified_exe = verify_regular_companion(companion)?;
     if opts.start_relay {
         match config_mgr::load_operator_config(install_dir)? {
@@ -546,6 +551,11 @@ pub fn prepare_with_backend<B: AutostartBackend>(
             desired_spec: None,
             clearing_stale_receipt: false,
         });
+    }
+
+    // Validate CLI option invariants before inspecting ownership conflicts.
+    if matches!(action, Action::Plan | Action::Install | Action::Update) {
+        validate_option_flags(opts)?;
     }
 
     // Mutating actions and Plan enforce strict ownership & conflict rules.

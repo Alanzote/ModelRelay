@@ -19,7 +19,8 @@ use modelrelay_core::{
     plugin_host::PluginClient,
 };
 use modelrelay_ops::{
-    autostart, config_mgr, diagnostics_report, logs, plugins, project_settings, provider, skills,
+    autostart, config_mgr, diagnostics_report, doctor, logs, plugins, project_settings, provider,
+    skills,
 };
 use modelrelay_plugin_sdk::{
     EmptyParams,
@@ -381,29 +382,93 @@ async fn handle_sync_command(
         WorkerCommand::RefreshProjectsBadge => {
             WorkerEvent::ProjectsBadge(scan_projects_badge(install_dir))
         }
+        WorkerCommand::LoadOverviewExtras => {
+            let mut mon = modelrelay_bench::monitor::open_platform_monitor(0);
+            let host = mon.host_info();
+            let sample = mon.sample();
+            let recent_logs = logs::inspect_logs(
+                install_dir,
+                &logs::LogQuery {
+                    tail: 5,
+                    min_level: None,
+                    component: None,
+                    run_id: None,
+                    file: None,
+                },
+            )
+            .map(|r| r.entries)
+            .unwrap_or_default();
+            let mut integration_statuses = Vec::new();
+            if let Ok(scanned) = plugins::scan_plugins(&plugins_dir) {
+                for p in scanned.into_iter().filter(|p| {
+                    p.status == plugins::PluginPinStatus::PinnedAndVerified
+                        && p.kind.as_deref() != Some("backend")
+                        && p.capabilities
+                            .iter()
+                            .any(|c| c == "provider" || c == "mcp_config")
+                }) {
+                    let is_guided_only = !p.capabilities.iter().any(|c| c == "provider");
+                    let status_text = if is_guided_only {
+                        "Guided MCP".to_owned()
+                    } else {
+                        let opts = provider::Options {
+                            plugin: p.id.clone(),
+                            target: provider::Target::All,
+                            config: None,
+                            relay_url: "http://127.0.0.1:1236/v1".into(),
+                            mcp_role: None,
+                            plugins_dir: Some(plugins_dir.clone()),
+                            installation_dir: Some(install_dir.to_path_buf()),
+                            modelrelay_exe: None,
+                        };
+                        match provider::prepare(provider::Action::Status, &opts) {
+                            Ok(prep) => match prep.preview.delivery {
+                                provider::IntegrationDelivery::ManagedFile { owned, .. } => {
+                                    if owned {
+                                        "Managed".to_owned()
+                                    } else {
+                                        "Not installed".to_owned()
+                                    }
+                                }
+                                provider::IntegrationDelivery::GuidedManual(_) => {
+                                    "Guided MCP".to_owned()
+                                }
+                            },
+                            Err(_) => "Not checked".to_owned(),
+                        }
+                    };
+                    integration_statuses.push((
+                        p.id.clone(),
+                        p.display_title().to_owned(),
+                        status_text,
+                    ));
+                }
+            }
+            WorkerEvent::OverviewExtrasLoaded {
+                host,
+                sample,
+                recent_logs,
+                integration_statuses,
+            }
+        }
         WorkerCommand::RunDoctor {
             port,
             relay_running,
         } => {
-            let res = if relay_running {
-                live::verify_preset_offline().map(|()| {
-                    format!(
-                        "Config, plugin pins, and desktop pins verified (relay is running on port {port}; stop the relay to also verify port availability and run history)."
-                    )
-                })
+            let core_res = if relay_running {
+                live::verify_preset_offline().map_err(|e| format_doctor_error(e, port))
             } else {
-                live::run(port, true).await.map(|()| {
-                    format!(
-                        "Doctor passed for port {port} (config, pins, run history, and loopback port verified)."
-                    )
-                })
+                live::run(port, true)
+                    .await
+                    .map_err(|e| format_doctor_error(e, port))
             };
-            match res {
-                Ok(message) => WorkerEvent::DoctorFinished { ok: true, message },
-                Err(e) => WorkerEvent::DoctorFinished {
-                    ok: false,
-                    message: format_doctor_error(e, port),
-                },
+            let report = doctor::run_doctor_report(install_dir, port, relay_running, core_res);
+            let ok = report.overall_ok;
+            let message = report.headline.clone();
+            WorkerEvent::DoctorFinished {
+                ok,
+                message,
+                report,
             }
         }
         WorkerCommand::LoadProjects => {

@@ -444,13 +444,15 @@ mod metadata_tests {
 
     fn profiles() -> Vec<Profile> {
         let reply = super::super::lifecycle::bridge::metadata::presets().unwrap();
+        assert_eq!(reply.presets.len(), 3);
         assert!(
             serde_json::to_vec(&reply).unwrap().len() + 128
                 < modelrelay_plugin_sdk::framing::COMPACT_MAX_FRAME
         );
-        reply.presets[0]
-            .profiles
+        reply
+            .presets
             .iter()
+            .flat_map(|preset| preset.profiles.iter())
             .map(|p| {
                 Profile::parse(
                     &json!({"model":"local","context":p.context,"settings":p.settings,
@@ -465,13 +467,9 @@ mod metadata_tests {
     #[test]
     fn starter_profiles_pass_structural_validation() {
         let profiles = profiles();
-        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles.len(), 5);
         for p in profiles {
             assert_eq!(validate_structural(&p), Ok(()));
-            assert_eq!(
-                p.prediction["llm.prediction.promptTemplate"]["jinjaPromptTemplate"],
-                p.load["llm.load.promptTemplate"]["jinjaPromptTemplate"]
-            );
         }
     }
 

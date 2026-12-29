@@ -1,15 +1,20 @@
-//! Contextual 4-step `Initial Setup` wizard (`Backend`, `Profiles`, `Integrations`,
-//! `Review & Apply`) with a horizontal stepper bar and friendly user guidance.
+//! Contextual 4-step `Initial Setup` wizard (`Backend & Plugins`, `Models & Profiles`,
+//! `Integrations`, `Review & Apply`) following the Settings pinned-header / scrollable-body /
+//! pinned-footer layout pattern and reusing shared Settings components.
 //!
 //! Strictly capability-driven and vendor-agnostic; never auto-loads a model when idle.
 use crate::{
     icons::Icon,
     state::{AppState, HashTarget, McpOwnerChoice, UiAction, WorkerCommand},
     theme::Palette,
-    views::settings::render_guided_manual_card,
+    views::settings::{
+        input_with_button_row, render_desktop_verify_selector, render_guided_manual_card,
+    },
     widgets::{self, ButtonTone, ModalSize, ModalTone},
+    window::MAIN_FOOTER_HEIGHT,
 };
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui};
+use modelrelay_core::DesktopVerifyMode;
 use modelrelay_ops::{
     plugins::PluginPinStatus,
     provider::{Action as ProviderAction, IntegrationDelivery, Options as ProviderOptions},
@@ -25,55 +30,319 @@ pub fn render_setup_wizard(
     picker: &dyn FilePicker,
     actions: &mut Vec<UiAction>,
 ) {
-    // Header row: single-line title + Exit button, full-width subtitle below.
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Initial Setup")
-                .color(pal.text_primary)
-                .strong()
-                .size(18.0),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::action_button(
-                ui,
-                Icon::Close,
-                "Exit Wizard",
-                ButtonTone::Default,
-                true,
-                pal,
-            )
-            .clicked()
-            {
-                actions.push(UiAction::CloseSetupWizard);
-            }
-        });
-    });
-    ui.label(
-        RichText::new(
-            "Connect your local backend, choose starter profiles, and optionally link your editor or agent tools. Setup never loads a model automatically.",
+    // 1. Pinned Top Header: title + Exit Wizard + subtitle + 4-step horizontal stepper.
+    egui::TopBottomPanel::top("mr_setup_header")
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(
+            Frame::new()
+                .fill(pal.bg_canvas)
+                .inner_margin(Margin {
+                    left: 20,
+                    right: 20,
+                    top: 16,
+                    bottom: 12,
+                }),
         )
-        .color(pal.text_muted)
-        .size(12.0),
-    );
+        .show_inside(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Initial Setup")
+                        .color(pal.text_primary)
+                        .strong()
+                        .size(18.0),
+                );
+                if state.settings.loaded.is_some() {
+                    ui.add_space(6.0);
+                    widgets::status_pill(ui, "Reconfiguring", pal.pending, false, pal);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::action_button(
+                        ui,
+                        Icon::Close,
+                        "Exit Wizard",
+                        ButtonTone::Default,
+                        true,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        actions.push(UiAction::CloseSetupWizard);
+                    }
+                });
+            });
+            ui.label(
+                RichText::new(
+                    "Connect your backend, choose a model and starter profiles, and optionally link client integrations. Setup never loads a model automatically.",
+                )
+                .color(pal.text_muted)
+                .size(12.0),
+            );
+            ui.add_space(10.0);
+            ui.columns(4, |cols| {
+                widgets::stepper_item(&mut cols[0], 1, "Backend & Plugins", state.setup.step, pal);
+                widgets::stepper_item(&mut cols[1], 2, "Models & Profiles", state.setup.step, pal);
+                widgets::stepper_item(&mut cols[2], 3, "Integrations", state.setup.step, pal);
+                widgets::stepper_item(&mut cols[3], 4, "Review & Apply", state.setup.step, pal);
+            });
+            let r = ui.max_rect();
+            ui.painter().hline(
+                (r.left() - 20.0)..=(r.right() + 20.0),
+                r.bottom() + 12.0,
+                Stroke::new(1.0, pal.border),
+            );
+        });
 
-    ui.add_space(12.0);
+    // 2. Pinned Bottom Footer (aligned with MAIN_FOOTER_HEIGHT).
+    egui::TopBottomPanel::bottom("mr_setup_footer")
+        .resizable(false)
+        .exact_height(MAIN_FOOTER_HEIGHT)
+        .show_separator_line(false)
+        .frame(
+            Frame::new()
+                .fill(pal.bg_chrome)
+                .inner_margin(Margin::symmetric(20, 12)),
+        )
+        .show_inside(ui, |ui| {
+            let panel_rect = ui.max_rect();
+            ui.painter().hline(
+                (panel_rect.left() - 20.0)..=(panel_rect.right() + 20.0),
+                panel_rect.top() - 12.0,
+                Stroke::new(1.0, pal.border),
+            );
+            render_setup_footer(ui, state, pal, actions);
+        });
 
-    // 4-step horizontal stepper bar
-    ui.columns(4, |cols| {
-        widgets::stepper_item(&mut cols[0], 1, "Backend", state.setup.step, pal);
-        widgets::stepper_item(&mut cols[1], 2, "Profiles", state.setup.step, pal);
-        widgets::stepper_item(&mut cols[2], 3, "Integrations", state.setup.step, pal);
-        widgets::stepper_item(&mut cols[3], 4, "Review & Apply", state.setup.step, pal);
+    // 3. Scrollable Middle Content Area.
+    egui::CentralPanel::default()
+        .frame(
+            Frame::new()
+                .fill(pal.bg_canvas)
+                .inner_margin(Margin::symmetric(20, 16)),
+        )
+        .show_inside(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| match state.setup.step {
+                1 => render_step1(ui, state, pal, picker, actions),
+                2 => render_step2(ui, state, pal, actions),
+                3 => render_step3(ctx, ui, state, pal, actions),
+                _ => render_step4(ui, state, pal),
+            });
+        });
+}
+
+fn render_setup_footer(
+    ui: &mut Ui,
+    state: &mut AppState,
+    pal: &Palette,
+    actions: &mut Vec<UiAction>,
+) {
+    let avail = ui.available_size();
+    ui.allocate_ui_with_layout(avail, Layout::left_to_right(Align::Center), |ui| {
+        match state.setup.step {
+            1 => {
+                let valid_ep = state
+                    .setup
+                    .endpoint_text
+                    .trim()
+                    .parse::<SocketAddr>()
+                    .is_ok();
+                let can_next = !state.setup.backend_plugin.is_empty() && valid_ep;
+                let hint = if state.setup.backend_plugin.is_empty() {
+                    "Step 1 of 4 — Approve and select a backend plugin to continue."
+                } else if !valid_ep {
+                    "Step 1 of 4 — Enter a valid IP:port backend address to continue."
+                } else {
+                    "Step 1 of 4 — Backend connection ready."
+                };
+                ui.label(RichText::new(hint).color(pal.text_muted).size(12.0));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::action_button(
+                        ui,
+                        Icon::ChevronRight,
+                        "Next: Models & Profiles",
+                        ButtonTone::Primary,
+                        can_next,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        state.setup.step = 2;
+                        actions.push(UiAction::Enqueue(WorkerCommand::LoadStarterPresets {
+                            plugin_id: state.setup.backend_plugin.clone(),
+                        }));
+                        actions.push(UiAction::Enqueue(WorkerCommand::LoadOverviewExtras));
+                    }
+                });
+            }
+            2 => {
+                if widgets::action_button(
+                    ui,
+                    Icon::ChevronLeft,
+                    "Back",
+                    ButtonTone::Default,
+                    true,
+                    pal,
+                )
+                .clicked()
+                {
+                    state.setup.step = 1;
+                }
+                ui.add_space(10.0);
+                let hint = if state.setup.model_key.trim().is_empty() {
+                    "Step 2 of 4 — Discover or enter a model key, then validate profiles."
+                } else if state.setup.validated_plan.is_none() {
+                    "Step 2 of 4 — Click Validate Profiles before proceeding."
+                } else {
+                    "Step 2 of 4 — Profiles validated."
+                };
+                ui.label(RichText::new(hint).color(pal.text_muted).size(12.0));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::action_button(
+                        ui,
+                        Icon::ChevronRight,
+                        "Next: Integrations",
+                        ButtonTone::Primary,
+                        state.setup.validated_plan.is_some(),
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        state.setup.step = 3;
+                    }
+                });
+            }
+            3 => {
+                if widgets::action_button(
+                    ui,
+                    Icon::ChevronLeft,
+                    "Back",
+                    ButtonTone::Default,
+                    true,
+                    pal,
+                )
+                .clicked()
+                {
+                    state.setup.step = 2;
+                }
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Step 3 of 4 — Integrations are optional and can be changed anytime in Settings.")
+                        .color(pal.text_muted)
+                        .size(12.0),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::action_button(
+                        ui,
+                        Icon::ChevronRight,
+                        "Next: Review & Apply",
+                        ButtonTone::Primary,
+                        true,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        state.setup.step = 4;
+                    }
+                });
+            }
+            _ => {
+                if widgets::action_button(
+                    ui,
+                    Icon::ChevronLeft,
+                    "Back",
+                    ButtonTone::Default,
+                    true,
+                    pal,
+                )
+                .clicked()
+                {
+                    state.setup.step = 3;
+                }
+                let has_existing = state.settings.loaded.is_some();
+                let overwrite_ok = !has_existing || state.setup.overwrite_confirmed;
+                let can_apply = state.setup.validated_plan.is_some()
+                    && overwrite_ok
+                    && state.pending.is_none();
+                ui.add_space(10.0);
+                let hint = if state.setup.validated_plan.is_none() {
+                    "Return to Step 2 and validate profiles first."
+                } else if !overwrite_ok {
+                    "Confirm overwriting your existing configuration above."
+                } else {
+                    "Step 4 of 4 — Ready to save configuration (relay stays stopped)."
+                };
+                ui.label(
+                    RichText::new(hint)
+                        .color(if can_apply { pal.text_muted } else { pal.pending })
+                        .size(12.0),
+                );
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let build_provider = |state: &AppState| {
+                        state
+                            .setup
+                            .selected_provider
+                            .as_ref()
+                            .map(|prov| ProviderOptions {
+                                plugin: prov.clone(),
+                                target: state.setup.effective_provider_target(),
+                                config: None,
+                                relay_url: format!("http://127.0.0.1:{}/v1", state.port),
+                                mcp_role: None,
+                                plugins_dir: None,
+                                installation_dir: None,
+                                modelrelay_exe: None,
+                            })
+                    };
+                    if let Some(plan) = state.setup.validated_plan.clone() {
+                        if widgets::action_button(
+                            ui,
+                            Icon::Check,
+                            "Apply Setup",
+                            ButtonTone::Primary,
+                            can_apply,
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            state.setup.open_benchmarks_after_apply = false;
+                            let setup_provider = build_provider(state);
+                            actions.push(UiAction::Enqueue(WorkerCommand::ApplyConfig {
+                                plan: plan.clone(),
+                                stop_run_id: None,
+                                start_after_port: None,
+                                for_setup: true,
+                                setup_provider,
+                            }));
+                        }
+                        if widgets::action_button(
+                            ui,
+                            Icon::Benchmarks,
+                            "Apply & Open Benchmarks",
+                            ButtonTone::Default,
+                            can_apply,
+                            pal,
+                        )
+                        .on_hover_text(
+                            "Save this starter configuration and jump straight to the Benchmarks tab to auto-tune GPU parameters (opt-in; never auto-runs).",
+                        )
+                        .clicked()
+                        {
+                            state.setup.open_benchmarks_after_apply = true;
+                            let setup_provider = build_provider(state);
+                            actions.push(UiAction::Enqueue(WorkerCommand::ApplyConfig {
+                                plan,
+                                stop_run_id: None,
+                                start_after_port: None,
+                                for_setup: true,
+                                setup_provider,
+                            }));
+                        }
+                    }
+                });
+            }
+        }
     });
-
-    ui.add_space(12.0);
-
-    match state.setup.step {
-        1 => render_step1(ui, state, pal, picker, actions),
-        2 => render_step2(ui, state, pal, actions),
-        3 => render_step3(ctx, ui, state, pal, actions),
-        _ => render_step4(ui, state, pal, actions),
-    }
 }
 
 fn render_step1(
@@ -83,16 +352,17 @@ fn render_step1(
     picker: &dyn FilePicker,
     actions: &mut Vec<UiAction>,
 ) {
+    // Card 1: Installed Plugins
     widgets::card(ui, pal, |ui| {
         ui.label(
-            RichText::new("Plugins & Backend Connection")
+            RichText::new("1. Approve Plugins")
                 .color(pal.text_primary)
                 .strong()
                 .size(14.5),
         );
         ui.label(
             RichText::new(
-                "Approve the plugins you want ModelRelay to use, then point to your model backend.",
+                "Review and approve the plugins you want ModelRelay to trust. Unapproved plugins are never executed.",
             )
             .color(pal.text_muted)
             .size(12.0),
@@ -109,40 +379,22 @@ fn render_step1(
                 .size(12.5),
             );
         } else {
-            for p in &plugins {
+            for (idx, p) in plugins.iter().enumerate() {
+                if idx > 0 {
+                    ui.add_space(6.0);
+                }
                 Frame::new()
-                    .fill(pal.bg_inset)
-                    .stroke(Stroke::new(1.0, pal.border_soft))
+                    .fill(pal.bg_canvas)
+                    .stroke(Stroke::new(1.0, pal.border))
                     .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::symmetric(10, 8))
+                    .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        widgets::header_row(ui, |ui| {
-                            ui.label(
-                                RichText::new(p.display_title())
-                                    .color(pal.text_primary)
-                                    .strong()
-                                    .size(13.0),
-                            );
-                            if let Some(kind) = p.kind.as_deref().or(p.pinned_kind.as_deref()) {
-                                widgets::plugin_kind_pill(ui, kind, pal);
-                            }
-                            let mut meta = Vec::new();
-                            if p.display_name.as_deref().is_some_and(|n| n != p.id) {
-                                meta.push(p.id.clone());
-                            }
-                            if let Some(ref ver) = p.version {
-                                meta.push(format!("v{ver}"));
-                            }
-                            if !meta.is_empty() {
-                                ui.label(
-                                    RichText::new(meta.join(" · "))
-                                        .monospace()
-                                        .color(pal.text_muted)
-                                        .size(11.0),
-                                );
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), 26.0),
+                            Layout::right_to_left(Align::Center),
+                            |ui| {
+                                ui.set_min_height(26.0);
                                 if p.status == PluginPinStatus::PinnedAndVerified {
                                     widgets::status_pill(ui, "Approved", pal.running, true, pal);
                                 } else if matches!(
@@ -163,8 +415,58 @@ fn render_step1(
                                         pin: true,
                                     }));
                                 }
-                            });
-                        });
+                                let left_w = (ui.available_width() - 8.0).max(80.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(left_w, 26.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.set_min_height(26.0);
+                                        ui.set_max_width(left_w);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(p.display_title())
+                                                    .color(pal.text_primary)
+                                                    .strong()
+                                                    .size(13.0),
+                                            )
+                                            .truncate(),
+                                        );
+                                        if let Some(kind) =
+                                            p.kind.as_deref().or(p.pinned_kind.as_deref())
+                                        {
+                                            widgets::plugin_kind_pill(ui, kind, pal);
+                                        }
+                                    },
+                                );
+                            },
+                        );
+                        let show_id = p.display_name.as_deref().is_some_and(|n| n != p.id);
+                        if show_id || p.version.is_some() || p.author.is_some() {
+                            ui.add_space(2.0);
+                            let mut job = egui::text::LayoutJob::default();
+                            let font = egui::FontId::proportional(11.5);
+                            let fmt_id = egui::TextFormat::simple(font.clone(), pal.text_secondary);
+                            let fmt_muted = egui::TextFormat::simple(font, pal.text_muted);
+                            let mut first = true;
+                            if show_id {
+                                job.append(&p.id, 0.0, fmt_id);
+                                first = false;
+                            }
+                            if let Some(ref ver) = p.version {
+                                if !first {
+                                    job.append(" · ", 0.0, fmt_muted.clone());
+                                }
+                                job.append(&format!("v{ver}"), 0.0, fmt_muted.clone());
+                                first = false;
+                            }
+                            if let Some(ref author) = p.author {
+                                if !first {
+                                    job.append(" · ", 0.0, fmt_muted.clone());
+                                }
+                                job.append(&format!("by {author}"), 0.0, fmt_muted);
+                            }
+                            ui.label(job);
+                        }
                         if let Some(ref desc) = p.description {
                             ui.add_space(3.0);
                             ui.label(RichText::new(desc).color(pal.text_secondary).size(11.5));
@@ -174,24 +476,45 @@ fn render_step1(
                             widgets::capability_chip_strip(ui, &p.capabilities, pal);
                         }
                     });
-                ui.add_space(6.0);
             }
         }
+    });
 
-        ui.add_space(8.0);
-        let pinned_backends: Vec<_> = plugins
-            .iter()
-            .filter(|p| {
-                p.kind.as_deref() == Some("backend")
-                    && p.status == PluginPinStatus::PinnedAndVerified
-            })
-            .cloned()
-            .collect();
-        if state.setup.backend_plugin.is_empty()
-            && let Some(first) = pinned_backends.first()
-        {
-            state.setup.backend_plugin = first.id.clone();
-        }
+    ui.add_space(12.0);
+
+    // Card 2: Backend Connection & Local App Supervision
+    let plugins = state.settings.discovered_plugins.clone();
+    let pinned_backends: Vec<_> = plugins
+        .iter()
+        .filter(|p| {
+            p.kind.as_deref() == Some("backend") && p.status == PluginPinStatus::PinnedAndVerified
+        })
+        .cloned()
+        .collect();
+    if state.setup.backend_plugin.is_empty()
+        && let Some(first) = pinned_backends.first()
+    {
+        state.setup.backend_plugin = first.id.clone();
+        actions.push(UiAction::Enqueue(WorkerCommand::LoadBackendSchema {
+            plugin_id: first.id.clone(),
+        }));
+    }
+
+    widgets::card(ui, pal, |ui| {
+        ui.label(
+            RichText::new("2. Backend Connection")
+                .color(pal.text_primary)
+                .strong()
+                .size(14.5),
+        );
+        ui.label(
+            RichText::new(
+                "Choose your approved backend plugin and its loopback (or trusted LAN/VPN) endpoint.",
+            )
+            .color(pal.text_muted)
+            .size(12.0),
+        );
+        ui.add_space(10.0);
 
         let mut selected_backend = state.setup.backend_plugin.clone();
         let selected_backend_label = if selected_backend.is_empty() {
@@ -203,11 +526,29 @@ fn render_step1(
                 .map(|p| p.display_label_with_id())
                 .unwrap_or_else(|| selected_backend.clone())
         };
-        ui.horizontal(|ui| {
-            ui.label("Backend plugin:");
+        let endpoint_hint = state
+            .settings
+            .backend_schema
+            .as_ref()
+            .and_then(|s| s.default_endpoint)
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "127.0.0.1:1234".to_owned());
+        if state.setup.endpoint_text.is_empty()
+            && let Some(ep) = state
+                .settings
+                .backend_schema
+                .as_ref()
+                .and_then(|s| s.default_endpoint)
+        {
+            state.setup.endpoint_text = ep.to_string();
+        }
+
+        ui.columns(2, |cols| {
+            widgets::field_label(&mut cols[0], "BACKEND PLUGIN", pal);
             egui::ComboBox::from_id_salt("setup_backend_plugin")
+                .width((cols[0].available_width() - 8.0).max(160.0))
                 .selected_text(selected_backend_label)
-                .show_ui(ui, |ui| {
+                .show_ui(&mut cols[0], |ui| {
                     for bp in &pinned_backends {
                         ui.selectable_value(
                             &mut selected_backend,
@@ -216,295 +557,455 @@ fn render_step1(
                         );
                     }
                 });
+
+            widgets::field_label(&mut cols[1], "BACKEND ENDPOINT (IP:PORT)", pal);
+            cols[1].add_sized(
+                [cols[1].available_width(), 28.0],
+                egui::TextEdit::singleline(&mut state.setup.endpoint_text)
+                    .font(egui::TextStyle::Monospace)
+                    .vertical_align(Align::Center)
+                    .hint_text(&endpoint_hint),
+            );
         });
         if selected_backend != state.setup.backend_plugin {
             state.setup.backend_plugin = selected_backend.clone();
+            state.setup.validated_plan = None;
             actions.push(UiAction::Enqueue(WorkerCommand::LoadBackendSchema {
                 plugin_id: selected_backend,
             }));
         }
-        let endpoint_hint = state
-            .settings
-            .backend_schema
-            .as_ref()
-            .and_then(|s| s.default_endpoint)
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "127.0.0.1:<port>".to_owned());
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label("Backend address (IP:port):");
-            ui.add(
-                egui::TextEdit::singleline(&mut state.setup.endpoint_text)
-                    .desired_width(190.0)
-                    .hint_text(&endpoint_hint),
-            );
-            if ui
-                .checkbox(
-                    &mut state.setup.allow_remote_backend,
-                    "Allow remote LAN/VPN backend",
-                )
-                .changed()
-                && state.setup.allow_remote_backend
-            {
-                state.setup.desktop_enabled = false;
-                state.setup.desktop_image.clear();
-                state.setup.desktop_sha256.clear();
-            }
-        });
-        let desktop_preset = state
-            .settings
-            .backend_schema
-            .as_ref()
-            .and_then(|s| s.desktop_preset.clone());
-        let default_ep = state
-            .settings
-            .backend_schema
-            .as_ref()
-            .and_then(|s| s.default_endpoint);
-        let supports_desktop = state
-            .settings
-            .backend_schema
-            .as_ref()
-            .is_none_or(|s| s.supports_local_desktop);
+
+        ui.add_space(8.0);
+        if ui
+            .checkbox(
+                &mut state.setup.allow_remote_backend,
+                "Allow remote LAN/VPN backend (non-loopback IP)",
+            )
+            .changed()
+            && state.setup.allow_remote_backend
+        {
+            state.setup.desktop_enabled = false;
+            state.setup.desktop_image.clear();
+            state.setup.desktop_sha256.clear();
+        }
         if state.setup.allow_remote_backend {
             ui.label(
                 RichText::new(
-                    "Note: remote backend connections are unencrypted — use only on a trusted LAN or private VPN. Local app auto-launch is disabled.",
+                    "Note: remote backend traffic is unencrypted HTTP/WebSocket — use only on a trusted LAN or private VPN. Local app auto-launch is disabled.",
                 )
                 .color(pal.pending)
-                .size(12.0),
+                .size(11.5),
             );
-        } else if supports_desktop || state.setup.desktop_enabled {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.checkbox(
-                    &mut state.setup.desktop_enabled,
-                    "Optional: auto-start & stop local backend app",
+        }
+    });
+
+    // Card 3: Optional Local App Supervision (only when loopback)
+    let desktop_preset = state
+        .settings
+        .backend_schema
+        .as_ref()
+        .and_then(|s| s.desktop_preset.clone());
+    let default_ep = state
+        .settings
+        .backend_schema
+        .as_ref()
+        .and_then(|s| s.default_endpoint);
+    let supports_desktop = state
+        .settings
+        .backend_schema
+        .as_ref()
+        .is_none_or(|s| s.supports_local_desktop);
+
+    if !state.setup.allow_remote_backend && (supports_desktop || state.setup.desktop_enabled) {
+        ui.add_space(12.0);
+        widgets::card(ui, pal, |ui| {
+            widgets::header_row(ui, |ui| {
+                ui.label(
+                    RichText::new("3. Local Backend Supervision (Optional)")
+                        .color(pal.text_primary)
+                        .strong()
+                        .size(14.5),
                 );
-                if let Some(ref preset) = desktop_preset
-                    && widgets::action_button(
-                        ui,
-                        Icon::Search,
-                        "Auto-Detect",
-                        ButtonTone::Default,
-                        true,
-                        pal,
-                    )
-                    .on_hover_text(
-                        "Automatically find the backend app and CLI and fill in auto-start/stop settings",
-                    )
-                    .clicked()
-                {
-                    let ep = state
-                        .setup
-                        .endpoint_text
-                        .trim()
-                        .parse::<SocketAddr>()
-                        .ok()
-                        .or(default_ep);
-                    actions.push(UiAction::Enqueue(WorkerCommand::AutoDetectDesktop {
-                        preset: preset.clone(),
-                        endpoint: ep,
-                        for_setup: true,
-                    }));
-                }
-            });
-            if state.setup.desktop_enabled {
-                ui.horizontal(|ui| {
-                    ui.label("App executable:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.setup.desktop_image)
-                            .desired_width(280.0),
-                    );
-                    if widgets::action_button(
-                        ui,
-                        Icon::Folder,
-                        "Browse…",
-                        ButtonTone::Default,
-                        true,
-                        pal,
-                    )
-                    .clicked()
-                        && let Some(p) =
-                            picker.pick_file("Select backend executable", "Executable", &["exe"])
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(ref preset) = desktop_preset
+                        && widgets::action_button(
+                            ui,
+                            Icon::Search,
+                            "Auto-Detect",
+                            ButtonTone::Default,
+                            true,
+                            pal,
+                        )
+                        .on_hover_text(
+                            "Automatically locate the local backend app & CLI and populate launch/shutdown policy",
+                        )
+                        .clicked()
                     {
-                        actions.push(UiAction::Enqueue(WorkerCommand::HashExecutable {
-                            path: p,
-                            target: HashTarget::SetupDesktop,
+                        let ep = state
+                            .setup
+                            .endpoint_text
+                            .trim()
+                            .parse::<SocketAddr>()
+                            .ok()
+                            .or(default_ep);
+                        actions.push(UiAction::Enqueue(WorkerCommand::AutoDetectDesktop {
+                            preset: preset.clone(),
+                            endpoint: ep,
+                            for_setup: true,
                         }));
                     }
                 });
-            }
+            });
+            ui.label(
+                RichText::new(
+                    "Optionally let ModelRelay start your local backend app when needed and stop only processes it launched.",
+                )
+                .color(pal.text_muted)
+                .size(12.0),
+            );
+            ui.add_space(6.0);
+            ui.checkbox(
+                &mut state.setup.desktop_enabled,
+                "Auto-start & gracefully stop local backend app",
+            );
             if let Some((ok, ref msg)) = state.setup.desktop_detect_msg {
+                ui.add_space(4.0);
                 ui.label(
                     RichText::new(msg)
                         .color(if ok { pal.running } else { pal.error })
                         .size(12.0),
                 );
             }
-        }
-
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let valid_ep = state.setup.endpoint_text.trim().parse::<SocketAddr>().ok();
-            if widgets::action_button(
-                ui,
-                Icon::Search,
-                "Discover Models",
-                ButtonTone::Primary,
-                !state.setup.backend_plugin.is_empty() && valid_ep.is_some(),
-                pal,
-            )
-            .on_hover_text("Checks installed models on your backend without loading any")
-            .clicked()
-                && let Some(ep) = valid_ep
-            {
-                actions.push(UiAction::Enqueue(WorkerCommand::DiscoverModels {
-                    plugin_id: state.setup.backend_plugin.clone(),
-                    endpoint: ep,
-                    allow_remote_backend: state.setup.allow_remote_backend,
-                }));
-            }
-            if let Some((ok, ref msg)) = state.setup.discovery_msg {
-                ui.label(RichText::new(msg).color(if ok { pal.running } else { pal.error }));
-            }
-        });
-        if !state.setup.discovered_models.is_empty() {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label("Discovered:");
-                egui::ComboBox::from_id_salt("setup_discovered_models")
-                    .selected_text(&state.setup.model_key)
-                    .show_ui(ui, |ui| {
-                        for m in &state.setup.discovered_models {
-                            ui.selectable_value(
-                                &mut state.setup.model_key,
-                                m.key.clone(),
-                                format!("{} ({})", m.display_name, m.key),
+            if state.setup.desktop_enabled {
+                ui.add_space(8.0);
+                Frame::new()
+                    .fill(pal.bg_canvas)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        render_desktop_verify_selector(ui, &mut state.setup.desktop_verify, pal);
+                        ui.add_space(10.0);
+                        widgets::field_label(ui, "APP EXECUTABLE", pal);
+                        let (_, browse_clicked) = input_with_button_row(
+                            ui,
+                            &mut state.setup.desktop_image,
+                            "Select local backend executable",
+                            true,
+                            Icon::Folder,
+                            "Browse…",
+                            104.0,
+                            pal,
+                        );
+                        if browse_clicked
+                            && let Some(p) = picker.pick_file(
+                                "Select backend executable",
+                                "Executable",
+                                &["exe"],
+                            )
+                        {
+                            actions.push(UiAction::Enqueue(WorkerCommand::HashExecutable {
+                                path: p,
+                                target: HashTarget::SetupDesktop,
+                            }));
+                        }
+                        if state.setup.desktop_verify == DesktopVerifyMode::Sha256
+                            && !state.setup.desktop_sha256.is_empty()
+                        {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "SHA-256: {}…",
+                                    &state.setup.desktop_sha256
+                                        [..16.min(state.setup.desktop_sha256.len())]
+                                ))
+                                .monospace()
+                                .color(pal.text_muted)
+                                .size(11.0),
                             );
                         }
                     });
-            });
-        }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label("Model key:");
-            ui.add(
-                egui::TextEdit::singleline(&mut state.setup.model_key)
-                    .desired_width(320.0)
-                    .hint_text("Enter a model key or discover available models above"),
-            );
-        });
-    });
-
-    ui.add_space(12.0);
-    let can_next =
-        !state.setup.backend_plugin.is_empty() && !state.setup.model_key.trim().is_empty();
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Step 1 of 4 — Select an approved backend and model key to continue.")
-                .color(pal.text_muted)
-                .size(12.0),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::action_button(
-                ui,
-                Icon::ChevronRight,
-                "Next: Profiles",
-                ButtonTone::Primary,
-                can_next,
-                pal,
-            )
-            .clicked()
-            {
-                state.setup.step = 2;
-                actions.push(UiAction::Enqueue(WorkerCommand::LoadStarterPresets {
-                    plugin_id: state.setup.backend_plugin.clone(),
-                }));
             }
         });
-    });
+    }
 }
 
 fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut Vec<UiAction>) {
+    // Card 1: Model Discovery & Selection
     widgets::card(ui, pal, |ui| {
-        ui.label(
-            RichText::new("Starter Profiles & Routes")
-                .color(pal.text_primary)
-                .strong()
-                .size(14.5),
-        );
+        widgets::header_row(ui, |ui| {
+            ui.label(
+                RichText::new("1. Model Discovery & Selection")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(14.5),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let valid_ep = state.setup.endpoint_text.trim().parse::<SocketAddr>().ok();
+                if widgets::action_button(
+                    ui,
+                    Icon::Search,
+                    "Discover Models",
+                    ButtonTone::Primary,
+                    !state.setup.backend_plugin.is_empty() && valid_ep.is_some(),
+                    pal,
+                )
+                .on_hover_text(
+                    "Queries installed local models from your backend without loading any",
+                )
+                .clicked()
+                    && let Some(ep) = valid_ep
+                {
+                    actions.push(UiAction::Enqueue(WorkerCommand::DiscoverModels {
+                        plugin_id: state.setup.backend_plugin.clone(),
+                        endpoint: ep,
+                        allow_remote_backend: state.setup.allow_remote_backend,
+                    }));
+                }
+            });
+        });
         ui.label(
             RichText::new(
-                "Pick a recommended starter preset and adjust context length or concurrency if needed.",
+                "Query installed local models from your backend or type the exact model key manually.",
+            )
+            .color(pal.text_muted)
+            .size(12.0),
+        );
+        if let Some((ok, ref msg)) = state.setup.discovery_msg {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(msg)
+                    .color(if ok { pal.running } else { pal.error })
+                    .size(12.0),
+            );
+        }
+        ui.add_space(8.0);
+
+        if !state.setup.discovered_models.is_empty() {
+            widgets::field_label(ui, "DISCOVERED LOCAL MODELS", pal);
+            let mut chosen = state.setup.model_key.clone();
+            egui::ComboBox::from_id_salt("setup_discovered_models")
+                .width(ui.available_width().min(520.0))
+                .selected_text(if chosen.is_empty() {
+                    "(choose a discovered model)"
+                } else {
+                    chosen.as_str()
+                })
+                .show_ui(ui, |ui| {
+                    for m in &state.setup.discovered_models {
+                        ui.selectable_value(
+                            &mut chosen,
+                            m.key.clone(),
+                            format!("{} ({})", m.display_name, m.key),
+                        );
+                    }
+                });
+            if chosen != state.setup.model_key {
+                state.setup.model_key = chosen;
+                state.setup.validated_plan = None;
+            }
+            ui.add_space(8.0);
+        }
+
+        widgets::field_label(ui, "MODEL KEY", pal);
+        if ui
+            .add_sized(
+                [ui.available_width().min(520.0), 28.0],
+                egui::TextEdit::singleline(&mut state.setup.model_key)
+                    .font(egui::TextStyle::Monospace)
+                    .vertical_align(Align::Center)
+                    .hint_text("Enter a model key or click Discover Models above"),
+            )
+            .changed()
+        {
+            state.setup.validated_plan = None;
+        }
+    });
+
+    ui.add_space(12.0);
+
+    // Card 2: Hardware-Tier Starter Profiles & Parameters
+    widgets::card(ui, pal, |ui| {
+        widgets::header_row(ui, |ui| {
+            ui.label(
+                RichText::new("2. Starter Hardware Profiles")
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(14.5),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(ref host) = state.host_info
+                    && let Some(ref gpu) = host.gpu_name
+                {
+                    let vram_str = host
+                        .gpu_vram_total_bytes
+                        .map(|b| {
+                            format!(" · {:.1} GiB VRAM", (b as f64) / (1024.0 * 1024.0 * 1024.0))
+                        })
+                        .unwrap_or_default();
+                    widgets::status_pill(ui, &format!("{gpu}{vram_str}"), pal.accent, false, pal);
+                }
+            });
+        });
+        ui.label(
+            RichText::new(
+                "Starter presets provide safe, model-agnostic defaults (leaving GPU offload and model-specific parameters to your backend). You can auto-tune parameters afterward with the Benchmarks tab.",
             )
             .color(pal.text_muted)
             .size(12.0),
         );
         ui.add_space(8.0);
+
+        let recommended_idx = state
+            .setup
+            .recommended_preset_index(state.host_info.as_ref());
         if state.setup.presets.is_empty() {
             ui.label(
-                RichText::new("Loading starter presets from the selected backend plugin...")
-                    .color(pal.text_muted),
+                RichText::new("Loading starter presets from the selected backend plugin…")
+                    .color(pal.text_muted)
+                    .size(12.0),
             );
         } else {
             let presets = state.setup.presets.clone();
             for (i, pr) in presets.iter().enumerate() {
-                if ui
-                    .selectable_label(
-                        state.setup.selected_preset == i,
-                        format!("{} — {}", pr.name, pr.description),
-                    )
-                    .clicked()
-                {
+                let selected = state.setup.selected_preset == i;
+                let is_rec = recommended_idx == Some(i);
+                let stroke_col = if selected { pal.accent } else { pal.border };
+                let fill_col = if selected {
+                    pal.tint(pal.accent, if pal.dark { 18 } else { 12 })
+                } else {
+                    pal.bg_canvas
+                };
+                if i > 0 {
+                    ui.add_space(6.0);
+                }
+                let resp = Frame::new()
+                    .fill(fill_col)
+                    .stroke(Stroke::new(1.0, stroke_col))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            if ui
+                                .radio(selected, RichText::new(&pr.name).strong().size(13.0))
+                                .clicked()
+                            {
+                                state.setup.apply_starter_preset(i);
+                            }
+                            if is_rec {
+                                ui.add_space(4.0);
+                                widgets::status_pill(
+                                    ui,
+                                    "Recommended for GPU",
+                                    pal.running,
+                                    false,
+                                    pal,
+                                );
+                            }
+                        });
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(&pr.description)
+                                .color(pal.text_secondary)
+                                .size(11.5),
+                        );
+                    })
+                    .response
+                    .interact(egui::Sense::click());
+                if resp.clicked() {
                     state.setup.apply_starter_preset(i);
                 }
             }
         }
 
-        ui.add_space(8.0);
-        for p in &mut state.setup.profiles {
-            let mut cap_changed = false;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&p.id).monospace().strong());
-                ui.add_space(8.0);
-                ui.label("Context:");
-                cap_changed |= ui
-                    .add(egui::DragValue::new(&mut p.context).range(1024..=1_048_576))
-                    .changed();
-                ui.add_space(8.0);
-                ui.label("Max parallel:");
-                cap_changed |= ui
-                    .add(egui::DragValue::new(&mut p.max_parallel).range(1..=4))
-                    .changed();
-            });
-            if cap_changed {
-                if p.max_parallel > 1 {
-                    p.unified_kv_cache = true;
-                }
-                if !p.use_raw_json
-                    && let Some(ref schema) = state.settings.backend_schema
-                    && crate::views::schema_form::sync_bound_profile_fields(
-                        schema,
-                        &mut p.settings_map,
-                        p.context,
-                        p.max_parallel,
-                        p.unified_kv_cache,
-                    )
-                {
-                    p.sync_raw_from_map();
-                }
-            }
+        if !state.setup.profiles.is_empty() {
+            ui.add_space(10.0);
+            widgets::field_label(ui, "CUSTOMIZE SELECTED PROFILES", pal);
+            Frame::new()
+                .fill(pal.bg_canvas)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for (idx, p) in state.setup.profiles.iter_mut().enumerate() {
+                        if idx > 0 {
+                            ui.add_space(6.0);
+                        }
+                        let mut cap_changed = false;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            ui.label(
+                                RichText::new(&p.id)
+                                    .monospace()
+                                    .strong()
+                                    .color(pal.text_primary)
+                                    .size(12.5),
+                            );
+                            ui.label(RichText::new("Context:").color(pal.text_muted).size(12.0));
+                            cap_changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut p.context)
+                                        .range(1024..=1_048_576)
+                                        .speed(1024.0),
+                                )
+                                .changed();
+                            ui.label(
+                                RichText::new("Max parallel:")
+                                    .color(pal.text_muted)
+                                    .size(12.0),
+                            );
+                            cap_changed |= ui
+                                .add(egui::DragValue::new(&mut p.max_parallel).range(1..=4))
+                                .changed();
+                            ui.label(
+                                RichText::new("Switch grace (ms):")
+                                    .color(pal.text_muted)
+                                    .size(12.0),
+                            );
+                            cap_changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut p.switch_grace_ms)
+                                        .range(0..=15_000)
+                                        .speed(100.0),
+                                )
+                                .changed();
+                        });
+                        if cap_changed {
+                            if p.max_parallel > 1 {
+                                p.unified_kv_cache = true;
+                            }
+                            if !p.use_raw_json
+                                && let Some(ref schema) = state.settings.backend_schema
+                                && crate::views::schema_form::sync_bound_profile_fields(
+                                    schema,
+                                    &mut p.settings_map,
+                                    p.context,
+                                    p.max_parallel,
+                                    p.unified_kv_cache,
+                                )
+                            {
+                                p.sync_raw_from_map();
+                            }
+                            state.setup.validated_plan = None;
+                        }
+                    }
+                });
         }
 
         ui.add_space(10.0);
         ui.horizontal(|ui| {
+            let can_validate = !state.setup.backend_plugin.is_empty()
+                && !state.setup.model_key.trim().is_empty()
+                && !state.setup.profiles.is_empty();
             if widgets::action_button(
                 ui,
                 Icon::Check,
                 "Validate Profiles",
                 ButtonTone::Primary,
-                true,
+                can_validate,
                 pal,
             )
             .clicked()
@@ -528,37 +1029,12 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
                 }
             }
             if let Some((ok, ref msg)) = state.setup.step2_msg {
-                ui.label(RichText::new(msg).color(if ok { pal.running } else { pal.error }));
-            }
-        });
-    });
-
-    ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        if widgets::action_button(
-            ui,
-            Icon::ChevronLeft,
-            "Back",
-            ButtonTone::Default,
-            true,
-            pal,
-        )
-        .clicked()
-        {
-            state.setup.step = 1;
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::action_button(
-                ui,
-                Icon::ChevronRight,
-                "Next: Integrations",
-                ButtonTone::Primary,
-                state.setup.validated_plan.is_some(),
-                pal,
-            )
-            .clicked()
-            {
-                state.setup.step = 3;
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(msg)
+                        .color(if ok { pal.running } else { pal.error })
+                        .size(12.0),
+                );
             }
         });
     });
@@ -596,23 +1072,21 @@ fn render_step3(
 
     widgets::card(ui, pal, |ui| {
         ui.label(
-            RichText::new("Optional Integrations")
+            RichText::new("1. LLM Provider Configuration")
                 .color(pal.text_primary)
                 .strong()
                 .size(14.5),
         );
         ui.label(
             RichText::new(
-                "Optionally connect an LLM client and pick one MCP host so tools are registered cleanly without duplicates.",
+                "Optionally write ModelRelay's routes into a supported client provider configuration.",
             )
             .color(pal.text_muted)
             .size(12.0),
         );
         ui.add_space(8.0);
-
-        ui.label(RichText::new("LLM Provider:").strong());
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut state.setup.selected_provider, None, "Skip");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut state.setup.selected_provider, None, "Skip for now");
             for p in &provider_plugins {
                 let resp = ui.selectable_value(
                     &mut state.setup.selected_provider,
@@ -624,9 +1098,25 @@ fn render_step3(
                 }
             }
         });
+    });
 
+    ui.add_space(12.0);
+
+    widgets::card(ui, pal, |ui| {
+        ui.label(
+            RichText::new("2. MCP Server Host (Choose One)")
+                .color(pal.text_primary)
+                .strong()
+                .size(14.5),
+        );
+        ui.label(
+            RichText::new(
+                "Select one owner for `modelrelay mcp` to prevent duplicate tool registrations.",
+            )
+            .color(pal.text_muted)
+            .size(12.0),
+        );
         ui.add_space(8.0);
-        ui.label(RichText::new("MCP Host (choose one):").strong());
         ui.radio_value(
             &mut state.setup.mcp_owner,
             McpOwnerChoice::Skip,
@@ -660,7 +1150,7 @@ fn render_step3(
                 .find(|p| p.id == *host_id)
                 .map(|p| p.display_title())
                 .unwrap_or(host_id.as_str());
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             if widgets::action_button(
                 ui,
                 Icon::Eye,
@@ -695,7 +1185,7 @@ fn render_step3(
         }
     });
 
-    // Show guided manual host instructions in a centered responsive modal instead of expanding inline.
+    // Show guided manual host instructions in a centered responsive modal.
     if let Some(prev) = state.setup.step3_preview.clone()
         && let IntegrationDelivery::GuidedManual(mode) = prev.delivery
     {
@@ -728,144 +1218,262 @@ fn render_step3(
             state.setup.step3_preview = None;
         }
     }
-
-    ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        if widgets::action_button(
-            ui,
-            Icon::ChevronLeft,
-            "Back",
-            ButtonTone::Default,
-            true,
-            pal,
-        )
-        .clicked()
-        {
-            state.setup.step = 2;
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::action_button(
-                ui,
-                Icon::ChevronRight,
-                "Next: Review & Apply",
-                ButtonTone::Primary,
-                true,
-                pal,
-            )
-            .clicked()
-            {
-                state.setup.step = 4;
-            }
-        });
-    });
 }
 
-fn render_step4(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut Vec<UiAction>) {
+fn render_step4(ui: &mut Ui, state: &mut AppState, pal: &Palette) {
+    // Overwrite warning when a valid configuration already exists.
+    if let Some(ref existing) = state.settings.loaded {
+        Frame::new()
+            .fill(pal.tint(pal.pending, 18))
+            .stroke(Stroke::new(1.0, pal.pending))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("Existing configuration will be replaced")
+                        .color(pal.pending)
+                        .strong()
+                        .size(13.5),
+                );
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Applying this wizard will replace your current config/relay.json ({} profile(s), {} route(s)) and config/pins.json. A timestamped backup is created automatically so you can roll back in one click from Settings.",
+                        existing.relay.profiles.len(),
+                        existing.relay.routes.len()
+                    ))
+                    .color(pal.text_secondary)
+                    .size(12.0),
+                );
+                ui.add_space(6.0);
+                ui.checkbox(
+                    &mut state.setup.overwrite_confirmed,
+                    RichText::new("I understand this replaces my current relay configuration.")
+                        .color(pal.text_primary)
+                        .size(12.0),
+                );
+            });
+        ui.add_space(12.0);
+    }
+
+    if state.setup.validated_plan.is_none() {
+        widgets::card(ui, pal, |ui| {
+            ui.label(
+                RichText::new("Return to Step 2 and click Validate Profiles before applying.")
+                    .color(pal.error)
+                    .size(12.5),
+            );
+        });
+        return;
+    }
+
+    let backend_title = state
+        .settings
+        .discovered_plugins
+        .iter()
+        .find(|p| p.id == state.setup.backend_plugin)
+        .map(|p| p.display_label_with_id())
+        .unwrap_or_else(|| state.setup.backend_plugin.clone());
+
+    // Card 1: Human-readable Summary of Backend, Desktop & Integrations
     widgets::card(ui, pal, |ui| {
         ui.label(
-            RichText::new("Review & Apply Setup")
+            RichText::new("Configuration Summary")
                 .color(pal.text_primary)
                 .strong()
                 .size(14.5),
         );
         ui.label(
-            RichText::new("Confirm the generated relay configuration below before saving.")
-                .color(pal.text_muted)
-                .size(12.0),
+            RichText::new(
+                "Review your choices below before saving. No models will be loaded automatically.",
+            )
+            .color(pal.text_muted)
+            .size(12.0),
         );
-        ui.add_space(8.0);
+        ui.add_space(10.0);
 
-        if let Some(ref plan) = state.setup.validated_plan {
-            if let Some(ref prov) = state.setup.selected_provider {
-                ui.label(
-                    RichText::new(format!(
-                        "Selected integration: {prov} ({:?})",
-                        state.setup.effective_provider_target()
-                    ))
-                    .color(pal.text_secondary)
-                    .size(12.5),
-                );
-                ui.add_space(4.0);
-            }
-            let mut text = plan.proposed_relay.text.clone();
-            ui.add(
-                egui::TextEdit::multiline(&mut text)
-                    .code_editor()
-                    .desired_rows(9)
-                    .desired_width(ui.available_width()),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(format!(
-                    "Config checksum: {}…",
-                    &plan.proposed_relay.sha256[..16]
-                ))
-                .monospace()
-                .color(pal.text_muted)
-                .size(11.0),
-            );
+        let desktop_summary = if state.setup.allow_remote_backend {
+            "Disabled (remote backend)".to_owned()
+        } else if state.setup.desktop_enabled && !state.setup.desktop_image.trim().is_empty() {
+            let mode = match state.setup.desktop_verify {
+                DesktopVerifyMode::Sha256 => "SHA-256 pin",
+                DesktopVerifyMode::Authenticode => "Authenticode signature",
+            };
+            format!("{} ({mode})", state.setup.desktop_image.trim())
         } else {
-            ui.label(
-                RichText::new("Return to Step 2 and click Validate Profiles before applying.")
-                    .color(pal.error),
-            );
-        }
-        if let Some((ok, ref msg)) = state.setup.result_msg {
-            ui.add_space(6.0);
-            ui.label(RichText::new(msg).color(if ok { pal.running } else { pal.error }));
-        }
+            "External (manual backend start/stop)".to_owned()
+        };
+
+        let integration_summary = match (&state.setup.selected_provider, &state.setup.mcp_owner) {
+            (Some(prov), McpOwnerChoice::Skip) => format!("{prov} (provider only)"),
+            (Some(prov), McpOwnerChoice::SharedPlatform(host)) => {
+                format!("{prov} (provider) · {host} (guided MCP)")
+            }
+            (Some(prov), McpOwnerChoice::StandaloneProvider(owner)) if prov == owner => {
+                format!("{prov} (provider + MCP)")
+            }
+            (Some(prov), McpOwnerChoice::StandaloneProvider(owner)) => {
+                format!("{prov} (provider) · {owner} (MCP)")
+            }
+            (None, McpOwnerChoice::SharedPlatform(host)) => format!("{host} (guided MCP only)"),
+            (None, McpOwnerChoice::StandaloneProvider(owner)) => format!("{owner} (MCP)"),
+            (None, McpOwnerChoice::Skip) => "None selected (configure anytime in Settings)".into(),
+        };
+
+        egui::Grid::new("setup_review_summary_grid")
+            .num_columns(2)
+            .spacing([18.0, 6.0])
+            .show(ui, |ui| {
+                let rows = [
+                    ("Backend plugin", backend_title),
+                    (
+                        "Backend endpoint",
+                        format!(
+                            "{} ({})",
+                            state.setup.endpoint_text.trim(),
+                            if state.setup.allow_remote_backend {
+                                "remote LAN/VPN"
+                            } else {
+                                "loopback"
+                            }
+                        ),
+                    ),
+                    ("Local app supervision", desktop_summary),
+                    ("Model key", state.setup.model_key.trim().to_owned()),
+                    ("Integrations", integration_summary),
+                ];
+                for (k, v) in rows {
+                    ui.label(RichText::new(k).color(pal.text_muted).size(12.0));
+                    ui.label(RichText::new(v).color(pal.text_primary).size(12.0));
+                    ui.end_row();
+                }
+            });
     });
 
     ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        if widgets::action_button(
-            ui,
-            Icon::ChevronLeft,
-            "Back",
-            ButtonTone::Default,
-            true,
-            pal,
-        )
-        .clicked()
-        {
-            state.setup.step = 3;
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if let Some(plan) = state.setup.validated_plan.clone() {
-                let setup_provider =
-                    state
-                        .setup
-                        .selected_provider
-                        .as_ref()
-                        .map(|prov| ProviderOptions {
-                            plugin: prov.clone(),
-                            target: state.setup.effective_provider_target(),
-                            config: None,
-                            relay_url: format!("http://127.0.0.1:{}/v1", state.port),
-                            mcp_role: None,
-                            plugins_dir: None,
-                            installation_dir: None,
-                            modelrelay_exe: None,
-                        });
-                if widgets::action_button(
-                    ui,
-                    Icon::Check,
-                    "Apply Setup",
-                    ButtonTone::Primary,
-                    state.pending.is_none(),
-                    pal,
-                )
-                .clicked()
+
+    // Card 2: Profiles & Routes Table
+    widgets::card(ui, pal, |ui| {
+        ui.label(
+            RichText::new("Profiles & Routes")
+                .color(pal.text_primary)
+                .strong()
+                .size(14.5),
+        );
+        ui.add_space(8.0);
+        widgets::table_frame(ui, pal, |ui, full_w| {
+            let weights = [0.20, 0.20, 0.16, 0.14, 0.15, 0.15];
+            widgets::table_row_frame(ui, full_w, true, false, pal, |ui, inner_w| {
+                let cols = widgets::table_column_widths(inner_w, 10.0, &weights);
+                for (idx, hdr) in [
+                    "Route",
+                    "Profile",
+                    "Context",
+                    "Max Parallel",
+                    "Input Limit",
+                    "Output Cap",
+                ]
+                .iter()
+                .enumerate()
                 {
-                    actions.push(UiAction::Enqueue(WorkerCommand::ApplyConfig {
-                        plan,
-                        stop_run_id: None,
-                        start_after_port: None,
-                        for_setup: true,
-                        setup_provider,
-                    }));
+                    widgets::table_cell(ui, cols[idx], |ui| {
+                        ui.label(
+                            RichText::new(*hdr)
+                                .color(pal.text_muted)
+                                .strong()
+                                .size(12.0),
+                        );
+                    });
                 }
+            });
+            for (row_idx, route) in state.setup.routes.iter().enumerate() {
+                let prof = state.setup.profiles.iter().find(|p| p.id == route.profile);
+                widgets::table_row_frame(
+                    ui,
+                    full_w,
+                    false,
+                    row_idx % 2 == 1,
+                    pal,
+                    |ui, inner_w| {
+                        let cols = widgets::table_column_widths(inner_w, 10.0, &weights);
+                        widgets::table_cell(ui, cols[0], |ui| {
+                            ui.label(RichText::new(&route.id).monospace().strong().size(12.0));
+                        });
+                        widgets::table_cell(ui, cols[1], |ui| {
+                            ui.label(RichText::new(&route.profile).monospace().size(12.0));
+                        });
+                        widgets::table_cell(ui, cols[2], |ui| {
+                            ui.label(
+                                RichText::new(
+                                    prof.map(|p| p.context.to_string())
+                                        .unwrap_or_else(|| "-".into()),
+                                )
+                                .monospace()
+                                .size(12.0),
+                            );
+                        });
+                        widgets::table_cell(ui, cols[3], |ui| {
+                            ui.label(
+                                RichText::new(
+                                    prof.map(|p| p.max_parallel.to_string())
+                                        .unwrap_or_else(|| "-".into()),
+                                )
+                                .monospace()
+                                .size(12.0),
+                            );
+                        });
+                        widgets::table_cell(ui, cols[4], |ui| {
+                            ui.label(
+                                RichText::new(
+                                    route
+                                        .input_limit
+                                        .map(|v| v.to_string())
+                                        .unwrap_or_else(|| "default".into()),
+                                )
+                                .monospace()
+                                .color(pal.text_secondary)
+                                .size(12.0),
+                            );
+                        });
+                        widgets::table_cell(ui, cols[5], |ui| {
+                            ui.label(
+                                RichText::new(route.output_cap.to_string())
+                                    .monospace()
+                                    .size(12.0),
+                            );
+                        });
+                    },
+                );
             }
         });
+
+        if let Some(ref plan) = state.setup.validated_plan {
+            ui.add_space(10.0);
+            let hdr_text = format!(
+                "Inspect raw relay.json & checksum ({}…)",
+                &plan.proposed_relay.sha256[..16]
+            );
+            egui::CollapsingHeader::new(RichText::new(hdr_text).color(pal.text_muted).size(11.5))
+                .default_open(state.setup.show_raw_review_json)
+                .show(ui, |ui| {
+                    let mut text = plan.proposed_relay.text.clone();
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text)
+                            .code_editor()
+                            .desired_rows(10)
+                            .desired_width(ui.available_width()),
+                    );
+                });
+        }
+
+        if let Some((ok, ref msg)) = state.setup.result_msg {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(msg)
+                    .color(if ok { pal.running } else { pal.error })
+                    .size(12.0),
+            );
+        }
     });
 }

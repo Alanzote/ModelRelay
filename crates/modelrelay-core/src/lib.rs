@@ -12,7 +12,10 @@ mod recovery;
 mod scheduler;
 pub mod version;
 use config::{Config, Plugin, registry_all, registry_from_dir};
-pub use config::{Role, Route, executable_hash, sha256};
+pub use config::{
+    DesktopVerifyMode, MAX_EXECUTABLE_BYTES, Role, Route, executable_hash, sha256,
+    verify_authenticode,
+};
 pub use control::CancelMode;
 use ipc::Session;
 pub use modelrelay_plugin_sdk::backend::Residency;

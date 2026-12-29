@@ -57,6 +57,10 @@ pub fn render_main_window(
                 widgets::status_pill(ui, &summary.label, pill_color, true, &pal);
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if state.setup.active {
+                        widgets::status_pill(ui, "Setup Mode", pal.accent, false, &pal);
+                        return;
+                    }
                     if widgets::action_button(
                         ui,
                         Icon::Restart,
@@ -295,7 +299,7 @@ pub fn render_main_window(
     }
 
     let is_chrome_tab =
-        !state.setup.active && matches!(state.active_tab, Tab::Settings | Tab::Benchmarks);
+        state.setup.active || matches!(state.active_tab, Tab::Settings | Tab::Benchmarks);
     let central_margin = if is_chrome_tab {
         Margin::ZERO
     } else {
@@ -309,6 +313,10 @@ pub fn render_main_window(
                 .inner_margin(central_margin),
         )
         .show(ctx, |ui| {
+            if state.setup.active {
+                setup::render_setup_wizard(ctx, ui, state, &pal, picker, &mut out.actions);
+                return;
+            }
             if is_chrome_tab {
                 match state.active_tab {
                     Tab::Settings => {
@@ -337,22 +345,16 @@ pub fn render_main_window(
                 }
                 return;
             }
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if state.setup.active {
-                    setup::render_setup_wizard(ctx, ui, state, &pal, picker, &mut out.actions);
-                    return;
+            egui::ScrollArea::vertical().show(ui, |ui| match state.active_tab {
+                Tab::Overview => {
+                    overview::render_overview(ctx, ui, state, &pal, &mut out.actions);
                 }
-                match state.active_tab {
-                    Tab::Overview => {
-                        overview::render_overview(ctx, ui, state, &pal, &mut out.actions);
-                    }
-                    Tab::Projects => {
-                        projects::render_projects(ui, state, &pal, picker, &mut out.actions);
-                    }
-                    Tab::Settings | Tab::Benchmarks => unreachable!(),
-                    Tab::Diagnostics => {
-                        diagnostics::render_diagnostics(ui, state, &pal, picker, &mut out.actions);
-                    }
+                Tab::Projects => {
+                    projects::render_projects(ui, state, &pal, picker, &mut out.actions);
+                }
+                Tab::Settings | Tab::Benchmarks => unreachable!(),
+                Tab::Diagnostics => {
+                    diagnostics::render_diagnostics(ui, state, &pal, picker, &mut out.actions);
                 }
             });
         });

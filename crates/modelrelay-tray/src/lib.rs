@@ -47,7 +47,7 @@ use winit::{
 };
 
 #[cfg(windows)]
-use winit::platform::windows::WindowAttributesExtWindows;
+use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
 
 /// Grace period after popover reveal where transient focus loss (such as the Windows 11
 /// taskbar overflow flyout closing and restoring focus to the prior window) re-asserts
@@ -583,6 +583,12 @@ impl<T: PlatformTray, P: FilePicker> TrayHostApp<T, P> {
             self.last_poll = Instant::now();
             if self.state.pending.is_none() {
                 self.send_worker(WorkerCommand::Inspect);
+                if self.state.main_visible
+                    && !self.state.setup.active
+                    && self.state.active_tab == modelrelay_ui::Tab::Overview
+                {
+                    self.send_worker(WorkerCommand::LoadOverviewExtras);
+                }
             }
         }
     }
@@ -732,10 +738,25 @@ impl<T: PlatformTray, P: FilePicker> TrayHostApp<T, P> {
         if self.state.main_visible {
             if self.main_win.is_none() {
                 let [w, h] = self.state.prefs.effective_window_size();
-                let attrs = WindowAttributes::default()
+                #[allow(unused_mut)]
+                let mut attrs = WindowAttributes::default()
                     .with_title("ModelRelay")
                     .with_inner_size(LogicalSize::new(w, h))
                     .with_min_inner_size(LogicalSize::new(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]));
+                #[cfg(windows)]
+                {
+                    let small_icon =
+                        winit::window::Icon::from_resource(1, Some(PhysicalSize::new(16, 16)))
+                            .ok()
+                            .or_else(|| winit::window::Icon::from_resource(1, None).ok());
+                    let big_icon =
+                        winit::window::Icon::from_resource(1, Some(PhysicalSize::new(32, 32)))
+                            .ok()
+                            .or_else(|| winit::window::Icon::from_resource(1, None).ok());
+                    attrs = attrs
+                        .with_window_icon(small_icon)
+                        .with_taskbar_icon(big_icon);
+                }
                 match GlEguiWindow::create(
                     event_loop,
                     attrs,
