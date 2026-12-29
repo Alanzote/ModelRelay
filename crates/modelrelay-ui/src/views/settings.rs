@@ -434,7 +434,9 @@ fn render_relay_profiles(
                         }
                     }
                 });
-        } else if let Some((ok, ref msg)) = state.settings.discovery_msg {
+        } else if state.settings.discovered_models.is_empty()
+            && let Some((ok, ref msg)) = state.settings.discovery_msg
+        {
             ui.add_space(6.0);
             ui.label(
                 RichText::new(msg)
@@ -540,6 +542,17 @@ fn render_relay_profiles(
                             state.settings.dirty = true;
                         }
                     });
+                    if !state.settings.discovery_busy
+                        && !state.settings.discovery_unreachable
+                        && let Some((ok, ref msg)) = state.settings.discovery_msg
+                    {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(msg)
+                                .color(if ok { pal.running } else { pal.error })
+                                .size(12.0),
+                        );
+                    }
                 });
         }
 
