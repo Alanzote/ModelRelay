@@ -1,25 +1,27 @@
 # ModelRelay status
 
-## Tray Companion Polish, Setup/Settings Discovery & Login Companion Sign-In Verification (`2442652`..`52d7087`) | 2026-12-29
+## Tray Companion Polish, Setup/Settings Discovery & Login Companion Sign-In Verification (`2442652`..`2c51188`) | 2026-12-29
 
-Completed iterative UI/UX refinements across **Overview**, **Plugins & Pins**, **Setup Wizard**, **Settings → Models**, and the **T3 Code** guided MCP integration, deployed updated `modelrelay-tray.exe` (`4137DD59...`) and `plugins/t3-code/t3-code.exe` (`5D5EDFD4...`) to `local/operator/`, and recorded user-reported real Windows sign-out/sign-in verification of the **Login Companion (`D03`)**:
+Completed iterative UI/UX refinements across **Overview**, **Projects**, **Diagnostics**, **Benchmarks**, **Plugins & Pins**, **Setup Wizard**, **Settings → Models**, and the **T3 Code** guided MCP integration, deployed updated `modelrelay-tray.exe` (`9F461D8C...`) and `plugins/t3-code/t3-code.exe` (`5D5EDFD4...`) to `local/operator/`, and recorded user-reported interactive UI and real Windows sign-out/sign-in **Login Companion (`D03`)** verification:
 
-- **Plugins & Pins, Authenticode default & streamlined Overview (`2442652`):**
-  - Aligned Plugins & Pins card headers cleanly on a single flush-left row with truncation, fixed plugin footer vertical expansion (`ui.horizontal`), defaulted Windows local desktop supervision + `Auto-Detect` on signed executables to `DesktopVerifyMode::Authenticode`, and consolidated Overview into a unified `Relay Status` card (showing `-` when stopped, disabling diagnostic actions when off, and dropping redundant navigation/status clutter).
+- **Plugins & Pins, Authenticode default & streamlined Overview (`2442652`, `c723048`):**
+  - Aligned Plugins & Pins card headers cleanly on a single flush-left row with truncation, fixed plugin footer vertical expansion (`ui.horizontal`), flattened Plugins & Pins to match the **Projects** card list directly (removing the redundant outer category box), defaulted Windows local desktop supervision + `Auto-Detect` on signed executables to `DesktopVerifyMode::Authenticode`, and consolidated Overview into a unified `Relay Status` card (showing `-` when stopped, disabling diagnostic actions when off, and dropping redundant navigation/status clutter).
+- **Static pinned headers, scrolling & pixel-aligned footers (`c723048`, `2c51188`):**
+  - Promoted `Projects` and `Diagnostics` to pinned `TopBottomPanel::top` headers above independent `CentralPanel` vertical scroll areas (matching `Settings` and `Benchmarks`).
+  - Replaced `mr_nav_rail`'s 4-sided stroke with a single right-edge divider so the nav rail footer aligns pixel-for-pixel with `Settings`, `Benchmarks`, and `Setup` footers across the window.
 - **Setup Wizard layout, auto-validation, guided MCP confirmation & split Review cards (`437ebdf`):**
   - Replaced Step 2's wrapped profile inputs with a Settings-styled `table_frame` (`Profile`, `Context`, `Max Parallel`, `Switch Grace`), removed the manual `Validate Profiles` button in favor of automatic validation on `Next: Integrations`, added an amber required-confirmation callout for guided shared MCP hosts on Step 3, and split Step 4 into four tab-matched cards (**`Backend & Plugins`**, **`Models & Profiles`**, **`Integrations`**, and standalone **`Raw Configuration & Checksum`**).
 - **T3 Code guided MCP steps & opt-in backend launch for offline discovery (`3785dde`):**
   - Expanded the Guided Integration Setup modal (`ModalSize::Wide`, `260..=560px` body, 8-row JSON preview), dropped the redundant Step 3 and duplicate modal subtitle, and replaced the `mr_status` verify hint in [`plugins/t3-code/src/main.rs`](plugins/t3-code/src/main.rs) with zero-token connection guidance.
   - Added fail-closed [`modelrelay_core::live::ensure_desktop_ready_for_discovery`](crates/modelrelay-core/src/live.rs) and an amber offline notice with an explicit opt-in **`Launch Backend & Discover`** button when `Discover Models` cannot reach a configured loopback backend (leaving the app running without loading any model or taking a relay lock).
-- **Settings → Models discovery & simplified Setup Step 2 (`52d7087`):**
-  - Shared `DiscoverModels` and `LaunchBackendAndDiscover` with **Settings → Relay & Profiles → Models** (`Discover Models` button, offline notice + opt-in launch, and `ADD FROM DISCOVERED LOCAL MODELS` picker).
+- **Settings → Models discovery & simplified Setup Step 2 (`52d7087`, `2c01987`):**
+  - Shared `DiscoverModels` and `LaunchBackendAndDiscover` with **Settings → Relay & Profiles → Models** (`Discover Models` button, offline notice + opt-in launch, and `ADD FROM DISCOVERED LOCAL MODELS` picker with discovery status neatly inside the box).
   - Simplified Setup Step 2 to show only the discovered-model selector once models are discovered (removing the duplicate editable `MODEL KEY` box) and fixed the initial setup model ID to `baseline` (editable later in Settings).
 - **Directly measured verification:**
   - `cargo fmt --check`, strict `cargo clippy --locked --offline --all-targets -- -D warnings`, `modelrelay-ui` (`13/13` unit incl. `ui_crate_contains_zero_vendor_hardcoding` + `8/8` `headless_ui`), `plugins/t3-code` (`6/6`), `python tests/offline/skills_cli.py` (`17/17`), `.\local\operator\modelrelay.exe plugins` (`3/3` approved), `.\local\operator\modelrelay.exe integration plan t3-code`, and `./tests/offline/windows_resources.ps1 -Directory local/operator` all PASS.
 - **User-reported live verification (`2026-12-29`):**
-  - **Login Companion (`D03`) real Windows sign-out / sign-in test: PASS** (closes the remaining pending logon observation from `D03`).
-- **NOT RUN:**
-  - Interactive visual spot-check of the latest `52d7087` tray build (`local/operator/modelrelay-tray.exe`) after restarting the running tray instance.
+  - **Login Companion (`D03`) real Windows sign-out / sign-in test: PASS.**
+  - **Interactive desktop walkthrough of deployed `local/operator/modelrelay-tray.exe` (`2c51188`): PASS.**
 
 ## Tray Companion UX Overhaul, Opt-In Authenticode Desktop Verification & 3-Tier Starter Presets — Verified & Deployed (`8448272`) | 2026-12-28
 
