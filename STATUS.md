@@ -8,10 +8,11 @@ Completed full documentation reorganization ([`README.md`](README.md), [`docs/RE
   - Zero-GUI CLI dependency check, `./tools/version.ps1 -Check`, `./tests/offline/windows_resources.ps1`, and all **14** offline Python suites (**109/109**) passed.
   - **`tests/opencode/opencode_compat.py` (`3/3`, `11.4 s`):** `test_catalog_and_native_read`, `test_project_override_and_skill`, and `test_restricted_session_rejects_unadvertised_read` passed against real standalone `opencode v2.6.7` in an isolated temporary `HOME`/`APPDATA`.
   - **`tests/opencode/opencode_roles.py` (`6/6`, `43.5 s`):** `test_image_attachment_and_native_read`, `test_long_session_and_native_compaction`, `test_missing_or_wrong_tool_receipt`, `test_oversize_error_visible_in_opencode`, `test_research_skill_delivery_stays_on_architect`, and `test_skill_bodies_through_proxy` passed against real `opencode v2.6.7` through the compiled ModelRelay proxy.
-- **NOT RUN (requires job-free interactive Windows desktop session — agent shell runs inside a restrictive Windows Job Object, `IsProcessInJob=1`, breakaway denied):**
-  - `./tools/test.ps1 -SkipBuild -Desktop -Tray -Lifetime` (must run from a normal desktop PowerShell/Windows Terminal outside restrictive launcher jobs).
-  - Interactive visual walkthrough of deployed `local/operator/modelrelay-tray.exe` (`0.1.0+g3384b0e`).
-  - Real Windows sign-out / sign-in logon observation for `D03` Login Companion (`HKCU\...\Run\ModelRelay` + Windows Settings → Apps → Startup).
+- **User-reported job-free Windows desktop & interactive Tray verification (`2026-12-28`):**
+  - Full `./tools/test.ps1 -SkipBuild -Desktop -Tray -Lifetime` passed after fixing `scaled_binary` in [`tests/desktop/operator_deadlines.py`](tests/desktop/operator_deadlines.py) (`partition("#[cfg(test)]\nmod deadline_tests")` + exact occurrence count `2` for `Duration::from_secs(3600)` following `http_cancel`).
+  - Interactive Tray UI walkthrough passed across all tabs and modals, surfacing two layout polish items on **Settings → Plugins & Pins** cards (baseline offset on inline monospace `id · vX.Y.Z` vs. proportional title/author, and narrow-width clipping of `author` by right-aligned status/`Revoke…` controls). Fixed in [`crates/modelrelay-ui/src/views/settings.rs`](crates/modelrelay-ui/src/views/settings.rs) by allocating right-aligned controls first with a bounded/truncated left title + type pill on Row 1 and moving `id · vX.Y.Z · by author` onto a dedicated uniform-font (`11.5` proportional `LayoutJob`) wrapped metadata sub-line on Row 2 (verified offline: `cargo fmt --check`, strict `clippy -D warnings`, `modelrelay-ui` `13/13` unit + `6/6` `headless_ui`).
+- **IN PROGRESS / PENDING:**
+  - Real Windows sign-out / sign-in logon observation for `D03` Login Companion (`HKCU\...\Run\ModelRelay` + Windows Settings → Apps → Startup) and optional `local/operator/modelrelay-tray.exe` refresh to pick up the `Plugins & Pins` card layout fix.
 
 ## Plugin Metadata, User-Friendly Capabilities Display & `modelrelay plugins` CLI (`3384b0e`) | 2026-12-28
 

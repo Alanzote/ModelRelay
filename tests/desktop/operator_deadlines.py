@@ -20,12 +20,18 @@ def scaled_binary(root):
     copy_operator_sources(root)
     isolate_control(root)
     source = root / "crates/modelrelay-core/src/proxy.rs"
-    text, marker, tests = source.read_text(encoding="utf8").partition("#[cfg(test)]")
+    text, marker, tests = source.read_text(encoding="utf8").partition("#[cfg(test)]\nmod deadline_tests")
+    assert marker, "missing deadline_tests section"
     # Fail on policy changes. No run-time timeout override in the shipped binary.
-    for seconds, millis in (("30 * 60", 2000), ("300", 900), ("600", 1300),
-                            ("120", 600), ("3600", 3500)):
+    for seconds, millis, expected_count in (
+        ("30 * 60", 2000, 1),
+        ("300", 900, 1),
+        ("600", 1300, 1),
+        ("120", 600, 1),
+        ("3600", 3500, 2),
+    ):
         token = f"Duration::from_secs({seconds})"
-        assert text.count(token) == 1, token
+        assert text.count(token) == expected_count, (token, text.count(token))
         text = text.replace(token, f"Duration::from_millis({millis})")
     source.write_bytes((text + marker + tests).encode())
     target = Path("target/deadline-acceptance").resolve()

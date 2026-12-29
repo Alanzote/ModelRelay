@@ -2596,41 +2596,13 @@ fn render_plugins_pins(
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
 
-                        // Header row: Display Name + Type pill + ID/version/author on left; status + action on right.
-                        widgets::header_row(ui, |ui| {
-                            ui.label(
-                                RichText::new(p.display_title())
-                                    .color(pal.text_primary)
-                                    .strong()
-                                    .size(13.5),
-                            );
-                            if let Some(kind) = p.kind.as_deref().or(p.pinned_kind.as_deref()) {
-                                widgets::plugin_kind_pill(ui, kind, pal);
-                            }
-                            let mut meta_parts = Vec::new();
-                            if p.display_name.as_deref().is_some_and(|n| n != p.id) {
-                                meta_parts.push(p.id.clone());
-                            }
-                            if let Some(ref ver) = p.version {
-                                meta_parts.push(format!("v{ver}"));
-                            }
-                            if !meta_parts.is_empty() {
-                                ui.label(
-                                    RichText::new(meta_parts.join(" · "))
-                                        .monospace()
-                                        .color(pal.text_muted)
-                                        .size(11.5),
-                                );
-                            }
-                            if let Some(ref author) = p.author {
-                                ui.label(
-                                    RichText::new(format!("by {author}"))
-                                        .color(pal.text_muted)
-                                        .size(11.5),
-                                );
-                            }
-
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // Header row: status + action pinned right; Display Name + Type pill bounded left
+                        // so narrow window widths never clip or overlap controls.
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), 28.0),
+                            Layout::right_to_left(Align::Center),
+                            |ui| {
+                                ui.set_min_height(28.0);
                                 match p.status {
                                     PluginPinStatus::Unpinned | PluginPinStatus::HashMismatch => {
                                         let lbl = if p.status == PluginPinStatus::HashMismatch {
@@ -2671,8 +2643,72 @@ fn render_plugins_pins(
                                     PluginPinStatus::InvalidManifest => {}
                                 }
                                 widgets::status_pill(ui, st_lbl, st_col, st_dot, pal);
-                            });
-                        });
+
+                                let left_w = (ui.available_width() - 8.0).max(80.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(left_w, 28.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.set_min_height(28.0);
+                                        ui.set_max_width(left_w);
+                                        let has_kind = p.kind.is_some() || p.pinned_kind.is_some();
+                                        let title_max = if has_kind {
+                                            (left_w - 96.0).max(60.0)
+                                        } else {
+                                            left_w
+                                        };
+                                        ui.scope(|ui| {
+                                            ui.set_max_width(title_max);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(p.display_title())
+                                                        .color(pal.text_primary)
+                                                        .strong()
+                                                        .size(13.5),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                        if let Some(kind) =
+                                            p.kind.as_deref().or(p.pinned_kind.as_deref())
+                                        {
+                                            widgets::plugin_kind_pill(ui, kind, pal);
+                                        }
+                                    },
+                                );
+                            },
+                        );
+
+                        // Dedicated metadata sub-line (ID · version · author) using one uniform
+                        // proportional font so all tokens share identical vertical alignment and
+                        // wrap cleanly without colliding with right-aligned header controls.
+                        let show_id = p.display_name.as_deref().is_some_and(|n| n != p.id);
+                        if show_id || p.version.is_some() || p.author.is_some() {
+                            ui.add_space(2.0);
+                            let mut job = egui::text::LayoutJob::default();
+                            let font = egui::FontId::proportional(11.5);
+                            let fmt_id = egui::TextFormat::simple(font.clone(), pal.text_secondary);
+                            let fmt_muted = egui::TextFormat::simple(font, pal.text_muted);
+                            let mut first = true;
+                            if show_id {
+                                job.append(&p.id, 0.0, fmt_id);
+                                first = false;
+                            }
+                            if let Some(ref ver) = p.version {
+                                if !first {
+                                    job.append(" · ", 0.0, fmt_muted.clone());
+                                }
+                                job.append(&format!("v{ver}"), 0.0, fmt_muted.clone());
+                                first = false;
+                            }
+                            if let Some(ref author) = p.author {
+                                if !first {
+                                    job.append(" · ", 0.0, fmt_muted.clone());
+                                }
+                                job.append(&format!("by {author}"), 0.0, fmt_muted);
+                            }
+                            ui.label(job);
+                        }
 
                         // Description or problem callout.
                         if let Some(ref detail) = p.detail {
