@@ -199,6 +199,7 @@ pub enum SettingsSectionTab {
     BackendDesktop,
     Integrations,
     PluginsPins,
+    AppUpdates,
 }
 
 impl SettingsSectionTab {
@@ -208,6 +209,7 @@ impl SettingsSectionTab {
             Self::BackendDesktop => "Backend & Desktop",
             Self::Integrations => "Integrations",
             Self::PluginsPins => "Plugins & Pins",
+            Self::AppUpdates => "App & Updates",
         }
     }
 }

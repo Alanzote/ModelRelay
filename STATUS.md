@@ -1,5 +1,19 @@
 # ModelRelay status
 
+## Tray UI `Settings → App & Updates` Tab, Layout Fixes & Live `v0.1.0` Self-Update Deployment | 2026-12-29
+
+- **Live `local/operator/` self-update deployment (`v0.1.0` from published GitHub Release):**
+  - Executed real consent-gated `modelrelay.exe update apply --install-dir local/operator` directly against `https://github.com/Alanzote/ModelRelay/releases/tag/v0.1.0` (`release-2026-01` Ed25519 + archive/per-file SHA-256 verified), performing first-time adoption (`update-state/receipt.json` `Tx #1`, `update-state/backups/` 1-step rollback), swapping core + all 3 first-party plugins (`lmstudio`, `opencode`, `t3-code`), and atomically reconciling `plugins/pins.json`, `config/relay.json`, and `config/pins.json`.
+  - Directly measured post-deploy checks: `modelrelay.exe --version` (`modelrelay 0.1.0`, `is_dev_build: false`), `update status --json` (`managed_receipt: true`, `transaction: 1`, `rollback_available: true`), `update check --json` (`availability: "up_to_date"`), `plugins` (`3 installed: 3 approved`), `doctor --port 1249` (`PASS`), `provider status opencode` (`managed`, `Tx 4`), and `tests/offline/windows_resources.ps1 -Directory local/operator` (`PASS`).
+- **Tray UI `Settings → App & Updates` tab & visual fixes ([`crates/modelrelay-ui/src/{state,views/{settings,updates}}.rs`](crates/modelrelay-ui/src/)):**
+  - Added 5th Settings tab `SettingsSectionTab::AppUpdates` (`App & Updates`) placing **Release Updates** at the top and **Login Companion** below (removing both from the bottom of *Backend & Desktop*).
+  - Fixed baseline vertical misalignment on `Installed: v… · Receipt tx #… · … trusted key(s)` via a single `LayoutJob` and enabled explicit `.wrap()` on Release Updates, Login Companion, and Settings header descriptions.
+  - Updated `crates/modelrelay-ui/tests/headless_ui.rs` and `crates/modelrelay-tray/tests/tray_harness.rs` to cover `SettingsSectionTab::AppUpdates`.
+- **Directly measured verification (`rustc 1.101.0`):**
+  - `cargo fmt --all -- --check`, strict `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` (0 warnings), `modelrelay-ui` (`13/13` unit + `9/9` `headless_ui`), `modelrelay-tray --lib` (`1/1`), `python -B tools/version.py check`, `tests/offline/windows_resources.ps1 -Directory local/operator`, and `git diff --check` all passed.
+  - User-reported interactive visual review of deployed `local/operator/modelrelay-tray.exe`: **PASS**.
+  - **NOT RUN in this batch:** Live desktop `tray_harness` / `tray_win32_e2e` (active desktop session steals focus during `POPOVER_BLUR_GRACE`).
+
 ## Public Release `v0.1.0` Published, CI/Release Pipeline Green & Toolchain/CI Optimizations | 2026-12-29
 
 Published **`ModelRelay v0.1.0`** (`65b85e3`, tagged `v0.1.0`, `plugin/lmstudio/v0.1.0`, `plugin/opencode/v0.1.0`, `plugin/t3-code/v0.1.0`) publicly at `https://github.com/Alanzote/ModelRelay/releases/tag/v0.1.0`, verified end-to-end live Ed25519 update discovery against the published GitHub Release, aligned local and CI Rust toolchains on **Rust `1.101.0`** with zero compiler/Clippy warnings on Windows, and optimized CI & Release pipeline wall-clock runtime:

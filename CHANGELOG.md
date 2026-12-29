@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+- **Tray UI — dedicated `Settings → App & Updates` tab:** Grouped **Release Updates** (at the top) and **Login Companion** (directly below) into a dedicated 5th Settings tab (`SettingsSectionTab::AppUpdates`), keeping *Backend & Desktop* focused on backend endpoints, desktop supervision, and disconnect handling.
+- **CI, Release & offline test runner optimizations:** Added `--jobs` parallel execution (LPT-ordered, with global-pipe-scanning suites `benchmark_cli.py` and `update_cli.py` isolated sequentially after simulated-relay suites) and unified `--workspace` build/headless-test invocations in [`tools/test.py`](tools/test.py), scoped `--release` builds in [`tools/package_release.py`](tools/package_release.py) to shipped binaries, shared multi-workspace `Swatinem/rust-cache@v2` caches across [`.github/workflows/ci.yml`](.github/workflows/ci.yml) and [`.github/workflows/release.yml`](.github/workflows/release.yml), and split `release.yml` into parallel `verify` and `package` jobs gated before `sign-and-draft`.
+
+### Fixed
+- **Tray UI `Release Updates` & `Settings` alignment/wrapping:** Unified the `Installed: v… · Receipt tx #… · … trusted key(s)` status strip onto a single `LayoutJob` baseline to eliminate vertical misalignment on the installed version, and enabled explicit text wrapping (`egui::Label::wrap`) on the Release Updates, Login Companion, and Settings header subtitles so long descriptions no longer clip at the right edge.
+
 ## [0.1.0] — 2026-12-29
 
 First public pre-1.0 release consolidating the dual-licensed Rust workspace (`modelrelay.exe` CLI + `modelrelay mcp` stdio server + standalone `modelrelay-tray.exe` `egui` companion), independently compiled out-of-process first-party plugins (`lmstudio-backend`, `opencode-provider`, `t3-code`), same-profile concurrency (`max_parallel`), worktree-isolated parallel writers, extensible two-layer `.modelrelay/project.json` project settings, structured JSONL operator logs, opt-in local diagnostics, hardware-agnostic benchmarks, optional login companion, and consent-gated GitHub Release updates.

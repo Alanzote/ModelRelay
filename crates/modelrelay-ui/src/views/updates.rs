@@ -12,14 +12,13 @@ use modelrelay_core::{
 };
 use modelrelay_ops::update::UpdateAvailability;
 
-/// Render the Updates policy & action card inside Settings -> Backend & Desktop.
+/// Render the Updates policy & action card inside Settings -> App & Updates.
 pub fn render_updates_card(
     ui: &mut Ui,
     state: &mut AppState,
     pal: &Palette,
     actions: &mut Vec<UiAction>,
 ) {
-    ui.add_space(12.0);
     widgets::card(ui, pal, |ui| {
         let status = state.updates.status.as_ref();
         let avail_ver = state.updates.available_update_version().map(str::to_owned);
@@ -46,12 +45,15 @@ pub fn render_updates_card(
             ui.add_space(6.0);
             widgets::status_pill(ui, &pill_owned, pill_color, false, pal);
         });
-        ui.label(
-            RichText::new(
-                "Checks are manual by default (zero unsolicited network traffic). Downloads and installs always verify Ed25519 signatures and SHA-256 digests and require explicit confirmation.",
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Checks are manual by default (zero unsolicited network traffic). Downloads and installs always verify Ed25519 signatures and SHA-256 digests and require explicit confirmation.",
+                )
+                .color(pal.text_muted)
+                .size(12.0),
             )
-            .color(pal.text_muted)
-            .size(12.0),
+            .wrap(),
         );
 
         ui.add_space(10.0);
@@ -62,34 +64,33 @@ pub fn render_updates_card(
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Installed:").color(pal.text_muted).size(12.0));
-                    ui.label(
-                        RichText::new(format!("v{}", modelrelay_core::version::BUILD_VERSION))
-                            .monospace()
-                            .color(pal.text_primary)
-                            .size(12.0),
+                let mut job = egui::text::LayoutJob::default();
+                let font = egui::FontId::proportional(12.0);
+                let fmt_muted = egui::TextFormat::simple(font.clone(), pal.text_muted);
+                let fmt_primary = egui::TextFormat::simple(font.clone(), pal.text_primary);
+                let fmt_secondary = egui::TextFormat::simple(font, pal.text_secondary);
+                job.append("Installed: ", 0.0, fmt_muted.clone());
+                job.append(
+                    &format!("v{}", modelrelay_core::version::BUILD_VERSION),
+                    0.0,
+                    fmt_primary,
+                );
+                if let Some(st) = status {
+                    let receipt_lbl = if st.managed_receipt {
+                        format!("Receipt tx #{}", st.transaction)
+                    } else {
+                        "First-time adoption ready".to_owned()
+                    };
+                    job.append("  ·  ", 0.0, fmt_muted.clone());
+                    job.append(&receipt_lbl, 0.0, fmt_secondary.clone());
+                    job.append("  ·  ", 0.0, fmt_muted);
+                    job.append(
+                        &format!("{} trusted key(s)", st.trusted_keys_configured),
+                        0.0,
+                        fmt_secondary,
                     );
-                    if let Some(st) = status {
-                        ui.label(RichText::new("·").color(pal.text_muted).size(12.0));
-                        let receipt_lbl = if st.managed_receipt {
-                            format!("Receipt tx #{}", st.transaction)
-                        } else {
-                            "First-time adoption ready".to_owned()
-                        };
-                        ui.label(
-                            RichText::new(receipt_lbl)
-                                .color(pal.text_secondary)
-                                .size(12.0),
-                        );
-                        ui.label(RichText::new("·").color(pal.text_muted).size(12.0));
-                        ui.label(
-                            RichText::new(format!("{} trusted key(s)", st.trusted_keys_configured))
-                                .color(pal.text_secondary)
-                                .size(12.0),
-                        );
-                    }
-                });
+                }
+                ui.add(egui::Label::new(job).wrap());
             });
 
         ui.add_space(10.0);
@@ -136,10 +137,13 @@ pub fn render_updates_card(
 
         if let Some((ok, ref msg)) = state.updates.msg {
             ui.add_space(8.0);
-            ui.label(
-                RichText::new(msg)
-                    .color(if ok { pal.running } else { pal.error })
-                    .size(12.0),
+            ui.add(
+                egui::Label::new(
+                    RichText::new(msg)
+                        .color(if ok { pal.running } else { pal.error })
+                        .size(12.0),
+                )
+                .wrap(),
             );
         }
 

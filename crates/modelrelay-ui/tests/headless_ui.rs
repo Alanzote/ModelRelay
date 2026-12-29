@@ -330,6 +330,7 @@ fn headless_egui_renders_popover_all_tabs_and_all_setup_steps_without_panic() {
         SettingsSectionTab::BackendDesktop,
         SettingsSectionTab::Integrations,
         SettingsSectionTab::PluginsPins,
+        SettingsSectionTab::AppUpdates,
     ] {
         state.settings.section = sec;
         run_headless_frame(&ctx, &mut state);
@@ -841,7 +842,7 @@ fn login_companion_settings_card_and_modal_render_across_states() {
 
     let mut state = AppState::new(PathBuf::from("."), None, UiPrefs::default(), true);
     state.active_tab = Tab::Settings;
-    state.settings.section = SettingsSectionTab::BackendDesktop;
+    state.settings.section = SettingsSectionTab::AppUpdates;
     state.main_visible = true;
 
     let ctx = egui::Context::default();
@@ -1599,7 +1600,7 @@ fn headless_update_surfaces_and_modals_render_cleanly() {
         let _ = render_popover(ctx, &state, true);
     });
     state.active_tab = Tab::Settings;
-    state.settings.section = SettingsSectionTab::BackendDesktop;
+    state.settings.section = SettingsSectionTab::AppUpdates;
     run_headless_frame(&ctx, &mut state);
 
     // Update Modal with plan + progress bar renders cleanly.

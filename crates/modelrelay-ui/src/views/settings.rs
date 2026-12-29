@@ -111,12 +111,15 @@ pub fn render_settings(
                     }
                 });
             });
-            ui.label(
-                RichText::new(
-                    "Manage appearance, hardware profiles, backend connection, integrations, and approved plugins.",
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Manage appearance, hardware profiles, backend connection, integrations, plugins, and app updates.",
+                    )
+                    .color(pal.text_muted)
+                    .size(12.0),
                 )
-                .color(pal.text_muted)
-                .size(12.0),
+                .wrap(),
             );
 
             ui.add_space(10.0);
@@ -127,6 +130,7 @@ pub fn render_settings(
                     (SettingsSectionTab::BackendDesktop, Icon::Server),
                     (SettingsSectionTab::Integrations, Icon::Plug),
                     (SettingsSectionTab::PluginsPins, Icon::Shield),
+                    (SettingsSectionTab::AppUpdates, Icon::Update),
                 ] {
                     if widgets::underline_tab(
                         ui,
@@ -210,6 +214,9 @@ pub fn render_settings(
                                 }
                                 SettingsSectionTab::PluginsPins => {
                                     render_plugins_pins(ui, state, pal, actions);
+                                }
+                                SettingsSectionTab::AppUpdates => {
+                                    render_app_updates(ui, state, pal, actions);
                                 }
                             }
                         });
@@ -2011,7 +2018,15 @@ fn render_backend_desktop(
                 });
         }
     });
+}
 
+fn render_app_updates(
+    ui: &mut Ui,
+    state: &mut AppState,
+    pal: &Palette,
+    actions: &mut Vec<UiAction>,
+) {
+    crate::views::updates::render_updates_card(ui, state, pal, actions);
     ui.add_space(12.0);
     render_login_companion_card(ui, state, pal, actions);
 }
@@ -2067,12 +2082,15 @@ fn render_login_companion_card(
                 }
             });
         });
-        ui.label(
-            RichText::new(
-                "Optionally launch the sleeping tray companion when you sign in (per-user, reversible, zero admin elevation, never auto-loads a model).",
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Optionally launch the sleeping tray companion when you sign in (per-user, reversible, zero admin elevation, never auto-loads a model).",
+                )
+                .color(pal.text_muted)
+                .size(12.0),
             )
-            .color(pal.text_muted)
-            .size(12.0),
+            .wrap(),
         );
 
         if let Some((ok, ref msg)) = state.settings.autostart.msg {
@@ -2364,8 +2382,6 @@ fn render_login_companion_card(
             }
         });
     });
-
-    crate::views::updates::render_updates_card(ui, state, pal, actions);
 }
 
 fn render_integrations(

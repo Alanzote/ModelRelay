@@ -336,6 +336,7 @@ impl HarnessHook<MockTray, MockPicker> for ScriptedHarness {
                         SettingsSectionTab::BackendDesktop,
                         SettingsSectionTab::Integrations,
                         SettingsSectionTab::PluginsPins,
+                        SettingsSectionTab::AppUpdates,
                     ] {
                         host.state.settings.section = sec;
                         win.render(|ctx, dark| {
