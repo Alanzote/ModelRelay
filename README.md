@@ -16,6 +16,38 @@ It manages single-GPU hardware profiles cleanly without replacing your inference
 - **Typed stdio MCP server & pluggable role skills (`modelrelay mcp`, `modelrelay skills`, `modelrelay project`):** Exposes a static 7-tool JSON-RPC 2.0 MCP surface (`mr_status`, `mr_plan`, `mr_activate_wave`, `mr_submit`, `mr_settle`, `mr_review`, `mr_close`) with worktree-isolated parallel writers, file-operation `amend_scope`, two-layer `.modelrelay/project.json` settings, and transactional skill installation guarded against active batches.
 - **Content-free diagnostics & hardware-agnostic benchmarks:** Opt-in local diagnostics (`modelrelay diagnostics`) with native Windows NVML/CPU/RAM sampling and offline reports, plus `modelrelay benchmark` (`discover`, `verify`, `prefill`, `sweep`, `switch`, `agentic`, `compare`, `promote`) with VRAM/WDDM `spill_risk` guardrails.
 
+## Screenshots
+
+<table>
+  <tr>
+    <td width="73%" valign="top">
+      <a href="docs/assets/overview.png"><img src="docs/assets/overview.png" alt="ModelRelay Overview — live relay status, GPU telemetry, and configured routes" /></a>
+      <br />
+      <sub><b>Overview:</b> Live relay status, Doctor health badge, native GPU/VRAM telemetry, and configured routes &amp; parallel slot limits.</sub>
+    </td>
+    <td width="27%" valign="top">
+      <a href="docs/assets/popover.png"><img src="docs/assets/popover.png" alt="ModelRelay Tray Popover — compact status and start/stop controls" /></a>
+      <br />
+      <sub><b>Tray Popover:</b> Sleeping, zero-idle-redraw system tray menu with live profile status and one-click lifecycle controls.</sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/setup-wizard.png"><img src="docs/assets/setup-wizard.png" alt="ModelRelay Initial Setup Wizard — model discovery and GPU-tier starter profiles" /></a>
+      <br />
+      <sub><b>Initial Setup Wizard:</b> Guided 4-step setup with plugin SHA-256 approval, model discovery, and GPU-VRAM-aware starter profiles.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/benchmarks.png"><img src="docs/assets/benchmarks.png" alt="ModelRelay Benchmarks — sweep candidate ranking and VRAM spill guardrails" /></a>
+      <br />
+      <sub><b>Benchmarks &amp; Spill Guardrails:</b> Multi-objective sweep ranking with automatic VRAM <code>Spill Risk</code> detection and transactional promotion.</sub>
+    </td>
+  </tr>
+</table>
+
 ## Safety & Design Principles
 
 - **Loopback only by default:** Proxy listens strictly on `127.0.0.1` (default port `1236`). Non-loopback backend endpoints require explicit `allow_remote_backend: true` opt-in with pinned `IP:port`.
