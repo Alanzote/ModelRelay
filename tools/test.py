@@ -44,23 +44,29 @@ CARGO_SUITES: Tuple[Tuple[str, str], ...] = (
     ("Cargo.toml", "target"),
 )
 
+# Parallel-safe offline suites (isolated temp dirs, ephemeral loopback ports, no global pipe scans).
 # Ordered longest-first (LPT) so parallel workers minimize tail latency.
-OFFLINE_SUITES: Tuple[str, ...] = (
+PARALLEL_OFFLINE_SUITES: Tuple[str, ...] = (
     "tests/offline/worktree_acceptance.py",
     "tests/offline/provider_and_mcp_acceptance.py",
     "tests/offline/mcp_contract.py",
     "tests/offline/skills_cli.py",
-    "tests/offline/update_cli.py",
     "tests/offline/simulation.py",
     "tests/offline/native_inspection.py",
     "tests/offline/supervised.py",
     "tests/offline/native_routing.py",
     "tests/offline/cold_catalog.py",
     "tests/offline/migrate_agent_v3_store_test.py",
-    "tests/offline/benchmark_cli.py",
     "tests/offline/diagnostics.py",
     "tests/offline/autostart_cli.py",
     "tests/offline/http_cancel.py",
+)
+
+# Suites whose preflight/apply inspects the global ModelRelay control named-pipe namespace
+# and therefore must not overlap with simulated-relay suites.
+EXCLUSIVE_OFFLINE_SUITES: Tuple[str, ...] = (
+    "tests/offline/benchmark_cli.py",
+    "tests/offline/update_cli.py",
 )
 
 FORBIDDEN_CLI_CRATES: Tuple[str, ...] = (
@@ -240,7 +246,9 @@ def main(argv: List[str] | None = None) -> int:
 
     run_windows_resources()
 
-    invoke_offline_suites(OFFLINE_SUITES, max(1, args.jobs))
+    invoke_offline_suites(PARALLEL_OFFLINE_SUITES, max(1, args.jobs))
+    for suite in EXCLUSIVE_OFFLINE_SUITES:
+        invoke_python_suite(suite)
 
     if args.opencode:
         invoke_python_suite("tests/opencode/opencode_compat.py")
