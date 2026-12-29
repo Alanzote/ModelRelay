@@ -19,6 +19,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import platform
 import re
 import shutil
@@ -57,13 +58,20 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def run_cmd(cmd: Sequence[str], *, cwd: Path = REPO_ROOT, capture: bool = False) -> subprocess.CompletedProcess:
+def run_cmd(
+    cmd: Sequence[str],
+    *,
+    cwd: Path = REPO_ROOT,
+    capture: bool = False,
+    env: Dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
     proc = subprocess.run(
         list(cmd),
         cwd=cwd,
         capture_output=capture,
         text=True,
         check=False,
+        env=env,
     )
     if proc.returncode != 0:
         if capture:
@@ -126,11 +134,16 @@ def verify_windows_resources(directory: Path) -> None:
     shell = shutil.which("powershell") or shutil.which("pwsh")
     if not shell:
         raise SystemExit("powershell/pwsh required for windows_resources.ps1")
-    run_cmd([
-        shell, "-NoProfile", "-ExecutionPolicy", "Bypass",
-        "-File", str(REPO_ROOT / "tests/offline/windows_resources.ps1"),
-        "-Directory", str(directory),
-    ])
+    # Clear inherited PSModulePath so Windows PowerShell 5.1 never inherits a pwsh 7 module path.
+    env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
+    run_cmd(
+        [
+            shell, "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", str(REPO_ROOT / "tests/offline/windows_resources.ps1"),
+            "-Directory", str(directory),
+        ],
+        env=env,
+    )
 
 
 def render_readme_first(version: str, repo: str) -> str:

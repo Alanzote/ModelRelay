@@ -19,6 +19,7 @@ Optional switches enable additional test tiers:
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -66,13 +67,16 @@ FORBIDDEN_CLI_CRATES: Tuple[str, ...] = (
 )
 
 
-def run_cmd(cmd: Sequence[str], *, capture: bool = False) -> subprocess.CompletedProcess:
+def run_cmd(
+    cmd: Sequence[str], *, capture: bool = False, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     proc = subprocess.run(
         list(cmd),
         cwd=REPO_ROOT,
         capture_output=capture,
         text=True,
         check=False,
+        env=env,
     )
     if proc.returncode != 0:
         if capture:
@@ -101,7 +105,9 @@ def run_windows_resources() -> None:
     shell = shutil.which("powershell") or shutil.which("pwsh")
     if not shell:
         raise SystemExit("Neither powershell nor pwsh found to run tests/offline/windows_resources.ps1")
-    run_cmd([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/offline/windows_resources.ps1"])
+    # Clear inherited PSModulePath when invoking Windows PowerShell 5.1 from a pwsh 7 parent (e.g. GitHub Actions).
+    env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
+    run_cmd([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/offline/windows_resources.ps1"], env=env)
 
 
 def main(argv: List[str] | None = None) -> int:

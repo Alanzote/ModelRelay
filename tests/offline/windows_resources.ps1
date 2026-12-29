@@ -18,6 +18,24 @@ public static class RelayShellIcons {
 '@
 }
 
+function Get-Sha256HexFromStream([IO.Stream]$Stream) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($sha.ComputeHash($Stream)) -replace '-', '')
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Get-Sha256HexFromFile([string]$Path) {
+    $fs = [IO.File]::OpenRead($Path)
+    try {
+        return Get-Sha256HexFromStream $fs
+    } finally {
+        $fs.Dispose()
+    }
+}
+
 function Read-RelayIconDigest([string]$Path, [int]$Size, [int]$Group = 0) {
     $handle = [IntPtr]::Zero
     # Zero selects the default application icon. Negative indexes request a specific resource ID.
@@ -43,7 +61,7 @@ function Read-RelayIconDigest([string]$Path, [int]$Size, [int]$Group = 0) {
             }
             $bitmap.Save($stream, [Drawing.Imaging.ImageFormat]::Png)
             $stream.Position = 0
-            return (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+            return Get-Sha256HexFromStream $stream
         } finally {
             $stream.Dispose()
             $bitmap.Dispose()
@@ -117,7 +135,7 @@ foreach ($name in $names.Keys) {
         if ($artwork.ContainsKey($size) -and $artwork[$size] -ne $digest) { throw "Different icons at $size px" }
         $artwork[$size] = $digest
     }
-    Write-Output "$name $($coreVer.Full) | $($sizes.Count) shell sizes | SHA-256 $((Get-FileHash -LiteralPath $path).Hash)"
+    Write-Output "$name $($coreVer.Full) | $($sizes.Count) shell sizes | SHA-256 $(Get-Sha256HexFromFile $path)"
 }
 
 $hostPath = (Resolve-Path -LiteralPath (Join-Path $Directory 'modelrelay-tray.exe')).Path
@@ -162,7 +180,7 @@ foreach ($spec in $pluginSpecs) {
     }
     if ($candidate) {
         Assert-PeVersion $candidate $spec.Desc $pVer
-        Write-Output "$($spec.Exe) $($pVer.Full) | PE VERSIONINFO verified | SHA-256 $((Get-FileHash -LiteralPath $candidate).Hash)"
+        Write-Output "$($spec.Exe) $($pVer.Full) | PE VERSIONINFO verified | SHA-256 $(Get-Sha256HexFromFile $candidate)"
         $checkedPlugins++
     }
 }
