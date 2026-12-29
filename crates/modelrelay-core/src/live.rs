@@ -2,35 +2,41 @@
 use crate::{
     Error, Result, Supervisor,
     config::{child, pin_image, read},
-    executable_hash,
+    executable_hash, platform,
     plugin_host::{PinEntry, PinsFile, load_pins},
     proxy, sha256,
 };
 mod desktop;
 mod interruption;
-use interruption::{Pending, event};
+#[cfg(windows)]
+use interruption::Pending;
+#[cfg(windows)]
+use interruption::event;
 pub(crate) use interruption::{blocked, event as diagnostic, preflight_failed};
 use modelrelay_plugin_sdk::provider::ProviderRouteSpec;
 use serde::Deserialize;
 use std::{
     fs::{self, File},
     io::Write,
-    os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
 };
 
+#[cfg(windows)]
 use crate::control::{generation, peer, request};
+#[cfg(windows)]
 use std::os::windows::{
     ffi::OsStrExt,
     io::{AsRawHandle, FromRawHandle, OwnedHandle},
 };
+#[cfg(windows)]
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::windows::named_pipe::{ClientOptions, NamedPipeClient, ServerOptions},
     time::timeout,
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::WAIT_TIMEOUT,
     System::Threading::{
@@ -41,6 +47,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId},
 };
 
+#[cfg(windows)]
 fn launch_name(id: &str) -> String {
     format!(r"\\.\pipe\ModelRelay-launch-{id}")
 }
@@ -64,11 +71,13 @@ pub async fn ensure_desktop_ready_for_discovery(desktop_json: &str, port: u16) -
     Ok(())
 }
 
+#[cfg(windows)]
 pub(crate) struct Launch(
     NamedPipeClient,
     pub(crate) Option<desktop::DesktopRun>,
     Option<Pending>,
 );
+#[cfg(windows)]
 impl Launch {
     pub(crate) async fn ready(&mut self) -> Result<()> {
         if let Some(pending) = self.2.take() {
@@ -104,14 +113,25 @@ impl Launch {
     }
 }
 
+#[cfg(not(windows))]
+pub(crate) struct Launch(pub(crate) (), pub(crate) Option<desktop::DesktopRun>);
+#[cfg(not(windows))]
+impl Launch {
+    pub(crate) async fn ready(&mut self) -> Result<()> {
+        Err(Error::Unsupported)
+    }
+
+    pub(crate) async fn fail(&mut self, _detail: Option<&str>) {}
+}
+
 fn operator_exe() -> Result<PathBuf> {
     let cur = std::env::current_exe().map_err(|_| Error::Path)?;
     if cur
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("modelrelay-tray.exe"))
+        .is_some_and(|n| platform::is_binary_name(n, platform::TRAY_BINARY))
     {
-        Ok(cur.with_file_name("modelrelay.exe"))
+        Ok(cur.with_file_name(platform::CLI_BINARY))
     } else {
         Ok(cur)
     }
@@ -119,22 +139,29 @@ fn operator_exe() -> Result<PathBuf> {
 
 // Even with redirected stdio, inheriting the caller's other pipe handles
 // keeps PowerShell and captured CLI invocations waiting for the server to exit.
+#[cfg(windows)]
 fn spawn_operator(parent: &str) -> Result<(OwnedHandle, u32)> {
     let exe = operator_exe()?;
-    spawn_detached_exe(&exe, "modelrelay.exe", &format!("__operator {parent}"))
+    spawn_detached_exe(&exe, platform::CLI_BINARY, &format!("__operator {parent}"))
 }
 
+#[cfg(windows)]
 pub fn spawn_tray(port: u16) -> Result<(OwnedHandle, u32)> {
     let exe = std::env::current_exe()
         .map_err(|_| Error::Path)?
-        .with_file_name("modelrelay-tray.exe");
+        .with_file_name(platform::TRAY_BINARY);
     if !exe.is_file() {
-        eprintln!("Place modelrelay-tray.exe beside modelrelay.exe and try again.");
+        eprintln!(
+            "Place {} beside {} and try again.",
+            platform::TRAY_BINARY,
+            platform::CLI_BINARY
+        );
         return Err(Error::File);
     }
-    spawn_detached_exe(&exe, "modelrelay-tray.exe", &format!("--port {port}"))
+    spawn_detached_exe(&exe, platform::TRAY_BINARY, &format!("--port {port}"))
 }
 
+#[cfg(windows)]
 pub fn launch_tray(port: u16) -> Result<()> {
     let (child, child_pid) = spawn_tray(port)?;
     let class: Vec<u16> = "ModelRelay.Tray.Window".encode_utf16().chain([0]).collect();
@@ -170,8 +197,14 @@ pub fn launch_tray(port: u16) -> Result<()> {
     Err(Error::Timeout)
 }
 
+#[cfg(not(windows))]
+pub fn launch_tray(_port: u16) -> Result<()> {
+    Err(Error::Unsupported)
+}
+
 // A hidden console does not separate a child from its launcher's job.
 // Check all jobs, since breakaway can stop partway up a nested job chain.
+#[cfg(windows)]
 fn outside_jobs(process: windows_sys::Win32::Foundation::HANDLE) -> Result<()> {
     let mut member = 0;
     // SAFETY: caller retains this process handle. Null queries membership in any job.
@@ -189,13 +222,20 @@ fn outside_jobs(process: windows_sys::Win32::Foundation::HANDLE) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 pub fn verify_independent_host() -> Result<()> {
     // SAFETY: borrowed pseudo-handle for the calling process.
     outside_jobs(unsafe { GetCurrentProcess() })
 }
 
+#[cfg(not(windows))]
+pub fn verify_independent_host() -> Result<()> {
+    Ok(())
+}
+
 /// Re-launch the current executable detached from a breakaway-permitting launcher job
 /// (such as Windows Explorer's PCA/shell job), verifying job independence before the child runs.
+#[cfg(windows)]
 pub fn relaunch_self_outside_jobs(arguments: &str) -> Result<()> {
     let exe_path = std::env::current_exe().map_err(|_| Error::Path)?;
     let exe_name = exe_path
@@ -245,6 +285,12 @@ pub fn relaunch_self_outside_jobs(arguments: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+pub fn relaunch_self_outside_jobs(_arguments: &str) -> Result<()> {
+    Err(Error::Unsupported)
+}
+
+#[cfg(windows)]
 fn spawn_detached_exe(
     exe_path: &Path,
     exe_name: &str,
@@ -285,6 +331,7 @@ fn spawn_detached_exe(
     }
 }
 
+#[cfg(windows)]
 async fn launch(address: std::net::SocketAddr, digest: &str) -> Result<()> {
     // SAFETY: borrowed pseudo-handle for this process.
     let parent = generation(unsafe { GetCurrentProcess() }, std::process::id())?;
@@ -370,6 +417,11 @@ async fn launch(address: std::net::SocketAddr, digest: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+async fn launch(_address: std::net::SocketAddr, _digest: &str) -> Result<()> {
+    Err(Error::Unsupported)
+}
+
 /// Read the reviewed operator preset without connecting to or starting a backend.
 /// The digest covers both pin files, including the verified relay.json hash.
 pub fn provider_routes(base: &Path) -> Result<(String, Vec<ProviderRouteSpec>)> {
@@ -425,14 +477,8 @@ struct Pins {
 
 fn checked(parent: &Path, name: &str) -> Result<PathBuf> {
     let path = parent.join(name);
-    const REPARSE_POINT: u32 = 0x400;
-    if fs::symlink_metadata(&path)
-        .map_err(|_| Error::File)?
-        .file_attributes()
-        & REPARSE_POINT
-        != 0
-        || child(parent, name)? != path
-    {
+    let meta = fs::symlink_metadata(&path).map_err(|_| Error::File)?;
+    if platform::is_reparse_or_symlink(&meta) || child(parent, name)? != path {
         return Err(Error::Path);
     }
     Ok(path)
@@ -744,6 +790,7 @@ pub async fn run_guarded(
 
 // The private verb conveys no authority. Only a matching same-image launch
 // server can supply the reviewed inputs and acknowledge readiness.
+#[cfg(windows)]
 pub async fn background(parent: &str) -> Result<()> {
     verify_independent_host()?;
     if parent.len() > 32 || !parent.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
@@ -776,6 +823,7 @@ pub async fn background(parent: &str) -> Result<()> {
     result
 }
 
+#[cfg(windows)]
 async fn serve_operator(
     base: &Path,
     pipe: NamedPipeClient,
@@ -857,6 +905,12 @@ async fn serve_operator(
     result
 }
 
+#[cfg(not(windows))]
+pub async fn background(_parent: &str) -> Result<()> {
+    Err(Error::Unsupported)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
 fn remove_checked_tree(parent: &Path, name: &str, depth: u8) {
     let Ok(path) = checked(parent, name) else {
         return;
@@ -880,6 +934,7 @@ fn remove_checked_tree(parent: &Path, name: &str, depth: u8) {
 
 /// Remove the staged plugin copy and relay snapshot from a verified sealed run
 /// directory while preserving `.modelrelay/qualification-v1/` (history + receipt).
+#[cfg_attr(not(windows), allow(dead_code))]
 fn cleanup_sealed_run(root: &Path) {
     let Ok(state) = checked(root, ".modelrelay") else {
         return;
@@ -912,6 +967,7 @@ fn cleanup_sealed_run(root: &Path) {
     remove_checked_tree(root, "plugins", 2);
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn cleanup_sealed_runs(base: &Path) {
     let Ok(runs) = checked(base, "runs") else {
         return;
@@ -965,13 +1021,13 @@ mod tests {
 
         let cfg = cfg.canonicalize().unwrap();
         let plugins = plugins.canonicalize().unwrap();
-        let exe = be.join("lmstudio-backend.exe");
+        let exe = be.join(format!("lmstudio-backend{}", std::env::consts::EXE_SUFFIX));
         fs::write(&exe, b"fake-backend").unwrap();
         let exe_hash = executable_hash(&exe).unwrap();
         let manifest = be.join("plugin.json");
         fs::write(
             &manifest,
-            r#"{"schema":1,"host":1,"kind":"backend","id":"lmstudio","version":"0.1.0","executable":"lmstudio-backend.exe","min":1,"max":1,"capabilities":["validate","inspect","lifecycle"]}"#,
+            r#"{"schema":1,"host":1,"kind":"backend","id":"lmstudio","version":"0.1.0","executable":"lmstudio-backend","min":1,"max":1,"capabilities":["validate","inspect","lifecycle"]}"#,
         )
         .unwrap();
         let mut map = BTreeMap::new();

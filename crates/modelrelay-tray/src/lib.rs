@@ -17,10 +17,97 @@ use modelrelay_tray_platform::{
     FilePicker, HostLifetime, IndependentHostOutcome, OsTheme, PlatformTray, SingleInstance,
     SingleInstanceOutcome, TrayAnchor, TrayEvent, TrayIconState, compute_popover_pos,
 };
-use modelrelay_tray_windows::{
-    RfdFilePicker, WindowsHostLifetime, WindowsOsTheme, WindowsSingleInstance,
-    WindowsSingleInstanceGuard, WindowsTray,
+
+#[cfg(windows)]
+mod platform_backend {
+    pub use modelrelay_tray_windows::{
+        WindowsHostLifetime as NativeHostLifetime, WindowsOsTheme as NativeOsTheme,
+        WindowsSingleInstance as NativeSingleInstance,
+        WindowsSingleInstanceGuard as NativeSingleInstanceGuard, WindowsTray as NativeTray,
+    };
+}
+
+#[cfg(not(windows))]
+mod platform_backend {
+    use modelrelay_core::{Error, Result};
+    use modelrelay_tray_platform::{
+        HostLifetime, OsTheme, PlatformTray, SingleInstance, SingleInstanceOutcome, TrayEvent,
+        TrayIconState,
+    };
+    use std::{
+        sync::{Arc, mpsc},
+        time::Duration,
+    };
+
+    pub struct NativeSingleInstanceGuard;
+    pub struct NativeSingleInstance;
+    impl SingleInstance for NativeSingleInstance {
+        type Guard = NativeSingleInstanceGuard;
+        fn acquire_or_focus_existing() -> Result<(SingleInstanceOutcome, Option<Self::Guard>)> {
+            Err(Error::Unsupported)
+        }
+    }
+
+    pub struct NativeHostLifetime;
+    impl HostLifetime for NativeHostLifetime {
+        fn verify_independent_host() -> Result<()> {
+            Err(Error::Unsupported)
+        }
+    }
+
+    pub struct NativeOsTheme;
+    impl OsTheme for NativeOsTheme {
+        fn is_dark_mode() -> bool {
+            true
+        }
+    }
+
+    pub struct NativeTray {
+        rx: mpsc::Receiver<TrayEvent>,
+    }
+
+    impl NativeTray {
+        pub fn start_with_retry(
+            _initial_icon: TrayIconState,
+            _initial_tooltip: String,
+            _wake: Arc<dyn Fn() + Send + Sync>,
+            _retry_budget: Duration,
+        ) -> Result<Self> {
+            Err(Error::Unsupported)
+        }
+    }
+
+    impl PlatformTray for NativeTray {
+        fn set_state(&self, _icon: TrayIconState, _tooltip: &str) -> Result<()> {
+            Err(Error::Unsupported)
+        }
+        fn events(&self) -> &mpsc::Receiver<TrayEvent> {
+            &self.rx
+        }
+        fn shutdown(self) {}
+    }
+}
+
+use platform_backend::{
+    NativeHostLifetime, NativeOsTheme, NativeSingleInstance, NativeSingleInstanceGuard, NativeTray,
 };
+
+/// Cross-platform native file picker backed by `rfd`.
+#[derive(Default)]
+struct RfdFilePicker;
+
+impl FilePicker for RfdFilePicker {
+    fn pick_folder(&self, title: &str) -> Option<PathBuf> {
+        rfd::FileDialog::new().set_title(title).pick_folder()
+    }
+
+    fn pick_file(&self, title: &str, filter_name: &str, extensions: &[&str]) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title(title)
+            .add_filter(filter_name, extensions)
+            .pick_file()
+    }
+}
 use modelrelay_ui::{
     AppState, UiAction, UiPrefs, WorkerCommand, WorkerHandle,
     popover::{POPOVER_ESTIMATED_HEIGHT, POPOVER_WIDTH, render_popover},
@@ -223,7 +310,7 @@ impl TrayLaunchArgs {
 }
 
 fn install_dir() -> Result<PathBuf, &'static str> {
-    let exe = env::current_exe().map_err(|_| "Could not locate modelrelay-tray.exe.")?;
+    let exe = env::current_exe().map_err(|_| "Could not locate the ModelRelay tray executable.")?;
     exe.parent()
         .map(PathBuf::from)
         .ok_or("Could not resolve the ModelRelay installation directory.")
@@ -500,7 +587,7 @@ pub struct TrayHostApp<T: PlatformTray, P: FilePicker> {
     pub worker: Option<WorkerHandle>,
     pub picker: P,
     pub proxy: EventLoopProxy<AppEvent>,
-    pub _instance_guard: Option<WindowsSingleInstanceGuard>,
+    pub _instance_guard: Option<NativeSingleInstanceGuard>,
     pub main_win: Option<GlEguiWindow>,
     pub popover_win: Option<GlEguiWindow>,
     pub last_poll: Instant,
@@ -1007,10 +1094,10 @@ fn run() -> Result<(), String> {
             .to_owned()
     };
     if args.no_relaunch {
-        WindowsHostLifetime::verify_independent_host().map_err(|_| lifetime_err())?;
+        NativeHostLifetime::verify_independent_host().map_err(|_| lifetime_err())?;
     } else {
         let relaunch_args = args.to_relaunch_args();
-        if WindowsHostLifetime::ensure_independent_host(&relaunch_args)
+        if NativeHostLifetime::ensure_independent_host(&relaunch_args)
             .map_err(|_| lifetime_err())?
             == IndependentHostOutcome::RelaunchedIndependent
         {
@@ -1018,7 +1105,7 @@ fn run() -> Result<(), String> {
         }
     }
 
-    let (outcome, guard_opt) = WindowsSingleInstance::acquire_or_focus_existing()
+    let (outcome, guard_opt) = NativeSingleInstance::acquire_or_focus_existing()
         .map_err(|_| "Could not acquire the ModelRelay tray single-instance lock.".to_owned())?;
     if outcome == SingleInstanceOutcome::FocusedExisting {
         return Ok(());
@@ -1027,7 +1114,7 @@ fn run() -> Result<(), String> {
 
     let dir = install_dir().map_err(str::to_owned)?;
     let prefs = UiPrefs::load(&dir);
-    let os_dark = WindowsOsTheme::is_dark_mode();
+    let os_dark = NativeOsTheme::is_dark_mode();
     let mut state = AppState::new(dir.clone(), args.port, prefs, os_dark);
     if args.login && args.start_relay {
         state = state.with_login_start(args.delay_secs);
@@ -1036,7 +1123,7 @@ fn run() -> Result<(), String> {
 
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
-        .map_err(|e| format!("Could not initialize the Windows event loop: {e}"))?;
+        .map_err(|e| format!("Could not initialize the desktop event loop: {e}"))?;
     let proxy = event_loop.create_proxy();
 
     let wake_proxy = proxy.clone();
@@ -1049,13 +1136,13 @@ fn run() -> Result<(), String> {
     } else {
         Duration::ZERO
     };
-    let tray = WindowsTray::start_with_retry(
+    let tray = NativeTray::start_with_retry(
         initial_summary.icon,
         initial_summary.tooltip,
         wake.clone(),
         retry_budget,
     )
-    .map_err(|_| "Could not create the Windows notification area icon.".to_owned())?;
+    .map_err(|_| "Could not create the system tray icon.".to_owned())?;
     let worker = WorkerHandle::spawn(dir, wake)
         .map_err(|_| "Could not start the ModelRelay background worker.".to_owned())?;
     let _ = worker.send(WorkerCommand::Inspect);

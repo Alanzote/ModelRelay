@@ -50,9 +50,22 @@ fn mock_backend_exe() -> &'static Path {
         build_plugin(
             "tests/fixtures/mock-backend/Cargo.toml",
             "local/mock-build",
-            "mock-backend.exe",
+            &format!("mock-backend{}", std::env::consts::EXE_SUFFIX),
         )
     })
+}
+
+fn stage_manifest(raw: &str) -> String {
+    if cfg!(windows) {
+        raw.to_owned()
+    } else {
+        let mut val: serde_json::Value = serde_json::from_str(raw).unwrap();
+        if let Some(exe) = val.get("executable").and_then(|v| v.as_str()) {
+            let stripped = exe.strip_suffix(".exe").unwrap_or(exe).to_owned();
+            val["executable"] = serde_json::Value::String(stripped);
+        }
+        serde_json::to_string_pretty(&val).unwrap()
+    }
 }
 
 fn opencode_exe() -> &'static Path {
@@ -61,7 +74,7 @@ fn opencode_exe() -> &'static Path {
         build_plugin(
             "plugins/opencode-provider/Cargo.toml",
             "local/opencode-provider-build",
-            "opencode-provider.exe",
+            &format!("opencode-provider{}", std::env::consts::EXE_SUFFIX),
         )
     })
 }
@@ -72,7 +85,7 @@ fn t3_code_exe() -> &'static Path {
         build_plugin(
             "plugins/t3-code/Cargo.toml",
             "local/t3-code-build",
-            "t3-code.exe",
+            &format!("t3-code{}", std::env::consts::EXE_SUFFIX),
         )
     })
 }
@@ -94,10 +107,16 @@ fn config_mgr_validates_live_against_mock_backend_rpc() {
     let plugins = root.join("plugins");
     let mock_dir = plugins.join("mock");
     fs::create_dir_all(&mock_dir).unwrap();
-    fs::copy(mock_backend_exe(), mock_dir.join("mock-backend.exe")).unwrap();
+    fs::copy(
+        mock_backend_exe(),
+        mock_dir.join(format!("mock-backend{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
     fs::write(
         mock_dir.join("plugin.json"),
-        include_str!("../../../tests/fixtures/mock-backend/plugin.json"),
+        stage_manifest(include_str!(
+            "../../../tests/fixtures/mock-backend/plugin.json"
+        )),
     )
     .unwrap();
     let pin = pin_plugin(&plugins, "mock").unwrap();
@@ -155,20 +174,30 @@ fn list_managed_projects_enumerates_receipts_and_detects_drift() {
 
     let oc_dir = plugins.join("opencode");
     fs::create_dir_all(&oc_dir).unwrap();
-    fs::copy(opencode_exe(), oc_dir.join("opencode-provider.exe")).unwrap();
+    fs::copy(
+        opencode_exe(),
+        oc_dir.join(format!("opencode-provider{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
     fs::write(
         oc_dir.join("plugin.json"),
-        include_str!("../../../plugins/opencode-provider/plugin.json"),
+        stage_manifest(include_str!(
+            "../../../plugins/opencode-provider/plugin.json"
+        )),
     )
     .unwrap();
     pin_plugin(&plugins, "opencode").unwrap();
 
     let t3_dir = plugins.join("t3-code");
     fs::create_dir_all(&t3_dir).unwrap();
-    fs::copy(t3_code_exe(), t3_dir.join("t3-code.exe")).unwrap();
+    fs::copy(
+        t3_code_exe(),
+        t3_dir.join(format!("t3-code{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
     fs::write(
         t3_dir.join("plugin.json"),
-        include_str!("../../../plugins/t3-code/plugin.json"),
+        stage_manifest(include_str!("../../../plugins/t3-code/plugin.json")),
     )
     .unwrap();
     pin_plugin(&plugins, "t3-code").unwrap();

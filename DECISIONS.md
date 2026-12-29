@@ -1,5 +1,14 @@
 # Architecture decisions
 
+## Cross-Platform Groundwork, Python Test/Version Runners & `modelrelay-core::platform` Boundary | 2026-12-29
+
+Removed unnecessary Windows coupling across tooling, core primitives, plugin executable validation, and offline test suites so porting to Linux and macOS plugs into clean OS adapter seams ([`docs/porting.md`](docs/porting.md)):
+
+- **Single cross-platform Python 3.9+ tooling entry point (`tools/test.py`, `tools/version.py`):** Replaced PowerShell-only `tools/test.ps1` and `tools/version.ps1` with stdlib Python 3.9+ scripts (auto-gating `tests/offline/windows_resources.ps1` and `--desktop`/`--tray`/`--lifetime` on `sys.platform == "win32"`), plus shared `tests/_platform.py` across all 14 `tests/offline/*.py` suites (removing hardcoded `.exe`, `LOCALAPPDATA`-only diagnostics paths, and unconditional `powershell.exe` junctions).
+- **Pure-Rust streaming SHA-256 & `modelrelay-core::platform` seam:** Replaced Windows CNG `BCrypt*` hashing in `modelrelay-core` (`config.rs`, `recovery.rs`) with pure-Rust FIPS 180-4 streaming SHA-256 (`crates/modelrelay-core/src/crypto.rs`, zero external crates, zero `unsafe`). Isolated file sharing/locking, reparse/symlink checks, `EndpointGuard`, `exclusive_socket`, `WinVerifyTrust` Authenticode (`supports_authenticode()`), `diagnostics_base_dir()` (`MODELRELAY_DIAGNOSTICS_DIR` + OS-standard defaults), and `CLI_BINARY`/`TRAY_BINARY` under `crates/modelrelay-core/src/platform/`, while gating Windows Named Pipe control IPC (`control.rs`), job-breakaway launcher (`live.rs`), and Win32 desktop supervision (`live/desktop.rs`) behind `#[cfg(windows)]` with matching `Error::Unsupported` non-Windows stubs.
+- **Backward-compatible extensionless plugin executable resolution (`modelrelay-plugin-sdk`):** Added `manifest::resolve_executable_filename` accepting extensionless valid stems on all OSes (appending `std::env::consts::EXE_SUFFIX`) while continuing to accept `<stem>.exe` on Windows so existing deployed `local/operator/` manifests and pins remain valid with zero churn. Kept checked-in `plugin.json` manifests unchanged for now while normalizing staged manifests in non-Windows tests.
+- **Target-gated monitor & tray wiring:** Added `#[cfg(not(windows))]` no-op fallback in `modelrelay-monitor-windows`, moved `modelrelay-tray-windows` under `[target.'cfg(windows)'.dependencies]` in `modelrelay-tray` (with cross-platform `RfdFilePicker` and `platform_backend` adapter alias), and removed hardcoded `.exe` / Windows-only Authenticode assumptions across `modelrelay-ops`, `modelrelay-ui`, `modelrelay-bench`, `plugins/lmstudio-backend`, and `plugins/t3-code`.
+
 ## Opt-In Windows Authenticode Desktop Verification, Hardware-Tier Starter Presets & Companion UX Overhaul | 2026-12-28
 
 Resolved live interactive Windows tray & Setup Wizard feedback while preserving fail-closed security and zero new Cargo crates:

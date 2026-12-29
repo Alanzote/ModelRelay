@@ -11,7 +11,9 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fixtures"))
+from _platform import IS_WINDOWS, exe_name, plugin_bin, stage_manifest
 from native_inspection import CLI, profile
 from simulation import Client
 from supervised_peer import backend, EVENTS
@@ -27,9 +29,9 @@ def setup(limit=8):
         directory = root / "plugins" / "lmstudio"
         directory.mkdir(parents=True)
         manifest = PLUGIN / "plugin.json"
-        spec = json.loads(manifest.read_bytes())
-        shutil.copy(manifest, directory / "plugin.json")
-        image = Path(shutil.copy(Path("local/lmstudio-plugin/debug") / spec["executable"],
+        staged_manifest = stage_manifest(manifest, directory / "plugin.json")
+        spec = json.loads(staged_manifest.read_bytes())
+        image = Path(shutil.copy(plugin_bin("local/lmstudio-plugin", spec["executable"]),
                                  directory))
         cfg = dict(schema=1, models=[dict(id="sample", key="synthetic/model")],
                    backends=[dict(id="local", plugin=spec["id"],
@@ -67,16 +69,17 @@ def running(argv):
             if proc.poll() is None:
                 proc.kill()
             proc.wait(timeout=5)
-            image, = argv[2].glob("plugins/*/*.exe")
-            deadline = time.monotonic() + 5
-            while True:
-                try:
-                    with image.open("r+b"):
-                        break
-                except PermissionError:
-                    if time.monotonic() > deadline:
-                        raise
-                    time.sleep(.02)
+            if IS_WINDOWS:
+                image, = argv[2].glob("plugins/*/*.exe")
+                deadline = time.monotonic() + 5
+                while True:
+                    try:
+                        with image.open("r+b"):
+                            break
+                    except PermissionError:
+                        if time.monotonic() > deadline:
+                            raise
+                        time.sleep(.02)
 
 
 def reject(argv):
@@ -165,7 +168,7 @@ class Supervised(unittest.TestCase):
                 self.assertEqual(len(set(s.ids)), 3)
                 self.assertEqual(s.sessions, 1)
             for file in argv[2].rglob("*"):
-                if file.is_file() and file.suffix != ".exe":
+                if file.is_file() and file.name != exe_name("lmstudio-backend"):
                     self.assertNotIn(b"PRIVATE_MARK", file.read_bytes())
 
     def test_stream_and_fifo(self):

@@ -142,18 +142,16 @@ fn validate_manifest_inert(
             "invalid plugin metadata (display_name, description, author, or homepage)".to_owned(),
         );
     }
-    if !manifest
-        .executable
-        .strip_suffix(".exe")
-        .is_some_and(valid_id)
-    {
+    let Some(exe_name) =
+        modelrelay_plugin_sdk::manifest::resolve_executable_filename(&manifest.executable)
+    else {
         return Err("invalid plugin executable name".to_owned());
-    }
-    let exe_path = dir.join(&manifest.executable);
-    let exe_meta = fs::symlink_metadata(&exe_path)
-        .map_err(|_| format!("missing executable {}", manifest.executable))?;
+    };
+    let exe_path = dir.join(&exe_name);
+    let exe_meta =
+        fs::symlink_metadata(&exe_path).map_err(|_| format!("missing executable {exe_name}"))?;
     if !exe_meta.is_file() || is_reparse_or_symlink(&exe_meta) {
-        return Err(format!("unsafe executable {}", manifest.executable));
+        return Err(format!("unsafe executable {exe_name}"));
     }
     let exe_sha = executable_hash(&exe_path).map_err(|_| "cannot hash plugin executable")?;
     if !is_hex64(&doc.sha256) || !is_hex64(&exe_sha) {
@@ -412,10 +410,11 @@ mod tests {
         let plugins = root.join("plugins");
         let t3 = plugins.join("t3-code");
         fs::create_dir_all(&t3).unwrap();
-        fs::write(t3.join("t3-code.exe"), b"fake-binary-v1").unwrap();
+        let exe = t3.join(format!("t3-code{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&exe, b"fake-binary-v1").unwrap();
         fs::write(
             t3.join("plugin.json"),
-            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code.exe","min":1,"max":1,"capabilities":["skill_binding","mcp_config"],"display_name":"Sample Host","description":"Integrates host tools.","author":"Example","homepage":"https://example.org/host"}"#,
+            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code","min":1,"max":1,"capabilities":["skill_binding","mcp_config"],"display_name":"Sample Host","description":"Integrates host tools.","author":"Example","homepage":"https://example.org/host"}"#,
         )
         .unwrap();
 
@@ -450,7 +449,7 @@ mod tests {
         assert_eq!(list[0].status, PluginPinStatus::PinnedAndVerified);
 
         // Mutate binary -> HashMismatch.
-        fs::write(t3.join("t3-code.exe"), b"fake-binary-v2").unwrap();
+        fs::write(&exe, b"fake-binary-v2").unwrap();
         let list = scan_plugins(&plugins).unwrap();
         assert_eq!(list[0].status, PluginPinStatus::HashMismatch);
 

@@ -23,7 +23,7 @@ pub(crate) struct Approval {
     pub digest: String,
     pub limits: Option<Limits>,
     pub desktop_close: bool,
-    pub _endpoint_guard: std::os::windows::io::OwnedHandle,
+    pub _endpoint_guard: crate::platform::EndpointGuard,
 }
 pub(crate) struct Limits {
     pub max_requests: u64,

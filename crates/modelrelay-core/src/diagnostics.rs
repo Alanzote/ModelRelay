@@ -2,6 +2,7 @@
 use crate::{
     Error, Result,
     hardware::{self, Monitor},
+    platform,
     scheduler::{Admission, QueueReason},
 };
 use serde::Serialize;
@@ -9,7 +10,6 @@ use serde_json::Value;
 use std::{
     fs::{self, File},
     io::{self, Seek, Write},
-    os::windows::fs::OpenOptionsExt,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -240,11 +240,7 @@ impl Session {
         }
     }
     fn write(self: &Arc<Self>, rx: Receiver<Event>) -> io::Result<()> {
-        let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?);
-        if !base.is_absolute() || base.to_string_lossy().starts_with(r"\\") {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let dir = base.join("ModelRelay/diagnostics-v1");
+        let dir = platform::diagnostics_base_dir()?;
         fs::create_dir_all(&dir)?;
         let mut slots = (0..8)
             .map(|i| dir.join(format!("session-{i}.jsonl")))
@@ -256,23 +252,13 @@ impl Session {
                 if p.with_extension("new").exists() {
                     return None;
                 }
-                File::options()
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .share_mode(0)
-                    .open(p.with_extension("lock"))
+                platform::open_exclusive_lock(&p.with_extension("lock"), false, false)
                     .ok()
                     .map(|lock| (p, lock))
             })
             .ok_or(io::ErrorKind::WouldBlock)?;
         let tmp = path.with_extension("new");
-        let mut f = File::options()
-            .read(true)
-            .write(true)
-            .share_mode(5) // FILE_SHARE_READ | FILE_SHARE_DELETE, deny external writes
-            .create_new(true)
-            .open(&tmp)?;
+        let mut f = platform::open_no_external_write(&tmp)?;
         let epoch = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()

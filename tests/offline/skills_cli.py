@@ -6,17 +6,20 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _platform import IS_WINDOWS, cli_bin, exe_name, plugin_bin, stage_manifest
 
 ROLES = ("architect", "coordinator", "developer")
 FILES = tuple(Path("modelrelay-" + role) / "SKILL.md" for role in ROLES)
 
 OPENCODE_MANIFEST = Path("plugins/opencode-provider/plugin.json")
-OPENCODE_EXE = Path("local/opencode-provider-build/debug/opencode-provider.exe")
+OPENCODE_EXE = plugin_bin("local/opencode-provider-build", "opencode-provider")
 T3_MANIFEST = Path("plugins/t3-code/plugin.json")
-T3_EXE = Path("local/t3-code-build/debug/t3-code.exe")
+T3_EXE = plugin_bin("local/t3-code-build", "t3-code")
 
 
 def sha256_file(path: Path) -> str:
@@ -27,9 +30,9 @@ def stage_plugin(plugins_root: Path, plugin_id: str, manifest_src: Path, exe_src
     dest = plugins_root / plugin_id
     dest.mkdir(parents=True, exist_ok=True)
     manifest_dst = dest / "plugin.json"
-    shutil.copyfile(manifest_src, manifest_dst)
+    stage_manifest(manifest_src, manifest_dst)
     spec = json.loads(manifest_dst.read_bytes())
-    exe_dst = dest / spec["executable"]
+    exe_dst = dest / exe_name(spec["executable"])
     shutil.copyfile(exe_src, exe_dst)
     return {
         "kind": spec["kind"],
@@ -38,10 +41,12 @@ def stage_plugin(plugins_root: Path, plugin_id: str, manifest_src: Path, exe_src
     }
 
 
-def package(directory, binary=Path("target/debug/modelrelay.exe")):
+def package(directory, binary=None):
+    if binary is None:
+        binary = cli_bin()
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    cli = directory / "modelrelay.exe"
+    cli = directory / exe_name("modelrelay")
     shutil.copyfile(binary, cli)
     plugins_root = directory / "plugins"
     pins = {
@@ -332,17 +337,23 @@ class Skills(unittest.TestCase):
         target = self.root / "elsewhere"
         target.mkdir()
         link = self.skills / FILES[-1].parent
-        subprocess.run(["powershell.exe", "-NoProfile", "-Command",
-                        "New-Item -ItemType Junction -Path $env:LINK_PATH "
-                        "-Target $env:LINK_TARGET -ErrorAction Stop | Out-Null"],
-                       env=dict(os.environ, LINK_PATH=str(link), LINK_TARGET=str(target)),
-                       check=True, timeout=10)
+        if IS_WINDOWS:
+            subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                            "New-Item -ItemType Junction -Path $env:LINK_PATH "
+                            "-Target $env:LINK_TARGET -ErrorAction Stop | Out-Null"],
+                           env=dict(os.environ, LINK_PATH=str(link), LINK_TARGET=str(target)),
+                           check=True, timeout=10)
+        else:
+            os.symlink(target, link, target_is_directory=True)
         try:
             self.cmd("install", "APPLY\n", ok=False)
             self.assertFalse(list(target.iterdir()))
             self.assertFalse((self.skills / FILES[0]).exists())
         finally:
-            link.rmdir()
+            if IS_WINDOWS:
+                link.rmdir()
+            else:
+                link.unlink()
 
     def test_unpinned_or_tampered_binding_plugin_refused(self):
         before = snapshot(self.project)

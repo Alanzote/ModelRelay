@@ -2,25 +2,25 @@
 
 All routine verification runs completely offline against synthetic loopback peers and disposable temporary directories under ignored `local/`. Live backend inference, operator deployments, and application configuration edits are never part of the default test runner and require explicit separate approval.
 
-## Unified test runner (`tools/test.ps1`)
+## Unified cross-platform test runner (`tools/test.py`)
 
-From the Windows repository root (with Rust 2024, `rustfmt`, `clippy`, the Windows SDK resource compiler `rc.exe`, Python 3.9+, and the approved offline Cargo cache):
+From the repository root (with Rust 2024, `rustfmt`, `clippy`, Python 3.9+, the approved offline Cargo cache, and on Windows the Windows SDK resource compiler `rc.exe`):
 
-```powershell
+```bash
 # Default offline regression: Rust fmt, strict clippy, Rust tests across workspace + all 4
 # independent plugin/fixture crates, offline builds, zero-GUI CLI dep check, version drift
-# check, Windows resource checks, and all 14 suites in tests/offline/
-./tools/test.ps1
+# check, Windows PE resource checks (on Windows), and all 14 suites in tests/offline/
+python -B tools/test.py
 
 # Iterate on Python suites without rebuilding Rust targets
-./tools/test.ps1 -SkipBuild
+python -B tools/test.py --skip-build
 
-# Include isolated-control Windows desktop suites (run from a job-free interactive desktop terminal)
-./tools/test.ps1 -Desktop
-./tools/test.ps1 -Desktop -Tray -Lifetime
+# Include isolated-control Windows desktop suites (run from a job-free Windows desktop terminal)
+python -B tools/test.py --desktop
+python -B tools/test.py --desktop --tray --lifetime
 
-# Include opt-in OpenCode binary suites (requires pinned local OpenCode 2.6.7 executable)
-./tools/test.ps1 -OpenCode
+# Include opt-in OpenCode binary suites (requires pinned local OpenCode 2.7.0 executable)
+python -B tools/test.py --opencode
 ```
 
 ## Test layout
@@ -28,14 +28,14 @@ From the Windows repository root (with Rust 2024, `rustfmt`, `clippy`, the Windo
 | Location | Purpose & requirements | Suites |
 | --- | --- | --- |
 | [`crates/modelrelay-cli/tests/acceptance.rs`](crates/modelrelay-cli/tests/acceptance.rs) | Rust integration & headless tests for plugin discovery, manifest/SHA pinning, `modelrelay plugins` CLI, mock lifecycle recovery, shared `modelrelay-ops`, `modelrelay-bench`, and headless `egui` UI render passes (`cargo test --workspace --offline --locked`). | 10 CLI acceptance tests + unit/integration suites across `modelrelay-bench`, `modelrelay-core`, `modelrelay-ops`, `modelrelay-cli`, `modelrelay-tray-platform`, `modelrelay-ui` (including `tests/headless_ui.rs` + vendor-neutrality check), `modelrelay-mcp`, `modelrelay-skills`, `modelrelay-monitor-windows`, `mock-backend`, `lmstudio-backend`, `opencode-provider`, and `t3-code` |
-| [`tests/offline/`](tests/offline/) | Fast, deterministic offline suites with zero live dependencies. Run by default in `./tools/test.ps1`. | `windows_resources.ps1`, `simulation.py`, `native_inspection.py`, `native_routing.py`, `supervised.py`, `http_cancel.py`, `cold_catalog.py`, `diagnostics.py`, `skills_cli.py`, `autostart_cli.py`, `mcp_contract.py`, `provider_and_mcp_acceptance.py`, `worktree_acceptance.py`, `benchmark_cli.py`, `migrate_agent_v3_store_test.py` |
-| [`tests/desktop/`](tests/desktop/) | Windows control-pipe, deadline, 2-slot concurrency, desktop launch/shutdown, job breakaway, and interactive tray suites. Run via `./tools/test.ps1 -Desktop` from a job-free desktop terminal so control pipes are isolated from any running production operator. | `isolated_controls.py`, `operator_cli.py`, `live_cli.py`, `operator_deadlines.py`, `concurrency.py`, `desktop_windows.py`, `launcher_lifetime.py`, `tray_windows.py` |
-| [`tests/opencode/`](tests/opencode/) | Opt-in tests exercising the pinned local OpenCode 2.6.7 binary in a temporary `APPDATA`/`HOME` against a private synthetic proxy. | `opencode_compat.py`, `opencode_roles.py` |
+| [`tests/offline/`](tests/offline/) | Fast, deterministic offline suites with zero live dependencies. Run by default in `python -B tools/test.py`. | `windows_resources.ps1` (Windows only), `simulation.py`, `native_inspection.py`, `native_routing.py`, `supervised.py`, `http_cancel.py`, `cold_catalog.py`, `diagnostics.py`, `skills_cli.py`, `autostart_cli.py`, `mcp_contract.py`, `provider_and_mcp_acceptance.py`, `worktree_acceptance.py`, `benchmark_cli.py`, `migrate_agent_v3_store_test.py` |
+| [`tests/desktop/`](tests/desktop/) | Windows control-pipe, deadline, 2-slot concurrency, desktop launch/shutdown, job breakaway, and interactive tray suites. Run via `python -B tools/test.py --desktop` from a job-free Windows desktop terminal so control pipes are isolated from any running production operator. | `isolated_controls.py`, `operator_cli.py`, `live_cli.py`, `operator_deadlines.py`, `concurrency.py`, `desktop_windows.py`, `launcher_lifetime.py`, `tray_windows.py` |
+| [`tests/opencode/`](tests/opencode/) | Opt-in tests exercising the pinned local OpenCode 2.7.0 binary in a temporary `APPDATA`/`HOME` against a private synthetic proxy. | `opencode_compat.py`, `opencode_roles.py` |
 | [`tests/fixtures/`](tests/fixtures/) | Consolidated test fixtures (not standalone test suites). | `mock-backend/` (incl. `bench-backend`), `skills-pilot/`, `http_request.rs`, `supervised_peer.py`, `opencode_peer.py`, `desktop_fixture.rs` |
 
 ## What each offline suite verifies
 
-- **`windows_resources.ps1` & `tools/version.ps1 -Check`:** Enforces workspace/SDK/plugin SemVer consistency and zero legacy version identifiers, then reads PE `VERSIONINFO` metadata on `modelrelay.exe`, `modelrelay-tray.exe`, and first-party plugin executables (`lmstudio-backend.exe`, `lmstudio-observer.exe`, `opencode-provider.exe`, `t3-code.exe`), 9 shell icon sizes on CLI + tray, and 5 distinct tray state icons at 7 sizes on `modelrelay-tray.exe` without launching any executable. `tools/test.ps1` also verifies `cargo tree -p modelrelay-cli --offline` links zero GUI/tray crates. For release builds, run `./tests/offline/windows_resources.ps1 -Directory target/release`. Regenerate checked-in ICO files with `python -B tools/render_windows_icon.py`.
+- **`windows_resources.ps1` (Windows) & `python -B tools/version.py check`:** Enforces workspace/SDK/plugin SemVer consistency and zero legacy version identifiers on all OSes, then on Windows reads PE `VERSIONINFO` metadata on `modelrelay.exe`, `modelrelay-tray.exe`, and first-party plugin executables (`lmstudio-backend.exe`, `lmstudio-observer.exe`, `opencode-provider.exe`, `t3-code.exe`), 9 shell icon sizes on CLI + tray, and 5 distinct tray state icons at 7 sizes on `modelrelay-tray.exe` without launching any executable. `tools/test.py` also verifies `cargo tree -p modelrelay-cli --offline` links zero GUI/tray crates. For Windows release builds, run `./tests/offline/windows_resources.ps1 -Directory target/release`. Regenerate checked-in ICO files with `python -B tools/render_windows_icon.py`.
 - **`simulation.py`:** Mock backend routing, 8 MiB request-size limits, SSE/tool/reasoning byte preservation, queue bounds, and process-interruption recovery.
 - **`native_inspection.py` / `native_routing.py`:** Read-only `lmstudio-observer` WebSocket inspection, 40-field profile validation, and integrated routing via `--example lmstudio-fixture`.
 - **`supervised.py` / `http_cancel.py` / `cold_catalog.py`:** Supervised `lmstudio-backend` (`lifecycle` + `http_cancel` capabilities) qualification peer, admission/expiry, stream fidelity, cancellation (`qualify_wait_idle` multi-poll, pre-start confirmation dwell, fail-closed timeout/drift, observer exclusion), cold catalog polling, and 19/41 128K/2 profile admission. End-to-end loopback proxy/scheduler abort tests live in `crates/modelrelay-core/tests/http_cancel_acceptance.rs`.
@@ -50,7 +50,7 @@ From the Windows repository root (with Rust 2024, `rustfmt`, `clippy`, the Windo
 
 ## Desktop & live testing boundaries
 
-- **Production operator isolation:** Never run `tests/desktop/operator_cli.py` or `live_cli.py` directly while a production operator is running on the desktop; always run them through `tests/desktop/isolated_controls.py` (or `./tools/test.ps1 -Desktop`), which builds a disposable copy with a unique control pipe namespace while keeping all authentication checks intact.
+- **Production operator isolation:** Never run `tests/desktop/operator_cli.py` or `live_cli.py` directly while a production operator is running on the desktop; always run them through `tests/desktop/isolated_controls.py` (or `python -B tools/test.py --desktop`), which builds a disposable copy with a unique control pipe namespace while keeping all authentication checks intact.
 - **Windows job breakaway:** Nested development shells with restrictive job objects block positive background-launch tests (`operator_deadlines`, `concurrency`, `live_cli`, `desktop_windows`, `launcher_lifetime`). Run `-Desktop` from a normal interactive Windows desktop terminal; never relax job-membership checks.
 - **Interactive tray (`-Tray`):** Close any running production tray before running `-Tray`, and do not interact with the test desktop while synthetic menus/dialogs are exercised.
 - **Live runs & evidence rules:** Live LM Studio qualification, standalone engine benchmarks ([`docs/benchmarks.md`](docs/benchmarks.md)), release deployments, and project skill upgrades require explicit approval and an exclusive idle window. Reports must distinguish directly measured results, user reports, proposals, and `NOT RUN`, and must never log prompts, outputs, tool arguments, or credentials.

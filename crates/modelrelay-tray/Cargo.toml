@@ -17,12 +17,13 @@ glutin.workspace = true
 glutin-winit.workspace = true
 modelrelay-core.workspace = true
 modelrelay-tray-platform.workspace = true
-modelrelay-tray-windows.workspace = true
 modelrelay-ui.workspace = true
 raw-window-handle.workspace = true
+rfd.workspace = true
 winit.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+modelrelay-tray-windows.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

@@ -289,12 +289,12 @@ Triggered on SemVer tag push: `v[0-9]+.[0-9]+.[0-9]+*` (tags containing `-`, suc
 
 ### Job 1: `build-and-verify` (`runs-on: windows-latest`)
 1. Checkout with full tags (`fetch-depth: 0`).
-2. **Version & tag parity:** Verify `GITHUB_REF_NAME == "v<workspace_version>"` and run `./tools/version.ps1 -Check`.
+2. **Version & tag parity:** Verify `GITHUB_REF_NAME == "v<workspace_version>"` and run `python -B tools/version.py check`.
 3. **Quality & offline gates:**
    - `cargo fmt --all -- --check`
    - Strict `cargo clippy --locked --workspace --all-targets -- -D warnings` (plus all 4 standalone plugin/fixture manifests)
    - Zero-GUI CLI dependency check (`cargo tree -p modelrelay-cli --locked`)
-   - Full Rust unit/integration test suites + offline Python acceptance suites (`./tools/test.ps1` equivalent in CI)
+   - Full Rust unit/integration test suites + offline Python acceptance suites (`python -B tools/test.py` equivalent in CI)
 4. **Locked release builds:** Build `modelrelay.exe`, `modelrelay-tray.exe`, `lmstudio-backend.exe`, `lmstudio-observer.exe`, `opencode-provider.exe`, and `t3-code.exe` (`--release --locked`), then verify PE `VERSIONINFO` and icons via `./tests/offline/windows_resources.ps1 -Directory target/release`.
 5. **Portable `.zip` packaging (`tools/package_release.ps1`):**
    - Assemble the clean-machine directory (`modelrelay.exe`, `modelrelay-tray.exe`, `README-FIRST.txt`, `plugins/<id>/`, pre-generated `plugins/pins.json`, initial `update-state/receipt.json`).
@@ -330,10 +330,10 @@ Triggered on SemVer tag push: `v[0-9]+.[0-9]+.[0-9]+*` (tags containing `-`, suc
 
 ### 9.2 Pre-Publish `W02` Release Sign-Off Checklist
 Before clicking **Publish** on any Draft GitHub Release:
-1. Update `CHANGELOG.md` (move `[Unreleased]` into `[X.Y.Z] — YYYY-MM-DD`) and verify `./tools/version.ps1 -Check` is green.
-2. Verify all offline suites pass locally (`./tools/test.ps1`).
-3. Run the job-free interactive Windows desktop suite locally (`./tools/test.ps1 -Desktop -Tray -Lifetime`).
-4. Run OpenCode compatibility verification (`./tools/test.ps1 -OpenCode`, aligning pinned binary version documentation if updated beyond `2.5.1`).
+1. Update `CHANGELOG.md` (move `[Unreleased]` into `[X.Y.Z] — YYYY-MM-DD`) and verify `python -B tools/version.py check` is green.
+2. Verify all offline suites pass locally (`python -B tools/test.py`).
+3. Run the job-free interactive Windows desktop suite locally (`python -B tools/test.py --desktop --tray --lifetime`).
+4. Run OpenCode compatibility verification (`python -B tools/test.py --opencode`, aligning pinned binary version documentation if updated beyond `2.5.1`).
 5. Cut annotated Git tags per [docs/versioning.md](versioning.md#4-git-tags--release-workflow): `vX.Y.Z` (and matching `plugin/<id>/vX.Y.Z` for plugins whose version changed), push tags, approve the `release` GitHub Environment gate.
 6. Download the Draft `.zip` into a clean temp folder on Windows, verify `SHA256SUMS`, launch `modelrelay-tray.exe` to confirm clean Initial Setup startup, and test an in-place upgrade + rollback on a disposable copy of `local/operator/`.
 7. Click **Publish** on the Draft GitHub Release.

@@ -1,11 +1,13 @@
 //! Backend supervision, diagnostic observations and offline simulation.
 mod config;
 pub mod control;
+mod crypto;
 mod diagnostics;
 pub use modelrelay_monitor as hardware;
 mod ipc;
 pub mod live;
 pub mod logging;
+pub mod platform;
 pub mod plugin_host;
 pub mod proxy;
 mod recovery;
@@ -26,6 +28,7 @@ use modelrelay_plugin_sdk::{
         ValidateParams as Validation, ValidateReply as Validated,
     },
 };
+pub use platform::{CLI_BINARY, TRAY_BINARY, diagnostics_base_dir, supports_authenticode};
 use serde::Serialize;
 use std::{path::Path, time::Duration};
 

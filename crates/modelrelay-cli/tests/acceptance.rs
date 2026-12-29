@@ -36,8 +36,15 @@ fn fixture() -> &'static Path {
             .status()
             .unwrap();
         assert!(build.success());
-        ws.join("local/mock-build/debug/mock-backend.exe")
+        ws.join(format!(
+            "local/mock-build/debug/mock-backend{}",
+            std::env::consts::EXE_SUFFIX
+        ))
     })
+}
+
+fn mock_exe_name() -> String {
+    format!("mock-backend{}", std::env::consts::EXE_SUFFIX)
 }
 
 struct Sandbox {
@@ -58,16 +65,19 @@ impl Sandbox {
         fs::create_dir_all(&root).unwrap();
         let dir = root.join("plugins/fixture");
         fs::create_dir_all(&dir).unwrap();
-        fs::copy(binary, dir.join("mock-backend.exe")).unwrap();
+        fs::copy(binary, dir.join(mock_exe_name())).unwrap();
         let mut config: Value = serde_json::from_str(include_str!(
             "../../../tests/fixtures/mock-backend/relay.example.json"
         ))
         .unwrap();
         config["backends"][0]["sha256"] = json!(executable_hash(binary).unwrap());
-        let manifest = serde_json::from_str(include_str!(
+        let mut manifest: Value = serde_json::from_str(include_str!(
             "../../../tests/fixtures/mock-backend/plugin.json"
         ))
         .unwrap();
+        if !cfg!(windows) {
+            manifest["executable"] = json!("mock-backend");
+        }
         let s = Self {
             root,
             dir,
@@ -188,7 +198,8 @@ fn discovery_is_inert_and_rejects_duplicates_and_unsafe_manifests() {
     s.save();
     let other = s.root.join("plugins/duplicate");
     fs::create_dir(&other).unwrap();
-    for file in ["plugin.json", "mock-backend.exe"] {
+    let exe_name = mock_exe_name();
+    for file in ["plugin.json", exe_name.as_str()] {
         fs::copy(s.dir.join(file), other.join(file)).unwrap();
     }
     assert_eq!(discover(&s.root), Err(Error::Duplicate));
@@ -203,11 +214,8 @@ fn unconfigured_plugin_is_listed_but_never_launched() {
     let mut manifest = s.manifest.clone();
     manifest["id"] = json!("untrusted");
     fs::write(other.join("plugin.json"), manifest.to_string()).unwrap();
-    fs::copy(
-        s.dir.join("mock-backend.exe"),
-        other.join("mock-backend.exe"),
-    )
-    .unwrap();
+    let exe_name = mock_exe_name();
+    fs::copy(s.dir.join(&exe_name), other.join(&exe_name)).unwrap();
     assert_eq!(discover(&s.root).unwrap(), ["mock", "untrusted"]);
     assert!(s.cli("check").status.success());
     assert!(!other.join("calls.txt").exists());
@@ -217,7 +225,7 @@ fn unconfigured_plugin_is_listed_but_never_launched() {
 fn binary_changed_after_preflight_is_refused() {
     let s = Sandbox::new();
     let mut host = s.open().unwrap();
-    let exe = s.dir.join("mock-backend.exe");
+    let exe = s.dir.join(mock_exe_name());
     fs::write(&exe, "abc").unwrap();
     assert_eq!(
         executable_hash(&exe).unwrap(),
@@ -326,7 +334,8 @@ fn plugins_cli_lists_approves_and_revokes_inertly() {
     // keep Sandbox's plugins/fixture to verify directory/id mismatch fails closed.
     let mock_dir = plugins_dir.join("mock");
     fs::create_dir(&mock_dir).unwrap();
-    for file in ["plugin.json", "mock-backend.exe"] {
+    let exe_name = mock_exe_name();
+    for file in ["plugin.json", exe_name.as_str()] {
         fs::copy(s.dir.join(file), mock_dir.join(file)).unwrap();
     }
 

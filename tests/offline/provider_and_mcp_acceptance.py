@@ -18,11 +18,18 @@ import unittest
 
 import skills_cli
 
-CLI = Path("target/debug/modelrelay.exe").resolve()
-OPENCODE_EXE = Path(os.environ.get("APPDATA", "")) / "npm/node_modules/@opencode/cli/bin/opencode.exe"
-LM_BACKEND = Path("local/lmstudio-plugin/debug/lmstudio-backend.exe").resolve()
-LM_OBSERVER = Path("local/lmstudio-plugin/debug/lmstudio-observer.exe").resolve()
-LM_FIXTURE = Path("local/lmstudio-plugin/debug/examples/lmstudio-fixture.exe").resolve()
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _platform import IS_WINDOWS, cli_bin, exe_name, plugin_bin
+
+CLI = cli_bin().resolve()
+OPENCODE_EXE = (
+    Path(os.environ.get("APPDATA", "")) / "npm/node_modules/@opencode/cli/bin/opencode.exe"
+    if IS_WINDOWS
+    else Path(shutil.which("opencode") or "")
+)
+LM_BACKEND = plugin_bin("local/lmstudio-plugin", "lmstudio-backend").resolve()
+LM_OBSERVER = plugin_bin("local/lmstudio-plugin", "lmstudio-observer").resolve()
+LM_FIXTURE = plugin_bin("local/lmstudio-plugin", "lmstudio-fixture", example=True).resolve()
 TEST_SKILL_HASH = "a" * 64
 
 
@@ -1047,14 +1054,14 @@ fn main() {
         )
         portable = root / "portable"
         portable.mkdir()
-        cli = portable / "modelrelay.exe"
+        cli = portable / exe_name("modelrelay")
         shutil.copyfile(CLI, cli)
         p_dir = portable / "plugins/custom-agent"
         b_dir = portable / "plugins/custom-binding"
         p_dir.mkdir(parents=True)
         b_dir.mkdir(parents=True)
-        p_exe = p_dir / "custom-provider.exe"
-        b_exe = b_dir / "custom-binding.exe"
+        p_exe = p_dir / exe_name("custom-provider")
+        b_exe = b_dir / exe_name("custom-binding")
         subprocess.run(["rustc", str(provider_rs), "-o", str(p_exe)], check=True, capture_output=True)
         subprocess.run(["rustc", str(binding_rs), "-o", str(b_exe)], check=True, capture_output=True)
 
@@ -1062,7 +1069,7 @@ fn main() {
         p_manifest.write_text(
             json.dumps({
                 "schema": 1, "host": 1, "kind": "provider", "id": "custom-agent", "version": "0.1.0",
-                "executable": "custom-provider.exe", "min": 1, "max": 1,
+                "executable": "custom-provider", "min": 1, "max": 1,
                 "capabilities": ["skills_layout"],
             }),
             encoding="utf-8",
@@ -1071,7 +1078,7 @@ fn main() {
         b_manifest.write_text(
             json.dumps({
                 "schema": 1, "host": 1, "kind": "skill_binding", "id": "custom-binding", "version": "0.1.0",
-                "executable": "custom-binding.exe", "min": 1, "max": 1,
+                "executable": "custom-binding", "min": 1, "max": 1,
                 "capabilities": ["skill_binding"],
             }),
             encoding="utf-8",

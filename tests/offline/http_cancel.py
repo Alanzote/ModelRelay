@@ -7,13 +7,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fixtures"))
+from _platform import plugin_bin
 from native_inspection import profile
 from supervised_peer import backend
 
-LM_BACKEND = Path("local/lmstudio-plugin/debug/lmstudio-backend.exe").resolve()
-LM_OBSERVER = Path("local/lmstudio-plugin/debug/lmstudio-observer.exe").resolve()
-MOCK_BACKEND = Path("local/mock-build/debug/mock-backend.exe").resolve()
+LM_BACKEND = plugin_bin("local/lmstudio-plugin", "lmstudio-backend").resolve()
+LM_OBSERVER = plugin_bin("local/lmstudio-plugin", "lmstudio-observer").resolve()
+MOCK_BACKEND = plugin_bin("local/mock-build", "mock-backend").resolve()
 
 
 class PluginRpc:

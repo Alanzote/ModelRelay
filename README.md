@@ -210,7 +210,7 @@ Run `modelrelay --help` or `modelrelay help <command>` for full flag documentati
 | --- | --- | --- |
 | **Workspace crates** | [`crates/`](crates/) | Pure virtual Cargo workspace (`version = "0.1.0"`) with centralized `[workspace.dependencies]` and target-gated Windows deps: `modelrelay-core` (proxy, scheduler, supervisor, IPC, plugin host, JSONL logger), `modelrelay-ops` (shared transactional engine: provider/skills/config/plugins/project settings/autostart/reports/logs + active-batch guard), `modelrelay-bench` (hardware-agnostic benchmark engine), `modelrelay-cli` (`modelrelay.exe`, zero GUI deps), `modelrelay-tray` (`modelrelay-tray.exe`, lazy `winit` + `egui_glow` + `glutin`), `modelrelay-tray-platform` + `modelrelay-tray-windows`, `modelrelay-ui` (pure cross-platform `egui` views + headless tests), `modelrelay-mcp` (7-tool stdio MCP server + worktree parallel writers), `modelrelay-skills` (role templates + renderer), `modelrelay-plugin-sdk` (shared typed plugin contracts, descriptor catalog & stdio runners), `modelrelay-monitor` + `modelrelay-monitor-windows`. |
 | **First-party plugins** | [`plugins/`](plugins/) | Independently compiled out-of-process plugins with independent SemVer and own `Cargo.lock`: [`lmstudio-backend`](plugins/lmstudio-backend/), [`opencode-provider`](plugins/opencode-provider/), [`t3-code`](plugins/t3-code/). |
-| **Tests & fixtures** | [`tests/`](tests/), [`tools/`](tools/) | Unified [`tools/test.ps1`](tools/test.ps1) runner, [`tools/version.ps1`](tools/version.ps1) SemVer/drift verifier, [`tools/migrate_agent_v3_store.py`](tools/migrate_agent_v3_store.py), 14 deterministic offline Python suites (`tests/offline/`), isolated Windows desktop/tray suites (`tests/desktop/`), opt-in OpenCode binary suites (`tests/opencode/`), and consolidated fixtures (`tests/fixtures/` including `mock-backend` & `bench-backend`). |
+| **Tests & fixtures** | [`tests/`](tests/), [`tools/`](tools/) | Cross-platform [`tools/test.py`](tools/test.py) runner, [`tools/version.py`](tools/version.py) SemVer/drift verifier, [`tools/migrate_agent_v3_store.py`](tools/migrate_agent_v3_store.py), shared [`tests/_platform.py`](tests/_platform.py) helper, 14 deterministic offline Python suites (`tests/offline/`), isolated Windows desktop/tray suites (`tests/desktop/`), opt-in OpenCode binary suites (`tests/opencode/`), and consolidated fixtures (`tests/fixtures/` including `mock-backend` & `bench-backend`). |
 | **Agentic benchmarks** | [`benchmarks/`](benchmarks/) | Declarative end-to-end agentic benchmark suites (`benchmarks/taskboard/benchmark-suite.json`). |
 | **Documentation** | [`docs/`](docs/README.md) | Living user/operator guides, architecture & versioning specs, roadmap, and chronological historical archive (`docs/history/`). |
 
@@ -220,20 +220,20 @@ Run `modelrelay --help` or `modelrelay help <command>` for full flag documentati
 
 All default tests run completely offline against synthetic loopback peers and disposable directories under ignored `local/` without touching live backends, models, or application configs:
 
-```powershell
+```bash
 # Default full offline regression: rustfmt, strict clippy (-D warnings), Rust tests across
-# workspace + all 4 plugin/fixture manifests, zero-GUI CLI check, version check, PE resources,
-# and all 14 tests/offline/ suites
-./tools/test.ps1
+# workspace + all 4 plugin/fixture manifests, zero-GUI CLI check, version check, Windows PE
+# resources (on Windows), and all 14 tests/offline/ suites
+python -B tools/test.py
 
 # Iterate on Python offline suites without rebuilding Rust targets
-./tools/test.ps1 -SkipBuild
+python -B tools/test.py --skip-build
 
-# Run isolated Windows desktop / tray / job-lifetime suites (from a job-free desktop terminal)
-./tools/test.ps1 -Desktop -Tray -Lifetime
+# Run isolated Windows desktop / tray / job-lifetime suites (from a job-free Windows desktop terminal)
+python -B tools/test.py --desktop --tray --lifetime
 
 # Run opt-in OpenCode binary compatibility suites
-./tools/test.ps1 -OpenCode
+python -B tools/test.py --opencode
 ```
 
 See [TESTING.md](TESTING.md) for full details and live-run safety boundaries.
@@ -245,6 +245,6 @@ See [TESTING.md](TESTING.md) for full details and live-run safety boundaries.
 Browse the full documentation index in [`docs/README.md`](docs/README.md):
 
 - **User & Operator Guides:** [Operator CLI & Tray](docs/operator-cli.md) · [LM Studio Backend](docs/lmstudio-backend.md) · [OpenCode & T3 Code Platforms](docs/platforms.md) · [Project Skills, Settings & MCP](docs/skills-and-agent.md) · [Concurrency & Switch Grace](docs/concurrency.md) · [Local Diagnostics](docs/diagnostics.md) · [Benchmarks](docs/benchmarks.md)
-- **Architecture & Engineering:** [Architecture & Contracts](docs/architecture.md) · [Versioning Policy](docs/versioning.md) · [Testing Guide](TESTING.md)
+- **Architecture & Engineering:** [Architecture & Contracts](docs/architecture.md) · [Porting Guide](docs/porting.md) · [Versioning Policy](docs/versioning.md) · [Testing Guide](TESTING.md)
 - **Project Tracking:** [Roadmap & Open Gates](docs/roadmap.md) · [Release Packaging (`W02`) & Auto-Update Design](docs/release-and-update.md) · [Changelog](CHANGELOG.md) · [Status](STATUS.md) · [Architecture Decisions](DECISIONS.md)
 - **Historical Archive:** [Evolution & Dated Evidence (`docs/history/`)](docs/history/README.md)

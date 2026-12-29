@@ -7,6 +7,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _platform import diagnostics_env
 for _sub in ("fixtures", "desktop"):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / _sub))
 from operator_cli import serving, command
@@ -33,7 +35,7 @@ class Diagnostics(unittest.TestCase):
     def test_supervised_stream(self):
         with setup() as (peer, argv):
             root = argv[2]
-            with patch.dict(os.environ, {"LOCALAPPDATA": str(root.resolve())}), serving(root, argv=argv) as client:
+            with patch.dict(os.environ, diagnostics_env(root)), serving(root, argv=argv) as client:
                 self.client = client
                 self.action("start")
                 self.wait("recording")
@@ -61,7 +63,7 @@ class Diagnostics(unittest.TestCase):
                 self.assertLessEqual(row["first_reasoning_us"], row["first_text_us"])
 
     def test_capture(self):
-        with installation() as root, patch.dict(os.environ, {"LOCALAPPDATA": str(root.resolve())}),                 serving(root, argv=[CLI, "simulate", root]) as client:
+        with installation() as root, patch.dict(os.environ, diagnostics_env(root)),                 serving(root, argv=[CLI, "simulate", root]) as client:
             self.client = client
             folder = root / "ModelRelay" / "diagnostics-v1"
             self.assertEqual(self.action("status"), "off")

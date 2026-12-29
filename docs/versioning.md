@@ -15,7 +15,7 @@ ModelRelay uses [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html)
 
 | Component | Versioning | Source of truth |
 | --- | --- | --- |
-| Workspace crates (`crates/*`) | Lockstep | Root `[workspace.package].version` in `Cargo.toml` (all crates inherit `version.workspace = true`; `crates/modelrelay-plugin-sdk/Cargo.toml` mirrors it explicitly so standalone plugin workspaces can depend on it by path, enforced by `tools/version.ps1 -Check`). |
+| Workspace crates (`crates/*`) | Lockstep | Root `[workspace.package].version` in `Cargo.toml` (all crates inherit `version.workspace = true`; `crates/modelrelay-plugin-sdk/Cargo.toml` mirrors it explicitly so standalone plugin workspaces can depend on it by path, enforced by `python -B tools/version.py check`). |
 | First-party plugins (`plugins/*`, `tests/fixtures/mock-backend`) | Independent SemVer | Each plugin's own `Cargo.toml` `version` and required `"version"` field in `plugin.json` (plus `observer.json` / `fixture.json`), validated by `modelrelay-plugin-sdk::manifest::is_valid_semver`. |
 | Wire protocols & JSON schemas | Decoupled integers | `schema: 1`, `host: 1`, `min: 1`, `max: 1`, and `HelloReply.version: 1` evolve independently of product SemVer. |
 | Role skills (`SKILL.md` / `READY`) | Clean workspace `X.Y.Z` | Derived from `modelrelay_skills::VERSION` (`CARGO_PKG_VERSION`) and injected into platform plugin fragments via `{{version}}`. Never includes `+g<sha>` build metadata so skill SHA-256 digests stay stable across commits on the same version. |
@@ -47,18 +47,18 @@ Untagged builds compute SemVer 2.0.0 build metadata at compile time (`crates/mod
 
 ## 5. Tooling & automated drift checks
 
-```powershell
+```bash
 # Inspect current workspace, SDK, and plugin versions
-./tools/version.ps1 -Show
+python -B tools/version.py show
 
-# Enforce all workspace, plugin manifest, and legacy-identifier invariants (also run by tools/test.ps1)
-./tools/version.ps1 -Check
+# Enforce all workspace, plugin manifest, and legacy-identifier invariants (also run by tools/test.py)
+python -B tools/version.py check
 
 # Bump workspace or an individual plugin cleanly
-./tools/version.ps1 -Set 0.2.0 -Target workspace
-./tools/version.ps1 -Set 0.2.0 -Target lmstudio
+python -B tools/version.py set 0.2.0 --target workspace
+python -B tools/version.py set 0.2.0 --target lmstudio
 
-# Verify Windows PE VERSIONINFO & icons across CLI, tray, and first-party plugins
+# Verify Windows PE VERSIONINFO & icons across CLI, tray, and first-party plugins (Windows)
 ./tests/offline/windows_resources.ps1
 ```
 

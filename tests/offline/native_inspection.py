@@ -5,14 +5,18 @@ import json
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _platform import cli_bin, plugin_bin, stage_manifest
+
 FIXTURES = Path("plugins/lmstudio-backend/fixtures")
-PLUGIN = Path("local/lmstudio-plugin/debug/lmstudio-observer.exe")
-CLI = Path("target/debug/modelrelay.exe")
+PLUGIN = plugin_bin("local/lmstudio-plugin", "lmstudio-observer")
+CLI = cli_bin()
 RESIDENT = json.loads((FIXTURES / "residents.json").read_bytes())["result"][0]
 PREDICTION = {"fields": [{"key": f"prediction.{i}", "value": i} for i in range(9)]}
 THREADS = {"key": "llm.load.llama.cpuThreadPoolSize", "value": 8}
@@ -32,7 +36,7 @@ def isolated():
         root = Path(temp)
         directory = root / "plugins" / "lmstudio-observer"
         directory.mkdir(parents=True)
-        shutil.copy("plugins/lmstudio-backend/observer.json", directory / "plugin.json")
+        stage_manifest(Path("plugins/lmstudio-backend/observer.json"), directory / "plugin.json")
         image = Path(shutil.copy(PLUGIN, directory))
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)

@@ -41,7 +41,10 @@ fn mock_backend_exe() -> &'static Path {
             .status()
             .unwrap();
         assert!(build.success());
-        ws.join("local/mock-build/debug/mock-backend.exe")
+        ws.join(format!(
+            "local/mock-build/debug/mock-backend{}",
+            std::env::consts::EXE_SUFFIX
+        ))
     })
 }
 
@@ -69,7 +72,8 @@ impl Sandbox {
         let _ = fs::remove_dir_all(&root);
         let plugin_dir = root.join("plugins/mock");
         fs::create_dir_all(&plugin_dir).unwrap();
-        let exe = plugin_dir.join("mock-backend.exe");
+        let exe_name = format!("mock-backend{}", std::env::consts::EXE_SUFFIX);
+        let exe = plugin_dir.join(&exe_name);
         fs::copy(mock_backend_exe(), &exe).unwrap();
         let manifest = json!({
             "schema": 1,
@@ -77,7 +81,7 @@ impl Sandbox {
             "kind": "backend",
             "id": "mock",
             "version": "0.1.0",
-            "executable": "mock-backend.exe",
+            "executable": "mock-backend",
             "min": 1,
             "max": 1,
             "capabilities": capabilities,

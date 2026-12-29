@@ -16,9 +16,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(windows)]
-use std::os::windows::fs::MetadataExt;
-
 pub const LOG_SCHEMA: u32 = 1;
 pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_ROTATIONS_PER_RUN: u32 = 4;
@@ -130,11 +127,7 @@ fn now_epoch_ms() -> u128 {
 }
 
 fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    let reparse = meta.file_attributes() & 0x400 != 0;
-    #[cfg(not(windows))]
-    let reparse = false;
-    meta.file_type().is_symlink() || reparse
+    crate::platform::is_reparse_or_symlink(meta)
 }
 
 fn ensure_safe_logs_dir(base: &Path) -> Result<PathBuf> {

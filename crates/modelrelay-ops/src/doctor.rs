@@ -310,11 +310,17 @@ pub fn run_doctor_report(
             });
         } else {
             let hint = match desk.verify {
-                DesktopVerifyMode::Sha256 => {
+                DesktopVerifyMode::Sha256 if modelrelay_core::supports_authenticode() => {
                     "If the backend app updated, open Settings → Backend & Desktop and click Auto-Detect (or switch verification to Windows Authenticode)."
                 }
-                DesktopVerifyMode::Authenticode => {
+                DesktopVerifyMode::Sha256 => {
+                    "If the backend app updated, open Settings → Backend & Desktop and click Auto-Detect to refresh the pinned SHA-256 hash."
+                }
+                DesktopVerifyMode::Authenticode if modelrelay_core::supports_authenticode() => {
                     "Ensure the executable exists at its canonical path and carries a valid trusted Windows Authenticode signature."
+                }
+                DesktopVerifyMode::Authenticode => {
+                    "Windows Authenticode verification is only supported on Windows; switch verification to Strict SHA-256 Pin."
                 }
             };
             checks.push(DoctorCheck {

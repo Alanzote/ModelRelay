@@ -1407,6 +1407,7 @@ dependencies = [
  "modelrelay-tray-windows",
  "modelrelay-ui",
  "raw-window-handle",
+ "rfd",
  "windows-sys 0.61.2",
  "winit",
 ]

@@ -1,26 +1,22 @@
 use super::{Error, File, Path, PathBuf, Result, write_receipt};
 use crate::{
     logging::{self, LogLevel},
+    platform,
     recovery::{Stage, history_hash},
 };
-use std::{
-    io::{BufRead, BufReader, Read, Seek},
-    os::windows::fs::OpenOptionsExt,
-};
+use std::io::{BufRead, BufReader, Read, Seek};
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) struct Pending {
     journal: PathBuf,
     file: File,
     digest: String,
 }
+#[cfg_attr(not(windows), allow(dead_code))]
 impl Pending {
     pub(super) fn open(journal: PathBuf, path: PathBuf, header: &str) -> Result<Self> {
         // Deny writes and replacement until the receipt has been synced.
-        let mut file = File::options()
-            .read(true)
-            .share_mode(1)
-            .open(path)
-            .map_err(|_| Error::File)?;
+        let mut file = platform::open_read_pinned(&path).map_err(|_| Error::File)?;
         validate(&mut file, header)?;
         file.rewind().map_err(|_| Error::File)?;
         let digest = history_hash(&file)?;
@@ -71,6 +67,7 @@ fn validate(input: impl Read, header: &str) -> Result<()> {
     unreachable!()
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn init(base: &Path) -> Result<()> {
     logging::init(base)?;
     let mut fields = std::collections::BTreeMap::new();
@@ -118,6 +115,7 @@ pub(crate) fn preflight_failed(detail: Option<&str>) {
     logging::emit(LogLevel::Error, "operator", "preflight_failed", detail);
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn finish(result: &Result<()>) {
     match result {
         Ok(()) => event("exit_ok"),

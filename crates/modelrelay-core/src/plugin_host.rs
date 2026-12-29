@@ -1,17 +1,16 @@
 //! Generic pinned plugin host for `provider` and `skill_binding` plugins.
 //! Uses shared typed contracts and wire envelopes from `modelrelay-plugin-sdk`.
-use crate::{Error, Result, config::pin_image, executable_hash};
+use crate::{Error, Result, config::pin_image, executable_hash, platform};
 pub use modelrelay_plugin_sdk::manifest::{PinEntry, PinsFile, PluginManifest};
 use modelrelay_plugin_sdk::{
     framing::{DEFAULT_MAX_FRAME, IncomingReply, OutgoingRequest},
-    manifest::{HelloParams, HelloReply},
+    manifest::{HelloParams, HelloReply, resolve_executable_filename},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeSet,
     fs,
     io::{Read, Write},
-    os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::mpsc,
@@ -37,9 +36,8 @@ fn is_hex64(value: &str) -> bool {
 
 fn checked_child(parent: &Path, name: &str) -> Result<PathBuf> {
     let path = parent.join(name);
-    const REPARSE_POINT: u32 = 0x400;
     let meta = fs::symlink_metadata(&path).map_err(|_| Error::File)?;
-    if meta.file_type().is_symlink() || meta.file_attributes() & REPARSE_POINT != 0 {
+    if platform::is_reparse_or_symlink(&meta) {
         return Err(Error::Path);
     }
     let canon = path.canonicalize().map_err(|_| Error::File)?;
@@ -143,11 +141,7 @@ fn read_verified_manifest(
     {
         return Err(Error::Manifest);
     }
-    if !manifest
-        .executable
-        .strip_suffix(".exe")
-        .is_some_and(valid_id)
-    {
+    if resolve_executable_filename(&manifest.executable).is_none() {
         return Err(Error::Path);
     }
     Ok((dir, manifest))
@@ -317,7 +311,8 @@ impl PluginClient {
                 return Err(Error::Unsupported);
             }
         }
-        let exe_path = checked_child(&dir, &manifest.executable)?;
+        let exe_name = resolve_executable_filename(&manifest.executable).ok_or(Error::Path)?;
+        let exe_path = checked_child(&dir, &exe_name)?;
         if !exe_path.is_file() {
             return Err(Error::Path);
         }
@@ -327,11 +322,7 @@ impl PluginClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-        }
+        platform::configure_background_command(&mut cmd, false);
         let mut child = cmd.spawn().map_err(|_| Error::Launch)?;
         drop(_guard);
         let stdin = child.stdin.take().ok_or(Error::Launch)?;
@@ -511,21 +502,21 @@ mod tests {
         fs::create_dir_all(&t3_dir).unwrap();
         fs::create_dir_all(&be_dir).unwrap();
 
-        let t3_exe = t3_dir.join("t3-code.exe");
-        let be_exe = be_dir.join("lmstudio-backend.exe");
+        let t3_exe = t3_dir.join(format!("t3-code{}", std::env::consts::EXE_SUFFIX));
+        let be_exe = be_dir.join(format!("lmstudio-backend{}", std::env::consts::EXE_SUFFIX));
         fs::write(&t3_exe, b"fake-t3-exe").unwrap();
         fs::write(&be_exe, b"fake-be-exe").unwrap();
 
         let t3_manifest = t3_dir.join("plugin.json");
         fs::write(
             &t3_manifest,
-            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code.exe","min":1,"max":1,"capabilities":["skill_binding","mcp_config"]}"#,
+            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code","min":1,"max":1,"capabilities":["skill_binding","mcp_config"]}"#,
         )
         .unwrap();
         let be_manifest = be_dir.join("plugin.json");
         fs::write(
             &be_manifest,
-            r#"{"schema":1,"host":1,"kind":"backend","id":"lmstudio","version":"0.1.0","executable":"lmstudio-backend.exe","min":1,"max":1,"capabilities":["validate","inspect","lifecycle","settings_schema"]}"#,
+            r#"{"schema":1,"host":1,"kind":"backend","id":"lmstudio","version":"0.1.0","executable":"lmstudio-backend","min":1,"max":1,"capabilities":["validate","inspect","lifecycle","settings_schema"]}"#,
         )
         .unwrap();
 
@@ -581,7 +572,7 @@ mod tests {
         // Optional metadata fields round-trip when valid and fail closed when malformed.
         fs::write(
             &t3_manifest,
-            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code.exe","min":1,"max":1,"capabilities":["skill_binding","mcp_config"],"display_name":"Sample Host","description":"Integrates host tooling.","author":"Example","homepage":"https://example.org/host"}"#,
+            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code","min":1,"max":1,"capabilities":["skill_binding","mcp_config"],"display_name":"Sample Host","description":"Integrates host tooling.","author":"Example","homepage":"https://example.org/host"}"#,
         )
         .unwrap();
         map.get_mut("t3-code").unwrap().manifest_sha256 = executable_hash(&t3_manifest).unwrap();
@@ -609,7 +600,7 @@ mod tests {
 
         fs::write(
             &t3_manifest,
-            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code.exe","min":1,"max":1,"capabilities":["skill_binding","mcp_config"],"homepage":"file:///C:/bad.exe"}"#,
+            r#"{"schema":1,"host":1,"kind":"platform","id":"t3-code","version":"0.1.0","executable":"t3-code","min":1,"max":1,"capabilities":["skill_binding","mcp_config"],"homepage":"file:///C:/bad.exe"}"#,
         )
         .unwrap();
         map.get_mut("t3-code").unwrap().manifest_sha256 = executable_hash(&t3_manifest).unwrap();

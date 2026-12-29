@@ -16,16 +16,19 @@ import tempfile
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "tests"))
 sys.path.insert(0, str(REPO_ROOT / "tools"))
+from _platform import exe_name  # noqa: E402
 import migrate_agent_v3_store as mig  # noqa: E402
 
 
 def find_modelrelay_exe() -> Path:
-    for rel in ("target/debug/modelrelay.exe", "target/release/modelrelay.exe"):
+    binary = exe_name("modelrelay")
+    for rel in (f"target/debug/{binary}", f"target/release/{binary}"):
         candidate = REPO_ROOT / rel
         if candidate.is_file():
             return candidate
-    raise FileNotFoundError("modelrelay.exe not found under target/debug or target/release")
+    raise FileNotFoundError(f"{binary} not found under target/debug or target/release")
 
 
 def run_git(repo: Path, *args: str) -> str:

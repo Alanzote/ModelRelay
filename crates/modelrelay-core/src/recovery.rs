@@ -3,12 +3,12 @@
 use crate::{
     Error, Result,
     config::{Backend, child},
+    crypto, platform,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{ErrorKind, Read, Seek, Write},
-    os::windows::fs::OpenOptionsExt,
     path::Path,
 };
 
@@ -85,13 +85,8 @@ impl Journal {
             return Err(Error::Path);
         }
         // Deny concurrent readers, replacement and writes for the entire host lifetime.
-        let mut file = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create_new(fresh)
-            .share_mode(0)
-            .open(path)
-            .map_err(|_| Error::File)?;
+        let mut file =
+            platform::open_exclusive_lock(&path, fresh, true).map_err(|_| Error::File)?;
         let header = format!(
             "{name} {} {} {} {}{}\n",
             backend.id,
@@ -167,49 +162,6 @@ impl Journal {
 }
 
 // Persistent histories may outgrow the bounded configuration/image reader.
-pub(crate) fn history_hash(mut input: impl Read) -> Result<String> {
-    use windows_sys::Win32::Security::Cryptography::*;
-    struct Hash(BCRYPT_HASH_HANDLE);
-    impl Drop for Hash {
-        fn drop(&mut self) {
-            // SAFETY: this wrapper uniquely owns a successfully created hash.
-            unsafe {
-                BCryptDestroyHash(self.0);
-            }
-        }
-    }
-    let mut handle = std::ptr::null_mut();
-    // SAFETY: CNG allocates the hash object and writes the handle to our local.
-    if unsafe {
-        BCryptCreateHash(
-            BCRYPT_SHA256_ALG_HANDLE,
-            &mut handle,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null(),
-            0,
-            0,
-        )
-    } != 0
-    {
-        return Err(Error::Integrity);
-    }
-    let hash = Hash(handle);
-    let mut buffer = [0u8; 16384];
-    loop {
-        let n = input.read(&mut buffer).map_err(|_| Error::File)?;
-        if n == 0 {
-            break;
-        }
-        // SAFETY: n is bounded by the initialized buffer, hash remains live.
-        if unsafe { BCryptHashData(hash.0, buffer.as_ptr(), n as u32, 0) } != 0 {
-            return Err(Error::Integrity);
-        }
-    }
-    let mut digest = [0u8; 32];
-    // SAFETY: writable SHA-256 output, exactly 32 bytes.
-    if unsafe { BCryptFinishHash(hash.0, digest.as_mut_ptr(), 32, 0) } != 0 {
-        return Err(Error::Integrity);
-    }
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+pub(crate) fn history_hash(input: impl Read) -> Result<String> {
+    crypto::sha256_reader(input, None)
 }

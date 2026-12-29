@@ -1279,21 +1279,32 @@ pub(crate) fn render_desktop_verify_selector(
             )
             .on_hover_text("Pins the exact executable SHA-256 digest. App updates require refreshing the hash via Auto-Detect.")
             .changed();
-        changed |= ui
-            .radio_value(
-                verify,
-                modelrelay_core::DesktopVerifyMode::Authenticode,
-                "Windows Authenticode Signature",
-            )
-            .on_hover_text("Verifies the canonical executable path and trusted Windows Authenticode signature on every launch, allowing signed app updates without manual re-pinning. Still fails closed on unsigned, tampered, moved, or symlinked executables.")
-            .changed();
+        if modelrelay_core::supports_authenticode()
+            || *verify == modelrelay_core::DesktopVerifyMode::Authenticode
+        {
+            ui.add_enabled_ui(modelrelay_core::supports_authenticode(), |ui| {
+                changed |= ui
+                    .radio_value(
+                        verify,
+                        modelrelay_core::DesktopVerifyMode::Authenticode,
+                        "Windows Authenticode Signature",
+                    )
+                    .on_hover_text("Verifies the canonical executable path and trusted Windows Authenticode signature on every launch, allowing signed app updates without manual re-pinning. Still fails closed on unsigned, tampered, moved, or symlinked executables.")
+                    .changed();
+            });
+        }
     });
     let note = match verify {
         modelrelay_core::DesktopVerifyMode::Sha256 => {
             "Verifies exact SHA-256 digest before launch. Frequent backend app updates will require re-running Auto-Detect."
         }
-        modelrelay_core::DesktopVerifyMode::Authenticode => {
+        modelrelay_core::DesktopVerifyMode::Authenticode
+            if modelrelay_core::supports_authenticode() =>
+        {
             "Verifies trusted Windows Authenticode signature + canonical path before launch. Survives signed backend updates cleanly; fails closed if unsigned or tampered."
+        }
+        modelrelay_core::DesktopVerifyMode::Authenticode => {
+            "Windows Authenticode verification is only available on Windows. Switch to Strict SHA-256 Pin on this platform."
         }
     };
     ui.label(RichText::new(note).color(pal.text_muted).size(11.5));

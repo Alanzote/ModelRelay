@@ -623,7 +623,7 @@ async fn handle_sync_command(
                 if let Some(mut prov_opts) = setup_provider {
                     prov_opts.plugins_dir = Some(plugins_dir.clone());
                     prov_opts.installation_dir = Some(install_dir.to_path_buf());
-                    let exe = install_dir.join("modelrelay.exe");
+                    let exe = install_dir.join(modelrelay_core::CLI_BINARY);
                     if exe.is_file() {
                         prov_opts.modelrelay_exe = Some(exe);
                     }
@@ -673,7 +673,7 @@ async fn handle_sync_command(
         } => {
             options.plugins_dir = Some(plugins_dir);
             options.installation_dir = Some(install_dir.to_path_buf());
-            let exe = install_dir.join("modelrelay.exe");
+            let exe = install_dir.join(modelrelay_core::CLI_BINARY);
             if exe.is_file() {
                 options.modelrelay_exe = Some(exe);
             }
@@ -692,7 +692,7 @@ async fn handle_sync_command(
         } => {
             options.plugins_dir = Some(plugins_dir);
             options.installation_dir = Some(install_dir.to_path_buf());
-            let exe = install_dir.join("modelrelay.exe");
+            let exe = install_dir.join(modelrelay_core::CLI_BINARY);
             if exe.is_file() {
                 options.modelrelay_exe = Some(exe);
             }
@@ -1150,35 +1150,65 @@ fn scan_projects_badge(install_dir: &Path) -> ProjectsBadge {
 
 fn expand_allowed_candidate(template: &str) -> Option<PathBuf> {
     let trimmed = template.trim();
-    let prefixes = [
-        ("%LOCALAPPDATA%\\", "LOCALAPPDATA"),
-        ("%USERPROFILE%\\", "USERPROFILE"),
-        ("%ProgramFiles%\\", "ProgramFiles"),
-        ("%ProgramFiles(x86)%\\", "ProgramFiles(x86)"),
-    ];
-    for (prefix, var) in prefixes {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            let base = PathBuf::from(std::env::var_os(var)?);
-            let rel = Path::new(rest);
-            if rel.is_absolute()
-                || rel.components().any(|c| {
-                    matches!(
-                        c,
-                        std::path::Component::ParentDir
-                            | std::path::Component::RootDir
-                            | std::path::Component::Prefix(_)
-                    )
-                })
-            {
-                return None;
-            }
-            let full = base.join(rel);
-            let meta = fs::symlink_metadata(&full).ok()?;
-            if meta.file_type().is_file() && !meta.file_type().is_symlink() {
-                return Some(full);
+    let validate_rel = |rel: &Path| -> bool {
+        !rel.is_absolute()
+            && !rel.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+    };
+    let check_regular = |full: PathBuf| -> Option<PathBuf> {
+        let meta = fs::symlink_metadata(&full).ok()?;
+        (meta.file_type().is_file() && !meta.file_type().is_symlink()).then_some(full)
+    };
+
+    #[cfg(windows)]
+    {
+        let prefixes = [
+            ("%LOCALAPPDATA%\\", "LOCALAPPDATA"),
+            ("%USERPROFILE%\\", "USERPROFILE"),
+            ("%ProgramFiles%\\", "ProgramFiles"),
+            ("%ProgramFiles(x86)%\\", "ProgramFiles(x86)"),
+        ];
+        for (prefix, var) in prefixes {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let base = PathBuf::from(std::env::var_os(var)?);
+                let rel = Path::new(rest);
+                if !validate_rel(rel) {
+                    return None;
+                }
+                return check_regular(base.join(rel));
             }
         }
     }
+
+    #[cfg(not(windows))]
+    {
+        for prefix in ["$HOME/", "~/"] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let base = PathBuf::from(std::env::var_os("HOME")?);
+                let rel = Path::new(rest);
+                if !validate_rel(rel) {
+                    return None;
+                }
+                return check_regular(base.join(rel));
+            }
+        }
+        for abs_root in ["/Applications/", "/usr/local/bin/", "/opt/"] {
+            if let Some(rest) = trimmed.strip_prefix(abs_root) {
+                let rel = Path::new(rest);
+                if !validate_rel(rel) {
+                    return None;
+                }
+                return check_regular(Path::new(abs_root).join(rel));
+            }
+        }
+    }
+
     None
 }
 
@@ -1207,7 +1237,8 @@ fn auto_detect_desktop(
         }
         None => None,
     };
-    let authenticode_supported = modelrelay_core::verify_authenticode(&image).is_ok()
+    let authenticode_supported = modelrelay_core::supports_authenticode()
+        && modelrelay_core::verify_authenticode(&image).is_ok()
         && probe_image
             .as_ref()
             .is_none_or(|p| modelrelay_core::verify_authenticode(p).is_ok());

@@ -18,6 +18,32 @@ fn is_valid_single_line_text(value: &str, max_chars: usize) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+/// Validate an identifier used for plugin IDs, capabilities, and executable stems.
+pub fn is_valid_plugin_id(id: &str) -> bool {
+    (1..=80).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Validate a plugin manifest `executable` field and resolve it to the exact
+/// filename expected on the current OS (fail-closed).
+///
+/// Accepts extensionless valid stems on all OSes (appending `std::env::consts::EXE_SUFFIX`,
+/// e.g. `.exe` on Windows and empty on Unix) and also accepts `<valid-stem>.exe` on Windows
+/// for backward compatibility with existing pinned Windows manifests.
+pub fn resolve_executable_filename(raw: &str) -> Option<String> {
+    let stem = if cfg!(windows) {
+        raw.strip_suffix(".exe").unwrap_or(raw)
+    } else {
+        raw
+    };
+    if !is_valid_plugin_id(stem) {
+        return None;
+    }
+    Some(format!("{stem}{}", std::env::consts::EXE_SUFFIX))
+}
+
 /// Validate an optional human-readable plugin display name.
 pub fn is_valid_display_name(value: &str) -> bool {
     is_valid_single_line_text(value, MAX_DISPLAY_NAME_CHARS)
@@ -520,5 +546,38 @@ mod tests {
             describe_capability("custom_extra").tier,
             CapabilityTier::Feature
         );
+    }
+
+    #[test]
+    fn resolves_platform_executable_filenames_fail_closed() {
+        let expected = format!("sample-plugin{}", std::env::consts::EXE_SUFFIX);
+        assert_eq!(
+            resolve_executable_filename("sample-plugin").as_deref(),
+            Some(expected.as_str())
+        );
+        if cfg!(windows) {
+            assert_eq!(
+                resolve_executable_filename("sample-plugin.exe").as_deref(),
+                Some("sample-plugin.exe")
+            );
+        } else {
+            assert!(resolve_executable_filename("sample-plugin.exe").is_none());
+        }
+        for bad in [
+            "",
+            ".exe",
+            "../sample",
+            "sub/sample",
+            r"sub\sample.exe",
+            r"C:\windows\cmd.exe",
+            "sample.sh",
+            "sample name",
+            "sample.exe.exe",
+        ] {
+            assert!(
+                resolve_executable_filename(bad).is_none(),
+                "expected invalid executable: {bad}"
+            );
+        }
     }
 }

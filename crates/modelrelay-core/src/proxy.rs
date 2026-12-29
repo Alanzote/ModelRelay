@@ -585,32 +585,8 @@ fn reply(code: u16, body: &impl Serialize) -> Response<Body> {
         .unwrap()
 }
 
-// Existence of a named kernel object prevents another supervising process
-// in a different run directory from qualifying this same loopback port.
-// This cannot exclude direct clients or confer ownership of a resident.
-pub(crate) fn reserve_endpoint(port: u16) -> Result<std::os::windows::io::OwnedHandle> {
-    use std::os::windows::io::{FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
-        System::Threading::CreateMutexW,
-    };
-    let name: Vec<u16> = format!("Global\\ModelRelay-qualification-127.0.0.1-{port}\0")
-        .encode_utf16()
-        .collect();
-    // SAFETY: NUL-terminated name lives through the call. The returned
-    // non-null handle is owned exactly once, including on collision.
-    unsafe {
-        let raw = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
-        let error = GetLastError();
-        if raw.is_null() {
-            return Err(Error::Blocked);
-        }
-        let guard = OwnedHandle::from_raw_handle(raw);
-        if error == ERROR_ALREADY_EXISTS {
-            return Err(Error::Busy);
-        }
-        Ok(guard)
-    }
+pub(crate) fn reserve_endpoint(port: u16) -> Result<crate::platform::EndpointGuard> {
+    crate::platform::reserve_endpoint(port)
 }
 
 /// Consume a single reviewed relay file. Keep the same read share through
@@ -650,7 +626,7 @@ pub(crate) async fn serve_qualification(
     host: Supervisor,
     digest: &str,
     limits: Option<crate::scheduler::Limits>,
-    guard: std::os::windows::io::OwnedHandle,
+    guard: crate::platform::EndpointGuard,
     listener: TcpListener,
     operator: Option<(&std::path::Path, crate::live::Launch)>,
 ) -> Result<()> {
@@ -714,30 +690,7 @@ fn exclusive_listener(addr: SocketAddr) -> Result<TcpListener> {
 }
 
 pub(crate) fn exclusive_socket(addr: SocketAddr) -> Result<tokio::net::TcpSocket> {
-    use std::os::windows::io::AsRawSocket;
-    use windows_sys::Win32::Networking::WinSock::*;
-    let socket = if addr.is_ipv4() {
-        tokio::net::TcpSocket::new_v4()
-    } else {
-        tokio::net::TcpSocket::new_v6()
-    }
-    .map_err(|_| Error::Endpoint)?;
-    let enabled = 1i32;
-    // SAFETY: live unbound socket, pointer to a four-byte BOOL for this call.
-    if unsafe {
-        setsockopt(
-            socket.as_raw_socket() as usize,
-            SOL_SOCKET,
-            SO_EXCLUSIVEADDRUSE,
-            (&enabled as *const i32).cast(),
-            4,
-        )
-    } != 0
-    {
-        return Err(Error::Endpoint);
-    }
-    socket.bind(addr).map_err(|_| Error::Endpoint)?;
-    Ok(socket)
+    crate::platform::exclusive_socket(addr)
 }
 
 pub struct Simulation {

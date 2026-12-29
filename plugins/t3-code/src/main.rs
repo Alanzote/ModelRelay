@@ -89,7 +89,7 @@ impl IntegrationPlugin for T3CodePlatform {
     fn mcp_delivery(&self, params: McpDeliveryParams) -> Result<McpDeliveryMode, &'static str> {
         let exe = params
             .modelrelay_exe
-            .unwrap_or_else(|| "modelrelay.exe".into());
+            .unwrap_or_else(|| format!("modelrelay{}", std::env::consts::EXE_SUFFIX));
         if exe.trim().is_empty() || exe.chars().any(char::is_control) {
             return Err("invalid executable");
         }

@@ -757,10 +757,14 @@ mod tests {
         let plugins = root.join("plugins");
         let be = plugins.join("fake-be");
         fs::create_dir_all(&be).unwrap();
-        fs::write(be.join("fake-be.exe"), b"fake-backend-exe").unwrap();
+        fs::write(
+            be.join(format!("fake-be{}", std::env::consts::EXE_SUFFIX)),
+            b"fake-backend-exe",
+        )
+        .unwrap();
         fs::write(
             be.join("plugin.json"),
-            r#"{"schema":1,"host":1,"kind":"backend","id":"fake-be","version":"0.1.0","executable":"fake-be.exe","min":1,"max":1,"capabilities":["inspect","validate","lifecycle"]}"#,
+            r#"{"schema":1,"host":1,"kind":"backend","id":"fake-be","version":"0.1.0","executable":"fake-be","min":1,"max":1,"capabilities":["inspect","validate","lifecycle"]}"#,
         )
         .unwrap();
         let pin = pin_plugin(&plugins, "fake-be").unwrap();
@@ -885,7 +889,7 @@ mod tests {
         // Adding http_cancel capability and re-pinning permits CancelMode::Abort.
         fs::write(
             plugins.join("fake-be").join("plugin.json"),
-            r#"{"schema":1,"host":1,"kind":"backend","id":"fake-be","version":"0.1.0","executable":"fake-be.exe","min":1,"max":1,"capabilities":["inspect","validate","lifecycle","http_cancel"]}"#,
+            r#"{"schema":1,"host":1,"kind":"backend","id":"fake-be","version":"0.1.0","executable":"fake-be","min":1,"max":1,"capabilities":["inspect","validate","lifecycle","http_cancel"]}"#,
         )
         .unwrap();
         let _ = pin_plugin(&plugins, "fake-be").unwrap();

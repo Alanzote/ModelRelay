@@ -3,15 +3,18 @@ import hashlib
 import json
 import shutil
 import socket
+import sys
 import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _platform import plugin_bin, stage_manifest
 from native_inspection import profile
 from simulation import launch, FIRST, SSE
 
-IMAGE = Path("local/lmstudio-plugin/debug/examples/lmstudio-fixture.exe")
+IMAGE = plugin_bin("local/lmstudio-plugin", "lmstudio-fixture", example=True)
 MANIFEST = Path("plugins/lmstudio-backend/fixture.json")
 VERIFY = ["listLoaded", "getInstanceProcessingState", "getLoadConfig",
           "getBasePredictionConfig", "listLoaded"]
@@ -23,7 +26,7 @@ def prepared():
         root = Path(tmp)
         plugin = root / "plugins" / "fixture"
         plugin.mkdir(parents=True)
-        shutil.copy(MANIFEST, plugin / "plugin.json")
+        stage_manifest(MANIFEST, plugin / "plugin.json")
         image = Path(shutil.copy(IMAGE, plugin))
         with socket.socket() as port:
             port.bind(("127.0.0.1", 0))

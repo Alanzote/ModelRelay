@@ -4,12 +4,15 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
-MODELRELAY_EXE = ROOT / "target" / "debug" / "modelrelay.exe"
-TRAY_EXE = ROOT / "target" / "debug" / "modelrelay-tray.exe"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _platform import IS_WINDOWS, cli_bin, exe_name, tray_bin
+
+MODELRELAY_EXE = cli_bin()
+TRAY_EXE = tray_bin()
 
 
 class AutostartCliAcceptance(unittest.TestCase):
@@ -35,8 +38,8 @@ class AutostartCliAcceptance(unittest.TestCase):
     def test_status_json_and_plan_validation_in_isolated_dir(self):
         with tempfile.TemporaryDirectory(prefix="mr-autostart-cli-") as tmp:
             stage = Path(tmp)
-            cli = stage / "modelrelay.exe"
-            tray = stage / "modelrelay-tray.exe"
+            cli = stage / exe_name("modelrelay")
+            tray = stage / exe_name("modelrelay-tray")
             shutil.copy2(MODELRELAY_EXE, cli)
             shutil.copy2(TRAY_EXE, tray)
 
@@ -44,13 +47,17 @@ class AutostartCliAcceptance(unittest.TestCase):
             st = self.run_cli(cli, "autostart", "status", "--json")
             self.assertEqual(st.returncode, 0, st.stderr)
             payload = json.loads(st.stdout)
-            self.assertEqual(payload["platform"], "windows-run-key")
-            self.assertIn("HKCU\\", payload["target"])
-            self.assertIn(
-                payload["status"],
-                {"not_installed", "installed", "conflict_external", "removed_externally"},
-            )
-            self.assertIn(payload["approval"], {"enabled", "disabled_by_os", "unknown"})
+            if IS_WINDOWS:
+                self.assertEqual(payload["platform"], "windows-run-key")
+                self.assertIn("HKCU\\", payload["target"])
+                self.assertIn(
+                    payload["status"],
+                    {"not_installed", "installed", "conflict_external", "removed_externally"},
+                )
+                self.assertIn(payload["approval"], {"enabled", "disabled_by_os", "unknown"})
+            else:
+                self.assertEqual(payload["status"], "unsupported_platform")
+                return
 
             # Validation: --delay without --start-relay fails closed before touching OS.
             bad_delay = self.run_cli(cli, "autostart", "plan", "--delay", "5")

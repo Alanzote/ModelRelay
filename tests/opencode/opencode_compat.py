@@ -1,18 +1,24 @@
-"""Opt-in Windows OpenCode 2.6.7 acceptance using only disposable local fixtures."""
+"""Opt-in OpenCode 2.7.0 acceptance using only disposable local fixtures."""
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _platform import IS_WINDOWS, plugin_bin
 from fixtures.opencode_peer import peer
 
-EXE = Path(os.environ["APPDATA"]) / "npm/node_modules/@opencode/cli/bin/opencode.exe"
-PROVIDER_EXE = Path("local/opencode-provider-build/debug/opencode-provider.exe")
+EXE = (
+    Path(os.environ.get("APPDATA", "")) / "npm/node_modules/@opencode/cli/bin/opencode.exe"
+    if IS_WINDOWS
+    else Path(shutil.which("opencode") or "")
+)
+PROVIDER_EXE = plugin_bin("local/opencode-provider-build", "opencode-provider")
 ROUTES = {"architect": 524288, "developer": 131072}
 OUTPUT_CAPS = {"architect": 32768, "developer": 16384}
 NATIVE = "@opencode/ai/providers/openai-compatible"
@@ -58,8 +64,9 @@ def environment(root):
 
 class OpenCodeFixture(unittest.TestCase):
     def setUp(self):
-        self.assertEqual(hashlib.sha256(EXE.read_bytes()).hexdigest(),
-                         "0cdf1fac4df2697fee155a193063796b4c5fa95ab52afa68599c948c88f3482e")
+        if IS_WINDOWS:
+            self.assertEqual(hashlib.sha256(EXE.read_bytes()).hexdigest(),
+                             "c5b30f63511b44e04f3d1c4a5474ee03133e2549047032f932d9e7cb4f121522")
         tmp = tempfile.TemporaryDirectory(dir="local")
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()

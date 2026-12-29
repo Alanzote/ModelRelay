@@ -57,5 +57,5 @@ modelrelay benchmark promote <run-id> --profile developer
 
 ```powershell
 # Full workspace + plugin + offline acceptance suite (includes modelrelay-bench tests and tests/offline/benchmark_cli.py)
-./tools/test.ps1
+python -B tools/test.py
 ```

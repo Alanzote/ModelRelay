@@ -11,12 +11,15 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
-CLI = ROOT / "target" / "debug" / "modelrelay.exe"
-BENCH_BACKEND_EXE = ROOT / "local" / "mock-build" / "debug" / "bench-backend.exe"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _platform import REPO_ROOT as ROOT, cli_bin, exe_name, plugin_bin, stage_manifest
+
+CLI = cli_bin()
+BENCH_BACKEND_EXE = plugin_bin("local/mock-build", "bench-backend")
 BENCH_BACKEND_MANIFEST = ROOT / "tests" / "fixtures" / "mock-backend" / "bench-plugin.json"
 TASKBOARD_SUITE = ROOT / "benchmarks" / "taskboard"
 
@@ -40,10 +43,10 @@ def stage_install(root: Path) -> tuple[Path, int]:
     plugin_dir.mkdir(parents=True)
     config_dir.mkdir(parents=True)
 
-    exe_dst = plugin_dir / "bench-backend.exe"
+    exe_dst = plugin_dir / exe_name("bench-backend")
     manifest_dst = plugin_dir / "plugin.json"
     shutil.copy2(BENCH_BACKEND_EXE, exe_dst)
-    shutil.copy2(BENCH_BACKEND_MANIFEST, manifest_dst)
+    stage_manifest(BENCH_BACKEND_MANIFEST, manifest_dst)
 
     exe_hash = sha256_file(exe_dst)
     manifest_hash = sha256_file(manifest_dst)

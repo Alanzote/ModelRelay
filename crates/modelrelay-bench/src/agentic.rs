@@ -622,14 +622,17 @@ fn batch_current_json_path(workspace_dir: &Path) -> PathBuf {
     #[cfg(windows)]
     let norm = norm.to_ascii_lowercase();
     let key = digest(norm.as_bytes()).unwrap_or_default();
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_DATA_HOME"))
+    let home = std::env::var_os("MODELRELAY_AGENT_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("ModelRelay")
-        .join("batches")
-        .join(key)
-        .join("current.json")
+        .unwrap_or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .or_else(|| std::env::var_os("XDG_DATA_HOME"))
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir)
+                .join("ModelRelay")
+                .join("batches")
+        });
+    home.join(key).join("current.json")
 }
 
 fn read_batch_state(path: &Path) -> Option<String> {

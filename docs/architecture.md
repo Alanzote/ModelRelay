@@ -56,7 +56,7 @@ tests/
   opencode/                          # Opt-in OpenCode binary compatibility & skill delivery suites
 benchmarks/                          # Declarative end-to-end agentic benchmark suites (e.g., benchmarks/taskboard/)
 resources/windows/                   # Shared Windows shell & tray icons / RC templates
-tools/                               # Unified test runner (`test.ps1`), version checker (`version.ps1`), store migration & icon generator
+tools/                               # Cross-platform test runner (`test.py`), version checker (`version.py`), store migration & icon generator
 ```
 
 ## Proxy, scheduler & concurrency

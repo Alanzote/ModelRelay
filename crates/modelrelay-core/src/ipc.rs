@@ -129,12 +129,8 @@ impl Session {
             command.env("SystemRoot", root);
         }
         // Console Ctrl+C belongs to the host. Keep the plugin available for idle verification.
-        use std::os::windows::process::CommandExt;
+        crate::platform::configure_background_command(&mut command, true);
         let mut child = command
-            .creation_flags(
-                windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP
-                    | windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
-            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

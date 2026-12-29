@@ -1,33 +1,38 @@
 //! Per-generation local control. Pipe names are discovery hints, never credentials.
-use crate::{Error, Result, scheduler::Scheduler};
+use crate::{Error, Result, platform, scheduler::Scheduler};
 use serde::{Deserialize, Serialize};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+
+#[cfg(windows)]
 use std::{
-    net::SocketAddr,
     os::windows::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+    sync::atomic::{AtomicBool, Ordering},
 };
+#[cfg(windows)]
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions},
     time::timeout,
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{ERROR_PIPE_BUSY, FILETIME, HANDLE, WAIT_OBJECT_0},
     Security::*,
     System::{Console::*, Pipes::*, Threading::*},
 };
 
+#[cfg_attr(not(windows), allow(dead_code))]
 const PREFIX: &str = "ModelRelay-v1-";
+#[cfg(windows)]
 const ROOT: &str = r"\\.\pipe\";
 pub(crate) const DRAIN: Duration = Duration::from_secs(10);
+
+#[cfg(windows)]
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 unsafe extern "system" fn interrupt(event: u32) -> i32 {
     if event != CTRL_C_EVENT {
         return 0;
@@ -35,11 +40,18 @@ unsafe extern "system" fn interrupt(event: u32) -> i32 {
     INTERRUPTED.store(true, Ordering::Release);
     1
 }
+#[cfg(windows)]
 pub(crate) fn interrupted() -> bool {
     INTERRUPTED.load(Ordering::Acquire)
 }
+#[cfg(not(windows))]
+pub(crate) fn interrupted() -> bool {
+    false
+}
 
+#[cfg(windows)]
 struct Handler;
+#[cfg(windows)]
 impl Drop for Handler {
     fn drop(&mut self) {
         // SAFETY: unregister the same static callback.
@@ -51,6 +63,7 @@ impl Drop for Handler {
 
 // TOKEN_USER includes a pointer into its own buffer. Compare while both buffers
 // remain at their original addresses, aligned for the pointer and inline SID.
+#[cfg(windows)]
 fn user(process: HANDLE, storage: &mut [usize; 128]) -> Result<()> {
     let mut token = std::ptr::null_mut();
     let mut len = 0;
@@ -73,6 +86,7 @@ fn user(process: HANDLE, storage: &mut [usize; 128]) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(windows)]
 pub(crate) fn generation(process: HANDLE, pid: u32) -> Result<String> {
     let [mut start, mut end, mut kernel, mut cpu] = [FILETIME::default(); 4];
     // SAFETY: all four outputs are distinct writable FILETIMEs.
@@ -84,24 +98,26 @@ pub(crate) fn generation(process: HANDLE, pid: u32) -> Result<String> {
         start.dwHighDateTime, start.dwLowDateTime
     ))
 }
+#[cfg_attr(not(windows), allow(dead_code))]
 fn allowed_peer_images(current: &std::path::Path) -> Vec<std::path::PathBuf> {
     let Some(name) = current.file_name().and_then(|n| n.to_str()) else {
         return vec![current.to_path_buf()];
     };
-    if name.eq_ignore_ascii_case("modelrelay-tray.exe") {
-        // Standalone tray always communicates with its sibling modelrelay.exe operator binary.
-        vec![current.with_file_name("modelrelay.exe")]
-    } else if name.eq_ignore_ascii_case("modelrelay.exe") {
-        // Operator/CLI communicates with modelrelay.exe itself or its sibling modelrelay-tray.exe.
+    if platform::is_binary_name(name, platform::TRAY_BINARY) {
+        // Standalone tray always communicates with its sibling CLI operator binary.
+        vec![current.with_file_name(platform::CLI_BINARY)]
+    } else if platform::is_binary_name(name, platform::CLI_BINARY) {
+        // Operator/CLI communicates with itself or its sibling tray binary.
         vec![
             current.to_path_buf(),
-            current.with_file_name("modelrelay-tray.exe"),
+            current.with_file_name(platform::TRAY_BINARY),
         ]
     } else {
         vec![current.to_path_buf()]
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn peer(pipe: HANDLE, server: bool) -> Result<(OwnedHandle, String)> {
     let mut pid = 0;
     // SAFETY: the connected pipe stays open throughout verification. Pin the
@@ -121,10 +137,12 @@ pub(crate) fn peer(pipe: HANDLE, server: bool) -> Result<(OwnedHandle, String)> 
     verified_process_any(pid, &allowed)
 }
 
+#[cfg(windows)]
 pub(crate) fn verified_process(pid: u32, image: &std::path::Path) -> Result<(OwnedHandle, String)> {
     verified_process_any(pid, &[image.to_path_buf()])
 }
 
+#[cfg(windows)]
 fn verified_process_any(pid: u32, images: &[std::path::PathBuf]) -> Result<(OwnedHandle, String)> {
     let mut path = vec![0u16; 32768];
     let mut len = path.len() as u32;
@@ -450,21 +468,25 @@ pub struct Status {
     pub blocked_detail: Option<String>,
     pub draining: bool,
 }
+#[cfg(windows)]
 fn pipe_name(id: &str) -> String {
     format!("{ROOT}{PREFIX}{id}")
 }
+#[cfg(windows)]
 pub(crate) struct Control {
     pub id: String,
     task: tokio::task::JoinHandle<()>,
     _handler: Handler,
     closing: Arc<AtomicBool>,
 }
+#[cfg(windows)]
 impl Drop for Control {
     fn drop(&mut self) {
         self.closing.store(true, Ordering::Release);
         self.task.abort()
     }
 }
+#[cfg(windows)]
 impl Control {
     pub fn monitor(&self) -> tokio::task::AbortHandle {
         self.task.abort_handle()
@@ -531,6 +553,7 @@ impl Control {
         })
     }
 }
+#[cfg(windows)]
 async fn exchange(
     pipe: &mut NamedPipeServer,
     id: &str,
@@ -595,6 +618,7 @@ async fn exchange(
     Ok(())
 }
 
+#[cfg(windows)]
 pub fn runs() -> Result<Vec<String>> {
     let mut ids = Vec::new();
     for entry in std::fs::read_dir(ROOT).map_err(|_| Error::File)? {
@@ -612,6 +636,7 @@ pub fn runs() -> Result<Vec<String>> {
     ids.dedup();
     Ok(ids)
 }
+#[cfg(windows)]
 async fn open_pipe_with_retry(
     target: &str,
 ) -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
@@ -639,6 +664,7 @@ pub enum Diagnostics {
     Export = 5,
 }
 
+#[cfg(windows)]
 pub async fn diagnostics(id: &str, action: Diagnostics) -> Result<Status> {
     let snapshot = send(id, action as u8).await?;
     if snapshot.diagnostics.is_empty() {
@@ -647,9 +673,11 @@ pub async fn diagnostics(id: &str, action: Diagnostics) -> Result<Status> {
     Ok(snapshot)
 }
 
+#[cfg(windows)]
 pub async fn request(id: &str, stop: bool) -> Result<Status> {
     send(id, u8::from(stop)).await
 }
+#[cfg(windows)]
 async fn send(id: &str, op: u8) -> Result<Status> {
     let stop = op == 1;
     if !runs()?.iter().any(|run| run == id) {
@@ -711,6 +739,51 @@ async fn send(id: &str, op: u8) -> Result<Status> {
         .map_err(|_| Error::Launch)??;
     }
     Ok(status)
+}
+
+#[cfg(not(windows))]
+pub(crate) struct Control {
+    pub id: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+#[cfg(not(windows))]
+impl Drop for Control {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[cfg(not(windows))]
+impl Control {
+    pub fn monitor(&self) -> tokio::task::AbortHandle {
+        self.task.abort_handle()
+    }
+
+    pub fn failed(&self) -> bool {
+        self.task.is_finished()
+    }
+
+    pub fn start(_s: Arc<Scheduler>, _listener: SocketAddr) -> Result<Self> {
+        let id = format!("{}-0000000000000000", std::process::id());
+        let task = tokio::spawn(std::future::pending::<()>());
+        Ok(Self { id, task })
+    }
+}
+
+#[cfg(not(windows))]
+pub fn runs() -> Result<Vec<String>> {
+    Ok(Vec::new())
+}
+
+#[cfg(not(windows))]
+pub async fn diagnostics(_id: &str, _action: Diagnostics) -> Result<Status> {
+    Err(Error::Unsupported)
+}
+
+#[cfg(not(windows))]
+pub async fn request(_id: &str, _stop: bool) -> Result<Status> {
+    Err(Error::Unsupported)
 }
 
 #[cfg(test)]
@@ -830,6 +903,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn busy_pipe_client_retries_and_succeeds() {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -863,9 +937,10 @@ mod tests {
 
     #[test]
     fn sibling_tray_and_cli_peer_images_match_same_directory_only() {
-        let tray = std::path::PathBuf::from(r"C:\ModelRelay\modelrelay-tray.exe");
-        let cli = std::path::PathBuf::from(r"C:\ModelRelay\modelrelay.exe");
-        let other = std::path::PathBuf::from(r"C:\ModelRelay\other.exe");
+        let base = std::path::Path::new("ModelRelay");
+        let tray = base.join(platform::TRAY_BINARY);
+        let cli = base.join(platform::CLI_BINARY);
+        let other = base.join(format!("other{}", std::env::consts::EXE_SUFFIX));
 
         assert_eq!(allowed_peer_images(&tray), vec![cli.clone()]);
         assert_eq!(allowed_peer_images(&cli), vec![cli, tray]);

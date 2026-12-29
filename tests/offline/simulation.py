@@ -6,14 +6,18 @@ import json
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _platform import IS_WINDOWS, cli_bin, exe_name, plugin_bin, stage_manifest
+
 FIXTURE = Path("tests/fixtures/mock-backend")
-CLI = Path("target/debug/modelrelay.exe")
+CLI = cli_bin()
 CHAT = "/v1/chat/completions"
 FIRST = b'data: {"reasoning":"r"}\n\n'
 SSE = (FIRST + b'data: {"id":"call_7","tool":"t"}\n\n'
@@ -77,8 +81,8 @@ def installation(conflict=False):
         root = Path(temp)
         directory = root / "plugins" / "fixture"
         directory.mkdir(parents=True)
-        shutil.copy(FIXTURE / "plugin.json", directory)
-        exe = Path(shutil.copy("local/mock-build/debug/mock-backend.exe", directory))
+        stage_manifest(FIXTURE / "plugin.json", directory / "plugin.json")
+        exe = Path(shutil.copy(plugin_bin("local/mock-build", "mock-backend"), directory))
         config = json.loads((FIXTURE / "relay.example.json").read_text())
         config["profiles"].append(dict(id="large", model="sample", backend="local",
                                        context=8192, settings=dict(lanes=4)))
@@ -94,7 +98,11 @@ def installation(conflict=False):
 
 
 @contextmanager
-def launch(root, conflict=False, image="mock-backend.exe"):
+def launch(root, conflict=False, image=None):
+    if image is None:
+        image = exe_name("mock-backend")
+    else:
+        image = exe_name(image)
     directory = root / "plugins" / "fixture"
     with subprocess.Popen([CLI, "simulate", root], stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True) as proc:
@@ -125,15 +133,16 @@ def launch(root, conflict=False, image="mock-backend.exe"):
                 for conn in client.connections:
                     conn.close()
             # Wait for Windows to release the executable mapping. No write occurs.
-            deadline = time.monotonic() + 5
-            while True:
-                try:
-                    with (directory / image).open("r+b"):
-                        break
-                except PermissionError:
-                    if time.monotonic() > deadline:
-                        raise
-                    time.sleep(.02)
+            if IS_WINDOWS:
+                deadline = time.monotonic() + 5
+                while True:
+                    try:
+                        with (directory / image).open("r+b"):
+                            break
+                    except PermissionError:
+                        if time.monotonic() > deadline:
+                            raise
+                        time.sleep(.02)
 
 
 @contextmanager

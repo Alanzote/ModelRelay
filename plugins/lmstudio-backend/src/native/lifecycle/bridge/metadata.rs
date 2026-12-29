@@ -116,13 +116,26 @@ fn schema() -> SettingsSchemaReply {
         default_endpoint: Some(SocketAddr::from(([127, 0, 0, 1], 1234))),
         supports_local_desktop: true,
         desktop_preset: Some(DesktopAutoConfigSpec {
-            image_candidates: vec![
-                r"%LOCALAPPDATA%\Programs\LM Studio\LM Studio.exe".into(),
-                r"%ProgramFiles%\LM Studio\LM Studio.exe".into(),
-            ],
+            image_candidates: if cfg!(target_os = "windows") {
+                vec![
+                    r"%LOCALAPPDATA%\Programs\LM Studio\LM Studio.exe".into(),
+                    r"%ProgramFiles%\LM Studio\LM Studio.exe".into(),
+                ]
+            } else if cfg!(target_os = "macos") {
+                vec!["/Applications/LM Studio.app/Contents/MacOS/LM Studio".into()]
+            } else {
+                vec![
+                    "$HOME/.local/bin/lm-studio".into(),
+                    "/opt/lm-studio/lm-studio".into(),
+                ]
+            },
             launch_args: vec!["--run-as-service".into()],
-            window_class: Some("Chrome_WidgetWin_1".into()),
-            probe_candidates: vec![r"%USERPROFILE%\.lmstudio\bin\lms.exe".into()],
+            window_class: cfg!(target_os = "windows").then(|| "Chrome_WidgetWin_1".into()),
+            probe_candidates: if cfg!(target_os = "windows") {
+                vec![r"%USERPROFILE%\.lmstudio\bin\lms.exe".into()]
+            } else {
+                vec!["$HOME/.lmstudio/bin/lms".into()]
+            },
             probe_args: vec!["ps".into(), "--json".into()],
             service: Some(DesktopServicePreset {
                 status_args: vec!["daemon".into(), "status".into(), "--json".into()],
