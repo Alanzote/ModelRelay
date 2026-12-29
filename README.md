@@ -50,7 +50,7 @@ modelrelay benchmark promote run-b --profile developer
 | Topic | Guide |
 | --- | --- |
 | Architecture, workspace layout & plugin contracts | [Architecture](docs/architecture.md) |
-| Versioning policy, build metadata & release workflow | [Versioning](docs/versioning.md), [Changelog](CHANGELOG.md) |
+| Versioning policy, build metadata & release workflow | [Versioning](docs/versioning.md), [Release & Auto-Update Design](docs/release-and-update.md), [Changelog](CHANGELOG.md) |
 | Cross-platform `egui` tray & desktop UI specification | [Tray & UI Plan](docs/ui-tray-plan.md) |
 | Running the Windows CLI, tray & desktop lifecycle | [Operator CLI & Tray](docs/operator-cli.md) |
 | Pluggable role skills & `modelrelay mcp` workflow | [Skills & MCP](docs/skills-and-agent.md) |

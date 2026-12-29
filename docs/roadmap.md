@@ -14,4 +14,4 @@ Historical pre-reset milestone specifications (`M1`–`M4`, `R01`–`R04`, `v2.x
 
 | Area | Open work / acceptance gate |
 | --- | --- |
-| **Release packaging (`W02`)** | Reproducible clean-machine setup, documented supported versions, release artifact hashes, SemVer Git tags (`v0.1.0` / `plugin/<id>/v0.1.0`), and full desktop/tray/OpenCode sign-off. |
+| **Release packaging (`W02`) & GitHub Auto-Update (Deferred)** | Deferred design saved in [`docs/release-and-update.md`](release-and-update.md) (including crate & `winget`/`scoop` trade-offs to revisit). No code started; revisit when prioritizing external `v0.1.0` release packaging and local desktop/tray/OpenCode sign-off. |
