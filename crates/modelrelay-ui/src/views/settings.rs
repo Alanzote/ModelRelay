@@ -2796,90 +2796,102 @@ fn render_plugins_pins(
         .filter(|p| p.status == PluginPinStatus::Unpinned)
         .count();
 
-    widgets::card(ui, pal, |ui| {
-        widgets::header_row(ui, |ui| {
-            ui.label(
-                RichText::new("Installed Plugins")
-                    .color(pal.text_primary)
-                    .strong()
-                    .size(14.5),
+    // Compact summary bar (no redundant outer category card — matches Projects card list directly).
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 24.0),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            ui.set_min_height(24.0);
+            if issue_count > 0 {
+                widgets::status_pill(
+                    ui,
+                    &format!("{issue_count} needs attention"),
+                    pal.error,
+                    true,
+                    pal,
+                );
+            }
+            if unpinned_count > 0 {
+                widgets::status_pill(
+                    ui,
+                    &format!("{unpinned_count} unapproved"),
+                    pal.pending,
+                    false,
+                    pal,
+                );
+            }
+            if !list.is_empty() {
+                widgets::status_pill(
+                    ui,
+                    &format!("{approved_count} approved"),
+                    pal.running,
+                    approved_count > 0,
+                    pal,
+                );
+            }
+            ui.add_space(8.0);
+            let left_w = ui.available_width().max(80.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_w, 24.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_min_height(24.0);
+                    ui.set_max_width(left_w);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Review and approve each plugin before ModelRelay allows it to run. Hover any capability badge for details.",
+                            )
+                            .color(pal.text_muted)
+                            .size(12.0),
+                        )
+                        .truncate(),
+                    );
+                },
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if issue_count > 0 {
-                    widgets::status_pill(
-                        ui,
-                        &format!("{issue_count} needs attention"),
-                        pal.error,
-                        true,
-                        pal,
-                    );
-                }
-                if unpinned_count > 0 {
-                    widgets::status_pill(
-                        ui,
-                        &format!("{unpinned_count} unapproved"),
-                        pal.pending,
-                        false,
-                        pal,
-                    );
-                }
-                if !list.is_empty() {
-                    widgets::status_pill(
-                        ui,
-                        &format!("{approved_count} approved"),
-                        pal.running,
-                        approved_count > 0,
-                        pal,
-                    );
-                }
-            });
-        });
-        ui.label(
-            RichText::new(
-                "Review and approve each plugin before ModelRelay allows it to run. Unapproved plugins are never executed. Hover any capability badge for details.",
-            )
-            .color(pal.text_muted)
-            .size(12.0),
-        );
-        ui.add_space(10.0);
+        },
+    );
+    ui.add_space(8.0);
 
-        if list.is_empty() {
+    if list.is_empty() {
+        widgets::card(ui, pal, |ui| {
             ui.label(
                 RichText::new("No plugins found under plugins/.")
                     .color(pal.text_muted)
                     .size(12.0),
             );
-        } else {
-            for (idx, p) in list.into_iter().enumerate() {
-                if idx > 0 {
-                    ui.add_space(8.0);
-                }
-                let (st_lbl, st_col, st_dot) = match p.status {
-                    PluginPinStatus::PinnedAndVerified => ("Approved", pal.running, true),
-                    PluginPinStatus::Unpinned => ("Not approved", pal.stopped, false),
-                    PluginPinStatus::HashMismatch => ("Changed", pal.error, true),
-                    PluginPinStatus::Missing => ("Missing", pal.error, true),
-                    PluginPinStatus::InvalidManifest => ("Invalid", pal.error, true),
-                };
-                let has_problem = matches!(
-                    p.status,
-                    PluginPinStatus::HashMismatch
-                        | PluginPinStatus::Missing
-                        | PluginPinStatus::InvalidManifest
-                );
-                let frame_stroke = if has_problem {
-                    pal.tint(pal.error, if pal.dark { 105 } else { 130 })
-                } else {
-                    pal.border
-                };
+        });
+    } else {
+        for (idx, p) in list.into_iter().enumerate() {
+            if idx > 0 {
+                ui.add_space(8.0);
+            }
+            let (st_lbl, st_col, st_dot) = match p.status {
+                PluginPinStatus::PinnedAndVerified => ("Approved", pal.running, true),
+                PluginPinStatus::Unpinned => ("Not approved", pal.stopped, false),
+                PluginPinStatus::HashMismatch => ("Changed", pal.error, true),
+                PluginPinStatus::Missing => ("Missing", pal.error, true),
+                PluginPinStatus::InvalidManifest => ("Invalid", pal.error, true),
+            };
+            let has_problem = matches!(
+                p.status,
+                PluginPinStatus::HashMismatch
+                    | PluginPinStatus::Missing
+                    | PluginPinStatus::InvalidManifest
+            );
+            let frame_stroke = if has_problem {
+                pal.tint(pal.error, if pal.dark { 105 } else { 130 })
+            } else {
+                pal.border
+            };
 
-                Frame::new()
-                    .fill(pal.bg_canvas)
-                    .stroke(Stroke::new(1.0, frame_stroke))
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::same(12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+            Frame::new()
+                .fill(pal.bg_card)
+                .stroke(Stroke::new(1.0, frame_stroke))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
 
                         // Header row: status + action pinned right; flush-left Display Name + Type pill
                         // + uniform-proportional `id · vX.Y.Z · by Author` (with `.truncate()`) on ONE
@@ -3095,9 +3107,8 @@ fn render_plugins_pins(
                             });
                         }
                     });
-            }
         }
-    });
+    }
 }
 
 fn render_config_apply_footer(

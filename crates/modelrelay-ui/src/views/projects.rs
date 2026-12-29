@@ -20,6 +20,7 @@ use modelrelay_tray_platform::FilePicker;
 use std::path::PathBuf;
 
 pub fn render_projects(
+    ctx: &egui::Context,
     ui: &mut Ui,
     state: &mut AppState,
     pal: &Palette,
@@ -48,54 +49,121 @@ pub fn render_projects(
         .cloned()
         .collect();
 
-    // Header row: fixed-height single-line title + actions, full-width subtitle below (never overlaps).
-    widgets::header_row(ui, |ui| {
-        ui.label(
-            RichText::new("Projects")
-                .color(pal.text_primary)
-                .strong()
-                .size(18.0),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_button(
-                ui,
-                Icon::Refresh,
-                "Refresh projects",
-                !state.projects.loading,
-                28.0,
-                pal,
-            )
-            .clicked()
-            {
-                actions.push(UiAction::Enqueue(WorkerCommand::LoadProjects));
-                actions.push(UiAction::Enqueue(WorkerCommand::RefreshProjectsBadge));
-            }
-            let add_lbl = if drawer_open {
-                "Close Add"
-            } else {
-                "Add Project"
-            };
-            let add_icon = if drawer_open { Icon::Close } else { Icon::Plus };
-            let add_tone = if drawer_open {
-                ButtonTone::Default
-            } else {
-                ButtonTone::Primary
-            };
-            if widgets::action_button(ui, add_icon, add_lbl, add_tone, true, pal).clicked() {
-                state.projects.add_drawer_open = Some(!drawer_open);
-            }
-        });
-    });
-    ui.label(
-        RichText::new(
-            "Manage ModelRelay skills across your local repositories. Updates pause automatically while an agent batch is running.",
+    // 1. Pinned Top Header (static above scrollable projects list).
+    egui::TopBottomPanel::top("mr_projects_header")
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(
+            Frame::new()
+                .fill(pal.bg_canvas)
+                .inner_margin(Margin {
+                    left: 20,
+                    right: 20,
+                    top: 16,
+                    bottom: 12,
+                }),
         )
-        .color(pal.text_muted)
-        .size(12.0),
-    );
+        .show_inside(ui, |ui| {
+            widgets::header_row(ui, |ui| {
+                ui.label(
+                    RichText::new("Projects")
+                        .color(pal.text_primary)
+                        .strong()
+                        .size(18.0),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::icon_button(
+                        ui,
+                        Icon::Refresh,
+                        "Refresh projects",
+                        !state.projects.loading,
+                        28.0,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        actions.push(UiAction::Enqueue(WorkerCommand::LoadProjects));
+                        actions.push(UiAction::Enqueue(WorkerCommand::RefreshProjectsBadge));
+                    }
+                    let add_lbl = if drawer_open {
+                        "Close Add"
+                    } else {
+                        "Add Project"
+                    };
+                    let add_icon = if drawer_open { Icon::Close } else { Icon::Plus };
+                    let add_tone = if drawer_open {
+                        ButtonTone::Default
+                    } else {
+                        ButtonTone::Primary
+                    };
+                    if widgets::action_button(ui, add_icon, add_lbl, add_tone, true, pal).clicked()
+                    {
+                        state.projects.add_drawer_open = Some(!drawer_open);
+                    }
+                });
+            });
+            ui.label(
+                RichText::new(
+                    "Manage ModelRelay skills across your local repositories. Updates pause automatically while an agent batch is running.",
+                )
+                .color(pal.text_muted)
+                .size(12.0),
+            );
+            let r = ui.max_rect();
+            ui.painter().hline(
+                (r.left() - 20.0)..=(r.right() + 20.0),
+                r.bottom() + 12.0,
+                Stroke::new(1.0, pal.border),
+            );
+        });
 
-    ui.add_space(12.0);
+    // 2. Scrollable Middle Content Canvas.
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(pal.bg_canvas))
+        .show_inside(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("mr_projects_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::new()
+                        .inner_margin(Margin {
+                            left: 20,
+                            right: 20,
+                            top: 14,
+                            bottom: 16,
+                        })
+                        .show(ui, |ui| {
+                            render_projects_body(
+                                ui,
+                                state,
+                                pal,
+                                picker,
+                                actions,
+                                drawer_open,
+                                &binding_plugins,
+                                &layout_plugins,
+                            );
+                        });
+                });
+        });
 
+    // Centered modal popups: Project Settings, Remove from list, or Skills Plan/Confirm.
+    render_project_settings_modal(ctx, state, pal, actions);
+    render_forget_modal(ctx, state, pal, actions);
+    render_skills_modal(ctx, state, pal, actions);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_projects_body(
+    ui: &mut Ui,
+    state: &mut AppState,
+    pal: &Palette,
+    picker: &dyn FilePicker,
+    actions: &mut Vec<UiAction>,
+    drawer_open: bool,
+    binding_plugins: &[modelrelay_ops::plugins::DiscoveredPlugin],
+    layout_plugins: &[modelrelay_ops::plugins::DiscoveredPlugin],
+) {
     // Collapsible Add Project drawer
     if drawer_open {
         if state.projects.add_binding.is_empty()
@@ -165,7 +233,7 @@ pub fn render_projects(
                             String::new(),
                             "(auto)",
                         );
-                        for p in &binding_plugins {
+                        for p in binding_plugins {
                             ui.selectable_value(
                                 &mut state.projects.add_binding,
                                 p.id.clone(),
@@ -192,7 +260,7 @@ pub fn render_projects(
                             String::new(),
                             "(auto)",
                         );
-                        for p in &layout_plugins {
+                        for p in layout_plugins {
                             ui.selectable_value(
                                 &mut state.projects.add_provider,
                                 p.id.clone(),
@@ -528,11 +596,6 @@ pub fn render_projects(
             ui.add_space(8.0);
         }
     }
-
-    // Centered modal popups: Project Settings, Remove from list, or Skills Plan/Confirm.
-    render_project_settings_modal(ui.ctx(), state, pal, actions);
-    render_forget_modal(ui.ctx(), state, pal, actions);
-    render_skills_modal(ui.ctx(), state, pal, actions);
 }
 
 fn render_project_settings_modal(

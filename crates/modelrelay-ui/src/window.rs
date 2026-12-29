@@ -298,8 +298,11 @@ pub fn render_main_window(
             });
     }
 
-    let is_chrome_tab =
-        state.setup.active || matches!(state.active_tab, Tab::Settings | Tab::Benchmarks);
+    let is_chrome_tab = state.setup.active
+        || matches!(
+            state.active_tab,
+            Tab::Projects | Tab::Settings | Tab::Benchmarks | Tab::Diagnostics
+        );
     let central_margin = if is_chrome_tab {
         Margin::ZERO
     } else {
@@ -319,6 +322,9 @@ pub fn render_main_window(
             }
             if is_chrome_tab {
                 match state.active_tab {
+                    Tab::Projects => {
+                        projects::render_projects(ctx, ui, state, &pal, picker, &mut out.actions);
+                    }
                     Tab::Settings => {
                         let s_out = settings::render_settings(
                             ctx,
@@ -341,21 +347,15 @@ pub fn render_main_window(
                             &mut out.actions,
                         );
                     }
-                    _ => unreachable!(),
+                    Tab::Diagnostics => {
+                        diagnostics::render_diagnostics(ui, state, &pal, picker, &mut out.actions);
+                    }
+                    Tab::Overview => unreachable!(),
                 }
                 return;
             }
-            egui::ScrollArea::vertical().show(ui, |ui| match state.active_tab {
-                Tab::Overview => {
-                    overview::render_overview(ctx, ui, state, &pal, &mut out.actions);
-                }
-                Tab::Projects => {
-                    projects::render_projects(ui, state, &pal, picker, &mut out.actions);
-                }
-                Tab::Settings | Tab::Benchmarks => unreachable!(),
-                Tab::Diagnostics => {
-                    diagnostics::render_diagnostics(ui, state, &pal, picker, &mut out.actions);
-                }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                overview::render_overview(ctx, ui, state, &pal, &mut out.actions);
             });
         });
 

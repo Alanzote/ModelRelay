@@ -6,7 +6,7 @@ use crate::{
     theme::Palette,
     widgets::{self, ButtonTone},
 };
-use egui::{Align, Layout, RichText, Ui};
+use egui::{Align, Frame, Layout, Margin, RichText, Stroke, Ui};
 use modelrelay_core::{control::Diagnostics as DiagOp, logging::LogLevel};
 use modelrelay_ops::logs::LogQuery;
 use modelrelay_tray_platform::FilePicker;
@@ -18,62 +18,101 @@ pub fn render_diagnostics(
     picker: &dyn FilePicker,
     actions: &mut Vec<UiAction>,
 ) {
-    ui.label(
-        RichText::new("Diagnostics")
-            .color(pal.text_primary)
-            .strong()
-            .size(18.0),
-    );
-    ui.label(
-        RichText::new(
-            "Record performance captures or inspect recent relay logs. Captures never include prompts or responses.",
+    // 1. Pinned Top Header with underline sub-tabs (matching Settings & Benchmarks).
+    egui::TopBottomPanel::top("mr_diagnostics_header")
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(
+            Frame::new()
+                .fill(pal.bg_canvas)
+                .inner_margin(Margin {
+                    left: 20,
+                    right: 20,
+                    top: 16,
+                    bottom: 0,
+                }),
         )
-        .color(pal.text_muted)
-        .size(12.0),
-    );
-    ui.add_space(10.0);
+        .show_inside(ui, |ui| {
+            widgets::header_row(ui, |ui| {
+                ui.label(
+                    RichText::new("Diagnostics")
+                        .color(pal.text_primary)
+                        .strong()
+                        .size(18.0),
+                );
+            });
+            ui.label(
+                RichText::new(
+                    "Record performance captures or inspect recent relay logs. Captures never include prompts or responses.",
+                )
+                .color(pal.text_muted)
+                .size(12.0),
+            );
+            ui.add_space(10.0);
 
-    // Sub-tab underline bar
-    ui.horizontal(|ui| {
-        if widgets::underline_tab(
-            ui,
-            Icon::Diagnostics,
-            DiagnosticsSectionTab::CaptureReport.label(),
-            state.diagnostics.section == DiagnosticsSectionTab::CaptureReport,
-            pal,
-        )
-        .clicked()
-        {
-            state.diagnostics.section = DiagnosticsSectionTab::CaptureReport;
-        }
-        if widgets::underline_tab(
-            ui,
-            Icon::Terminal,
-            DiagnosticsSectionTab::OperatorLogs.label(),
-            state.diagnostics.section == DiagnosticsSectionTab::OperatorLogs,
-            pal,
-        )
-        .clicked()
-        {
-            state.diagnostics.section = DiagnosticsSectionTab::OperatorLogs;
-            if state.diagnostics.logs_result.is_none() {
-                actions.push(UiAction::Enqueue(WorkerCommand::LoadLogs {
-                    query: build_log_query(state),
-                }));
-            }
-        }
-    });
-    ui.separator();
-    ui.add_space(10.0);
+            // Sub-tab underline bar
+            ui.horizontal(|ui| {
+                if widgets::underline_tab(
+                    ui,
+                    Icon::Diagnostics,
+                    DiagnosticsSectionTab::CaptureReport.label(),
+                    state.diagnostics.section == DiagnosticsSectionTab::CaptureReport,
+                    pal,
+                )
+                .clicked()
+                {
+                    state.diagnostics.section = DiagnosticsSectionTab::CaptureReport;
+                }
+                if widgets::underline_tab(
+                    ui,
+                    Icon::Terminal,
+                    DiagnosticsSectionTab::OperatorLogs.label(),
+                    state.diagnostics.section == DiagnosticsSectionTab::OperatorLogs,
+                    pal,
+                )
+                .clicked()
+                {
+                    state.diagnostics.section = DiagnosticsSectionTab::OperatorLogs;
+                    if state.diagnostics.logs_result.is_none() {
+                        actions.push(UiAction::Enqueue(WorkerCommand::LoadLogs {
+                            query: build_log_query(state),
+                        }));
+                    }
+                }
+            });
+            let sep_rect = ui.max_rect();
+            ui.painter().hline(
+                (sep_rect.left() - 20.0)..=(sep_rect.right() + 20.0),
+                ui.cursor().top(),
+                Stroke::new(1.0, pal.border),
+            );
+        });
 
-    match state.diagnostics.section {
-        DiagnosticsSectionTab::CaptureReport => {
-            render_capture_and_report(ui, state, pal, picker, actions);
-        }
-        DiagnosticsSectionTab::OperatorLogs => {
-            render_operator_logs(ui, state, pal, actions);
-        }
-    }
+    // 2. Scrollable Middle Content Canvas.
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(pal.bg_canvas))
+        .show_inside(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("mr_diagnostics_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::new()
+                        .inner_margin(Margin {
+                            left: 20,
+                            right: 20,
+                            top: 14,
+                            bottom: 16,
+                        })
+                        .show(ui, |ui| match state.diagnostics.section {
+                            DiagnosticsSectionTab::CaptureReport => {
+                                render_capture_and_report(ui, state, pal, picker, actions);
+                            }
+                            DiagnosticsSectionTab::OperatorLogs => {
+                                render_operator_logs(ui, state, pal, actions);
+                            }
+                        });
+                });
+        });
 }
 
 fn render_capture_and_report(
