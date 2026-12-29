@@ -124,15 +124,12 @@ pub fn render_main_window(
         egui::SidePanel::left("mr_nav_rail")
             .resizable(false)
             .exact_width(rail_width)
-            .frame(
-                Frame::new()
-                    .fill(pal.bg_rail)
-                    .inner_margin(Margin::ZERO)
-                    .stroke(Stroke::new(1.0, pal.border)),
-            )
+            .show_separator_line(false)
+            .frame(Frame::new().fill(pal.bg_rail).inner_margin(Margin::ZERO))
             .show(ctx, |ui| {
+                let rail_rect = ui.max_rect();
                 // Pinned bottom utility footer matching `MAIN_FOOTER_HEIGHT` so its top divider
-                // aligns seamlessly with the Settings `Save & Rollback` footer across the window.
+                // aligns pixel-for-pixel with the Settings/Benchmarks footers across the window.
                 egui::TopBottomPanel::bottom("mr_rail_footer")
                     .resizable(false)
                     .exact_height(MAIN_FOOTER_HEIGHT)
@@ -295,6 +292,13 @@ pub fn render_main_window(
                             }
                         }
                     });
+
+                // Paint a single crisp 1px right border without shrinking the rail's bottom edge.
+                ui.painter().vline(
+                    rail_rect.right() - 0.5,
+                    rail_rect.y_range(),
+                    Stroke::new(1.0, pal.border),
+                );
             });
     }
 

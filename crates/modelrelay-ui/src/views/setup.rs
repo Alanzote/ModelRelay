@@ -101,13 +101,13 @@ pub fn render_setup_wizard(
         .frame(
             Frame::new()
                 .fill(pal.bg_chrome)
-                .inner_margin(Margin::symmetric(20, 12)),
+                .inner_margin(Margin::symmetric(20, 10)),
         )
         .show_inside(ui, |ui| {
             let panel_rect = ui.max_rect();
             ui.painter().hline(
                 (panel_rect.left() - 20.0)..=(panel_rect.right() + 20.0),
-                panel_rect.top() - 12.0,
+                panel_rect.top() - 10.0,
                 Stroke::new(1.0, pal.border),
             );
             render_setup_footer(ui, state, pal, actions);
