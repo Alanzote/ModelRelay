@@ -990,10 +990,13 @@ pub struct SetupWizardState {
     pub routes: Vec<RouteDoc>,
     pub roles: Vec<RoleDoc>,
     pub validated_plan: Option<ConfigPlan>,
+    pub validating_step2: bool,
+    pub auto_advance_step2: bool,
     pub step2_msg: Option<(bool, String)>,
     // Step 3
     pub selected_provider: Option<String>,
     pub mcp_owner: McpOwnerChoice,
+    pub guided_mcp_confirmed: bool,
     pub step3_preview: Option<IntegrationPreview>,
     pub step3_msg: Option<(bool, String)>,
     // Step 4
@@ -1035,9 +1038,12 @@ impl Default for SetupWizardState {
             routes: Vec::new(),
             roles: Vec::new(),
             validated_plan: None,
+            validating_step2: false,
+            auto_advance_step2: false,
             step2_msg: None,
             selected_provider: None,
             mcp_owner: McpOwnerChoice::Skip,
+            guided_mcp_confirmed: false,
             step3_preview: None,
             step3_msg: None,
             overwrite_confirmed: false,
@@ -1979,6 +1985,9 @@ impl AppState {
             UiAction::OpenSetupWizard => {
                 self.setup.active = true;
                 self.setup.step = 1;
+                self.setup.validating_step2 = false;
+                self.setup.auto_advance_step2 = false;
+                self.setup.guided_mcp_confirmed = false;
                 self.setup.overwrite_confirmed = false;
                 self.setup.open_benchmarks_after_apply = false;
                 self.setup.show_raw_review_json = false;
@@ -2422,6 +2431,7 @@ impl AppState {
                             self.setup.desktop_service_start = det.service_start;
                             self.setup.desktop_service_stop = det.service_stop;
                         }
+                        self.setup.validated_plan = None;
                         self.setup.desktop_detect_msg = Some((true, msg));
                     } else {
                         self.settings.desktop_enabled = true;
@@ -2453,11 +2463,16 @@ impl AppState {
             },
             WorkerEvent::ConfigPlanned { for_setup, result } => {
                 if for_setup {
+                    self.setup.validating_step2 = false;
+                    let advance = std::mem::take(&mut self.setup.auto_advance_step2);
                     match result {
                         Ok(plan) => {
                             self.setup.validated_plan = Some(plan);
                             self.setup.step2_msg =
                                 Some((true, "Profiles validated against backend plugin.".into()));
+                            if advance && self.setup.step == 2 {
+                                self.setup.step = 3;
+                            }
                         }
                         Err(e) => {
                             self.setup.validated_plan = None;

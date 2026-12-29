@@ -1338,8 +1338,9 @@ fn overview_telemetry_status_strip_feed_and_doctor_modal_render_cleanly() {
 #[test]
 fn setup_wizard_chrome_hardware_presets_overwrite_guard_and_benchmarks_handoff() {
     use modelrelay_core::{DesktopVerifyMode, hardware::HostInfo};
+    use modelrelay_ops::{config_mgr::ConfigPlan, fs_safe::Document};
     use modelrelay_plugin_sdk::backend::{
-        StarterPreset, StarterProfileSpec, StarterRoleSpec, StarterRouteSpec,
+        DiscoveredModel, StarterPreset, StarterProfileSpec, StarterRoleSpec, StarterRouteSpec,
     };
 
     let ctx = egui::Context::default();
@@ -1367,6 +1368,7 @@ fn setup_wizard_chrome_hardware_presets_overwrite_guard_and_benchmarks_handoff()
     state.setup.desktop_enabled = true;
     state.setup.desktop_verify = DesktopVerifyMode::Authenticode;
     state.setup.endpoint_text = "127.0.0.1:1234".into();
+    state.setup.backend_plugin = "mock-backend".into();
     run_headless_frame(&ctx, &mut state);
 
     // Step 2: 3 hardware-tier presets auto-pick high-vram-dual on 24 GiB GPU.
@@ -1400,10 +1402,63 @@ fn setup_wizard_chrome_hardware_presets_overwrite_guard_and_benchmarks_handoff()
     ])));
     assert_eq!(state.setup.selected_preset, 2);
 
-    for step in [2u8, 3, 4] {
-        state.setup.step = step;
-        run_headless_frame(&ctx, &mut state);
-    }
+    // Step 2 compact discovery layout (empty and populated) + auto-validate transitions.
+    state.setup.step = 2;
+    run_headless_frame(&ctx, &mut state);
+    state.setup.discovered_models = vec![DiscoveredModel {
+        key: "sample-model-32b".into(),
+        display_name: "Sample Model 32B".into(),
+        kind: "llm".into(),
+        size_bytes: Some(18_000_000_000),
+    }];
+    state.setup.model_key = "sample-model-32b".into();
+    run_headless_frame(&ctx, &mut state);
+
+    // Failed auto-validation keeps user on Step 2 with error message.
+    state.setup.validating_step2 = true;
+    state.setup.auto_advance_step2 = true;
+    state.apply_worker_event(WorkerEvent::ConfigPlanned {
+        for_setup: true,
+        result: Err("backend rejected sample profile".into()),
+    });
+    assert_eq!(state.setup.step, 2);
+    assert!(!state.setup.validating_step2);
+    assert!(!state.setup.auto_advance_step2);
+    assert!(matches!(state.setup.step2_msg, Some((false, _))));
+
+    // Successful auto-validation automatically advances Step 2 -> Step 3.
+    let sample_plan = ConfigPlan {
+        previous_relay: None,
+        previous_pins: None,
+        proposed_relay: Document {
+            text: "{\n  \"schema\": 1\n}\n".into(),
+            sha256: "a".repeat(64),
+        },
+        proposed_pins: Document {
+            text: "{\n  \"schema\": 1\n}\n".into(),
+            sha256: "b".repeat(64),
+        },
+        is_noop: false,
+    };
+    state.setup.validating_step2 = true;
+    state.setup.auto_advance_step2 = true;
+    state.apply_worker_event(WorkerEvent::ConfigPlanned {
+        for_setup: true,
+        result: Ok(sample_plan),
+    });
+    assert_eq!(state.setup.step, 3);
+    assert!(!state.setup.validating_step2);
+    assert!(!state.setup.auto_advance_step2);
+    assert!(state.setup.validated_plan.is_some());
+
+    // Step 3 guided manual MCP setup callout + confirmation checkbox, then Step 4 split cards.
+    state.setup.mcp_owner = McpOwnerChoice::SharedPlatform("host-platform".into());
+    run_headless_frame(&ctx, &mut state);
+    state.setup.guided_mcp_confirmed = true;
+    run_headless_frame(&ctx, &mut state);
+
+    state.setup.step = 4;
+    run_headless_frame(&ctx, &mut state);
 
     // Apply & Open Benchmarks handoff routes cleanly to Benchmarks tab.
     state.setup.open_benchmarks_after_apply = true;
