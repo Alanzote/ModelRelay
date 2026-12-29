@@ -19,7 +19,7 @@ From the Windows repository root (with Rust 2024, `rustfmt`, `clippy`, the Windo
 ./tools/test.ps1 -Desktop
 ./tools/test.ps1 -Desktop -Tray -Lifetime
 
-# Include opt-in OpenCode binary suites (requires pinned local OpenCode 2.5.1 executable)
+# Include opt-in OpenCode binary suites (requires pinned local OpenCode 2.6.7 executable)
 ./tools/test.ps1 -OpenCode
 ```
 
@@ -30,7 +30,7 @@ From the Windows repository root (with Rust 2024, `rustfmt`, `clippy`, the Windo
 | [`crates/modelrelay-cli/tests/acceptance.rs`](crates/modelrelay-cli/tests/acceptance.rs) | Rust integration & headless tests for plugin discovery, manifest/SHA pinning, `modelrelay plugins` CLI, mock lifecycle recovery, shared `modelrelay-ops`, `modelrelay-bench`, and headless `egui` UI render passes (`cargo test --workspace --offline --locked`). | 10 CLI acceptance tests + unit/integration suites across `modelrelay-bench`, `modelrelay-core`, `modelrelay-ops`, `modelrelay-cli`, `modelrelay-tray-platform`, `modelrelay-ui` (including `tests/headless_ui.rs` + vendor-neutrality check), `modelrelay-mcp`, `modelrelay-skills`, `modelrelay-monitor-windows`, `mock-backend`, `lmstudio-backend`, `opencode-provider`, and `t3-code` |
 | [`tests/offline/`](tests/offline/) | Fast, deterministic offline suites with zero live dependencies. Run by default in `./tools/test.ps1`. | `windows_resources.ps1`, `simulation.py`, `native_inspection.py`, `native_routing.py`, `supervised.py`, `http_cancel.py`, `cold_catalog.py`, `diagnostics.py`, `skills_cli.py`, `autostart_cli.py`, `mcp_contract.py`, `provider_and_mcp_acceptance.py`, `worktree_acceptance.py`, `benchmark_cli.py`, `migrate_agent_v3_store_test.py` |
 | [`tests/desktop/`](tests/desktop/) | Windows control-pipe, deadline, 2-slot concurrency, desktop launch/shutdown, job breakaway, and interactive tray suites. Run via `./tools/test.ps1 -Desktop` from a job-free desktop terminal so control pipes are isolated from any running production operator. | `isolated_controls.py`, `operator_cli.py`, `live_cli.py`, `operator_deadlines.py`, `concurrency.py`, `desktop_windows.py`, `launcher_lifetime.py`, `tray_windows.py` |
-| [`tests/opencode/`](tests/opencode/) | Opt-in tests exercising the pinned local OpenCode 2.5.1 binary in a temporary `APPDATA`/`HOME` against a private synthetic proxy. | `opencode_compat.py`, `opencode_roles.py` |
+| [`tests/opencode/`](tests/opencode/) | Opt-in tests exercising the pinned local OpenCode 2.6.7 binary in a temporary `APPDATA`/`HOME` against a private synthetic proxy. | `opencode_compat.py`, `opencode_roles.py` |
 | [`tests/fixtures/`](tests/fixtures/) | Consolidated test fixtures (not standalone test suites). | `mock-backend/` (incl. `bench-backend`), `skills-pilot/`, `http_request.rs`, `supervised_peer.py`, `opencode_peer.py`, `desktop_fixture.rs` |
 
 ## What each offline suite verifies

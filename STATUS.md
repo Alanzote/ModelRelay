@@ -1,5 +1,18 @@
 # ModelRelay status
 
+## OpenCode `v2.6.7` Binary Verification (`-OpenCode`) & Docs Reorganization (`628a749`) | 2026-12-28
+
+Completed full documentation reorganization ([`README.md`](README.md), [`docs/README.md`](docs/README.md), living guide reconciliation, historical plan archiving, and pilot-project anonymization in `628a749`), updated the opt-in OpenCode binary suite to pin local **OpenCode `v2.6.7`** (`0cdf1fac4df2697fee155a193063796b4c5fa95ab52afa68599c948c88f3482e`) with `stdin=subprocess.DEVNULL` in [`tests/opencode/opencode_compat.py`](tests/opencode/opencode_compat.py) (preventing hangs when invoked under piped/background shells), and verified the full offline + OpenCode regression:
+
+- **Directly measured (`./tools/test.ps1 -SkipBuild -OpenCode`):**
+  - Zero-GUI CLI dependency check, `./tools/version.ps1 -Check`, `./tests/offline/windows_resources.ps1`, and all **14** offline Python suites (**109/109**) passed.
+  - **`tests/opencode/opencode_compat.py` (`3/3`, `11.4 s`):** `test_catalog_and_native_read`, `test_project_override_and_skill`, and `test_restricted_session_rejects_unadvertised_read` passed against real standalone `opencode v2.6.7` in an isolated temporary `HOME`/`APPDATA`.
+  - **`tests/opencode/opencode_roles.py` (`6/6`, `43.5 s`):** `test_image_attachment_and_native_read`, `test_long_session_and_native_compaction`, `test_missing_or_wrong_tool_receipt`, `test_oversize_error_visible_in_opencode`, `test_research_skill_delivery_stays_on_architect`, and `test_skill_bodies_through_proxy` passed against real `opencode v2.6.7` through the compiled ModelRelay proxy.
+- **NOT RUN (requires job-free interactive Windows desktop session — agent shell runs inside a restrictive Windows Job Object, `IsProcessInJob=1`, breakaway denied):**
+  - `./tools/test.ps1 -SkipBuild -Desktop -Tray -Lifetime` (must run from a normal desktop PowerShell/Windows Terminal outside restrictive launcher jobs).
+  - Interactive visual walkthrough of deployed `local/operator/modelrelay-tray.exe` (`0.1.0+g3384b0e`).
+  - Real Windows sign-out / sign-in logon observation for `D03` Login Companion (`HKCU\...\Run\ModelRelay` + Windows Settings → Apps → Startup).
+
 ## Plugin Metadata, User-Friendly Capabilities Display & `modelrelay plugins` CLI (`3384b0e`) | 2026-12-28
 
 Added backward-compatible, tamper-evident plugin metadata (`display_name`, `description`, `author`, `homepage`) to `plugin.json` (`schema: 1`), a shared vendor-neutral kind/capability descriptor catalog in `modelrelay-plugin-sdk`, upgraded Terminal OLED plugin cards and friendly selectors across `modelrelay-ui`, full CLI parity via `modelrelay plugins` (`list` | `approve` | `revoke`), and upgraded `modelrelay benchmark discover` output (zero new Cargo dependencies, zero vendor hardcoding in core/ops/CLI/UI), then **deployed `0.1.0+g3384b0e` to `local/operator/`**:

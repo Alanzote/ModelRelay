@@ -1,4 +1,4 @@
-"""Opt-in Windows OpenCode 2.5.1 acceptance using only disposable local fixtures."""
+"""Opt-in Windows OpenCode 2.6.7 acceptance using only disposable local fixtures."""
 import hashlib
 import json
 import os
@@ -59,7 +59,7 @@ def environment(root):
 class OpenCodeFixture(unittest.TestCase):
     def setUp(self):
         self.assertEqual(hashlib.sha256(EXE.read_bytes()).hexdigest(),
-                         "d0861603553b7c5d247c7ade3b012cfada9214fd3d12b48dc43c64299e33b049")
+                         "0cdf1fac4df2697fee155a193063796b4c5fa95ab52afa68599c948c88f3482e")
         tmp = tempfile.TemporaryDirectory(dir="local")
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
@@ -80,7 +80,7 @@ class OpenCodeFixture(unittest.TestCase):
 
     def cli(self, *args):
         result = subprocess.run([EXE, *args, "--standalone"], env=self.env, cwd=self.repo,
-                                timeout=25, capture_output=True)
+                                stdin=subprocess.DEVNULL, timeout=25, capture_output=True)
         # Never echo diagnostic output, tool data, prompts or session identifiers.
         self.assertEqual(result.returncode, 0, "standalone CLI failed")
         return result.stdout.decode("utf-8")
