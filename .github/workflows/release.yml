@@ -1,0 +1,167 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    name: Build, Verify & Package (Windows x64)
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout with full tag history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Validate SemVer tag parity
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not $tag.StartsWith("v")) { throw "Tag must start with 'v': $tag" }
+          $ver = $tag.Substring(1)
+          $cargo = Get-Content -LiteralPath Cargo.toml -Raw
+          if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw "Missing version in Cargo.toml" }
+          $wsVer = $Matches[1]
+          if ($ver -cne $wsVer) {
+            throw "Git tag '$tag' does not match Cargo.toml workspace version '$wsVer'"
+          }
+          $isPre = $ver.Contains("-")
+          $channel = if ($isPre) { "prerelease" } else { "stable" }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$($isPre.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Run full offline verification suite
+        shell: pwsh
+        run: python -B tools/test.py
+
+      - name: Package portable bundle and run W02 unpack smoke test
+        shell: pwsh
+        run: |
+          python -B tools/package_release.py `
+            --version "${{ steps.meta.outputs.version }}" `
+            --channel "${{ steps.meta.outputs.channel }}" `
+            --out-dir dist `
+            --smoke-test
+
+      - name: Upload unsigned release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+          retention-days: 7
+
+  sign-and-draft:
+    name: Sign Manifest & Create Draft GitHub Release
+    needs: build-and-verify
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Download unsigned release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Verify SHA256SUMS integrity before signing
+        shell: pwsh
+        run: |
+          Push-Location dist
+          try {
+            foreach ($line in Get-Content SHA256SUMS) {
+              if ([string]::IsNullOrWhiteSpace($line)) { continue }
+              $parts = $line -split '\s+', 2
+              $expected = $parts[0].ToLowerInvariant()
+              $file = $parts[1].Trim()
+              $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actual -cne $expected) {
+                throw "SHA256 mismatch for $file (expected $expected, got $actual)"
+              }
+            }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Sign and verify release-manifest.json (Ed25519)
+        shell: pwsh
+        env:
+          MODELRELAY_RELEASE_SIGNING_KEY: ${{ secrets.MODELRELAY_RELEASE_SIGNING_KEY }}
+          MODELRELAY_RELEASE_KEY_ID: ${{ secrets.MODELRELAY_RELEASE_KEY_ID }}
+          MODELRELAY_RELEASE_PUBLIC_KEY: ${{ secrets.MODELRELAY_RELEASE_PUBLIC_KEY }}
+        run: |
+          if (-not $env:MODELRELAY_RELEASE_SIGNING_KEY) { throw "Missing MODELRELAY_RELEASE_SIGNING_KEY secret" }
+          if (-not $env:MODELRELAY_RELEASE_KEY_ID) { throw "Missing MODELRELAY_RELEASE_KEY_ID secret" }
+          if (-not $env:MODELRELAY_RELEASE_PUBLIC_KEY) { throw "Missing MODELRELAY_RELEASE_PUBLIC_KEY secret" }
+
+          cargo run --locked --package modelrelay-ops --example release_sign -- `
+            sign --manifest dist/release-manifest.json `
+            --key-id "$env:MODELRELAY_RELEASE_KEY_ID" `
+            --out dist/release-manifest.json.sig
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          cargo run --locked --package modelrelay-ops --example release_sign -- `
+            verify --manifest dist/release-manifest.json `
+            --sig dist/release-manifest.json.sig `
+            --key-id "$env:MODELRELAY_RELEASE_KEY_ID" `
+            --pubkey "$env:MODELRELAY_RELEASE_PUBLIC_KEY"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Create Draft GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $pre = "${{ needs.build-and-verify.outputs.prerelease }}" -eq "true"
+          $zips = Get-ChildItem -LiteralPath dist -Filter "*.zip" | ForEach-Object { $_.FullName }
+          $args = @(
+            "release", "create", $tag,
+            "--draft",
+            "--title", "ModelRelay $tag",
+            "--notes-file", "dist/RELEASE_NOTES.md"
+          )
+          if ($pre) { $args += "--prerelease" }
+          $args += $zips
+          $args += @(
+            "dist/release-manifest.json",
+            "dist/release-manifest.json.sig",
+            "dist/SHA256SUMS"
+          )
+          gh @args
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -72,6 +72,7 @@ pub fn render_overview(
     );
 
     ui.add_space(12.0);
+    crate::views::updates::render_overview_banners(ui, state, pal, actions);
 
     // 2. Unified Relay Status Card
     render_relay_status_card(ctx, ui, state, pal, actions);

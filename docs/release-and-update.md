@@ -1,8 +1,8 @@
-# Release Packaging (`W02`) & GitHub Auto-Update Design
+# Release Packaging (`W02`), CI & GitHub Auto-Update Design
 
-> **Status: Deferred (2026-12-28).** Shelved for now while release packaging is not an immediate priority. Preserved intact so we can revisit and choose between full self-update (Path A), lean check-and-notify + pin reconciliation (Path B), or package-manager-first (`winget` + `%LOCALAPPDATA%` data split, Path C).
+> **Status: Phases 1–4 Implemented & Verified Offline (2026-12-29); Phase 5 Pre-Release Sign-Off Pending.** Implements **Path A** (full built-in consent-gated self-updater + cross-platform `tools/package_release.py` + GitHub Actions `ci.yml` & `release.yml`) aligned with `MIT OR Apache-2.0`, `rust-version = "1.89"`, Python 3.9+ `tools/test.py` & `tools/version.py`, pure-Rust SHA-256 + `modelrelay-core::platform`, Authenticode desktop verification, structured `DoctorReport`, and OpenCode `v2.7.0`.
 
-This document specifies ModelRelay's reproducible GitHub Release packaging (`W02`) and consent-gated self-update architecture across `modelrelay-ops`, `modelrelay-cli`, `modelrelay-tray` / `modelrelay-ui`, and GitHub Actions.
+This document specifies ModelRelay's reproducible GitHub Release packaging (`W02`), CI verification, and consent-gated self-update architecture across `modelrelay-core`, `modelrelay-ops`, `modelrelay-cli`, `modelrelay-tray` / `modelrelay-ui`, and GitHub Actions.
 
 > **Governance alignment ([AGENTS.md](../AGENTS.md)):** No hidden auto-update, no admin elevation, no telemetry, no unsolicited network calls by default, and no mutation of live provider configs or project skills during binary updates. All transitions use versioned sources, plan/diff preview, explicit consent, ownership receipts, SHA-256 verification, backups, conflict detection, and 1-step rollback.
 
@@ -65,6 +65,9 @@ Every GitHub Release on `Alanzote/ModelRelay` attaches four artifacts:
 modelrelay-v0.1.0-windows-x86_64.zip
 ├── modelrelay.exe
 ├── modelrelay-tray.exe
+├── LICENSE-MIT                     # Dual-license text (required for binary redistribution)
+├── LICENSE-APACHE                  # Apache-2.0 license text
+├── NOTICE                          # Third-party crate & embedded font notices
 ├── README-FIRST.txt                # Clean-machine quickstart + supported versions pointer
 ├── plugins/
 │   ├── pins.json                   # Pre-generated SHA-256 pins for bundled first-party plugins
@@ -198,7 +201,7 @@ If `<install_dir>/update-state/receipt.json` does not exist (e.g., an existing `
 - **Atomic pin reconciliation inside the update transaction:**
   1. **`plugins/pins.json`:** Update `manifest_sha256` and `executable_sha256` for each updated tracked plugin; preserve all third-party/custom plugin entries verbatim.
   2. **`config/relay.json` (if present):** For every `backends[i]` whose `plugin` ID matches an updated backend plugin, update `backends[i].sha256` to the new `executable_sha256`; preserve models, profiles, routes, roles, endpoints, and settings byte-for-byte in structure.
-  3. **`config/pins.json` (if present):** Recompute `relay_sha256 = sha256(updated_relay_json_bytes)`; preserve `desktop`, `allow_remote_backend`, `cancel_mode`, and `update` policy verbatim.
+  3. **`config/pins.json` (if present):** Recompute `relay_sha256 = sha256(updated_relay_json_bytes)`; preserve `desktop` (including `verify: "authenticode"` / `"sha256"`), `allow_remote_backend`, `cancel_mode`, and `update` policy verbatim.
 
 ---
 
@@ -283,32 +286,32 @@ All network I/O and archive staging run on the background UI worker thread — n
 
 ---
 
-## 8. GitHub Actions Release Pipeline (`.github/workflows/release.yml`)
+## 8. GitHub Actions CI & Release Pipelines
 
+### 8.1 Continuous Integration (`.github/workflows/ci.yml`)
+Triggered on `push` to `main` and `pull_request` to `main`:
+- **`windows` (`windows-latest`):** Runs `python -B tools/test.py` (Rust fmt, strict Clippy `-D warnings` with MSRV `1.89`, Rust tests across all 5 manifests, zero-GUI CLI dep check, `python -B tools/version.py check`, `./tests/offline/windows_resources.ps1`, and all offline Python suites including `tests/offline/update_cli.py`).
+- **`non-windows-check` (`ubuntu-latest`, `macos-latest`):** Runs `cargo check --locked --workspace --all-targets` and `python3 -B tools/version.py check` to guard the cross-platform `modelrelay-core::platform` and `modelrelay-ops` seams against Windows-only regressions.
+
+### 8.2 Release Pipeline (`.github/workflows/release.yml`)
 Triggered on SemVer tag push: `v[0-9]+.[0-9]+.[0-9]+*` (tags containing `-`, such as `v0.2.0-rc.1`, are automatically marked `channel: "prerelease"` and `prerelease: true`).
 
-### Job 1: `build-and-verify` (`runs-on: windows-latest`)
+#### Job 1: `build-and-verify` (`runs-on: windows-latest`)
 1. Checkout with full tags (`fetch-depth: 0`).
 2. **Version & tag parity:** Verify `GITHUB_REF_NAME == "v<workspace_version>"` and run `python -B tools/version.py check`.
-3. **Quality & offline gates:**
-   - `cargo fmt --all -- --check`
-   - Strict `cargo clippy --locked --workspace --all-targets -- -D warnings` (plus all 4 standalone plugin/fixture manifests)
-   - Zero-GUI CLI dependency check (`cargo tree -p modelrelay-cli --locked`)
-   - Full Rust unit/integration test suites + offline Python acceptance suites (`python -B tools/test.py` equivalent in CI)
-4. **Locked release builds:** Build `modelrelay.exe`, `modelrelay-tray.exe`, `lmstudio-backend.exe`, `lmstudio-observer.exe`, `opencode-provider.exe`, and `t3-code.exe` (`--release --locked`), then verify PE `VERSIONINFO` and icons via `./tests/offline/windows_resources.ps1 -Directory target/release`.
-5. **Portable `.zip` packaging (`tools/package_release.ps1`):**
-   - Assemble the clean-machine directory (`modelrelay.exe`, `modelrelay-tray.exe`, `README-FIRST.txt`, `plugins/<id>/`, pre-generated `plugins/pins.json`, initial `update-state/receipt.json`).
-   - Extract the matching version section from `CHANGELOG.md` (fail closed if missing or empty).
-   - Produce `modelrelay-v<ver>-windows-x86_64.zip`, `release-manifest.json`, and `SHA256SUMS`.
-6. **Clean-machine unpack smoke test (`W02`):**
-   - Unzip `modelrelay-v<ver>-windows-x86_64.zip` into a clean temp directory outside the repo checkout.
-   - Run `modelrelay.exe --version` (verify clean `X.Y.Z`, no `+g<sha>`), `modelrelay.exe plugins --json` (verify all bundled first-party plugins are pinned & valid), `modelrelay.exe update status --json` (verify valid receipt), and `windows_resources.ps1` on the unpacked directory.
-7. Upload unsigned bundle artifacts to Job 2.
+3. **Quality & offline gates:** Run `python -B tools/test.py` (covers `cargo fmt --check`, strict `clippy --locked --all-targets -- -D warnings`, zero-GUI CLI check, all 5 Cargo manifests, `windows_resources.ps1`, and all offline Python suites).
+4. **Locked release builds & portable `.zip` packaging (`python -B tools/package_release.py --smoke-test`):**
+   - Builds locked release binaries (`modelrelay.exe`, `modelrelay-tray.exe`, `lmstudio-backend.exe`, `lmstudio-observer.exe`, `opencode-provider.exe`, `t3-code.exe`) and runs `./tests/offline/windows_resources.ps1 -Directory target/release`.
+   - Extracts the matching version section from `CHANGELOG.md` (fails closed if missing or empty).
+   - Assembles the clean-machine directory (`modelrelay.exe`, `modelrelay-tray.exe`, `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`, `README-FIRST.txt`, `plugins/<id>/`, pre-generated `plugins/pins.json`, initial `update-state/receipt.json`).
+   - Produces `modelrelay-v<ver>-windows-x86_64.zip`, `release-manifest.json`, and `SHA256SUMS`.
+   - Runs the **clean-machine unpack smoke test (`W02`)**: unzips into an isolated temp directory outside the repo checkout and verifies `modelrelay.exe --version` (clean `X.Y.Z`, no `+g<sha>`), `modelrelay.exe plugins --json` (`3/3` pinned), `modelrelay.exe update status --json` (valid receipt), bundled `LICENSE-MIT`/`LICENSE-APACHE`/`NOTICE`, and `windows_resources.ps1`.
+5. Upload unsigned bundle artifacts to Job 2.
 
-### Job 2: `sign-and-draft` (`needs: build-and-verify`, `environment: release`)
+#### Job 2: `sign-and-draft` (`needs: build-and-verify`, `environment: release`)
 - Protected by GitHub Environment **required reviewer approval** before accessing the signing secret (`MODELRELAY_RELEASE_SIGNING_KEY`, Ed25519 seed, plus `MODELRELAY_RELEASE_KEY_ID`).
 1. Download Job 1 artifacts and recompute `SHA256SUMS` parity.
-2. Sign raw `release-manifest.json` bytes with Ed25519 -> `release-manifest.json.sig`.
+2. Sign raw `release-manifest.json` bytes with Ed25519 (`cargo run --locked --package modelrelay-ops --example release_sign -- sign`) -> `release-manifest.json.sig`.
 3. Verify `release-manifest.json.sig` against the committed public key in the repository (fail closed on mismatch).
 4. Create a **Draft GitHub Release** (`draft: true`, `prerelease: <auto>`) with extracted `CHANGELOG.md` notes and all 4 attached assets (`*.zip`, `release-manifest.json`, `release-manifest.json.sig`, `SHA256SUMS`).
 
@@ -320,9 +323,9 @@ Triggered on SemVer tag push: `v[0-9]+.[0-9]+.[0-9]+*` (tags containing `-`, suc
 
 | Component | Supported / Verified Baseline | Notes |
 | --- | --- | --- |
-| **Operating System** | Windows 10 / Windows 11 (`x86_64`) | User-writable portable folder; zero admin elevation required. macOS/Linux traits prepared, Windows first-class in `0.1.x`. |
+| **Operating System** | Windows 10 / Windows 11 (`x86_64`) | User-writable portable folder; zero admin elevation required. Core/CLI/MCP/UI OS seams prepared for Linux/macOS ([docs/porting.md](porting.md)). |
 | **Inference Backend** | LM Studio `0.4.31+1` (`llama.cpp 2.90.0` CUDA) via `lmstudio-backend` `0.1.0` | Verified native WS lifecycle, 40/41-field drift checks, `http_cancel` (`wait_idle`), and `raw_engine_benchmark`. |
-| **Agentic Platform** | OpenCode `2.6.7` (compat suite baseline `2.5.1`+) via `opencode-provider` `0.1.0` | Managed `providers.modelrelay`, `mcp.servers.modelrelay`, and `.opencode/skills`. |
+| **Agentic Platform** | OpenCode `v2.7.0` (`opencode_compat` 3/3 + `opencode_roles` 6/6 verified 2026-12-29) via `opencode-provider` `0.1.0` | Managed `providers.modelrelay`, `mcp.servers.modelrelay`, and `.opencode/skills`. |
 | **Skill Platform** | T3 Code via `t3-code` `0.1.0` | Guided manual MCP delivery + role skill bindings (`architect`, `coordinator`, `developer`). |
 | **Hardware Monitor** | Optional NVIDIA NVML (`nvml.dll`) + Win32 CPU/RAM | Degrades cleanly on non-NVIDIA / headless systems. |
 
@@ -331,9 +334,9 @@ Triggered on SemVer tag push: `v[0-9]+.[0-9]+.[0-9]+*` (tags containing `-`, suc
 ### 9.2 Pre-Publish `W02` Release Sign-Off Checklist
 Before clicking **Publish** on any Draft GitHub Release:
 1. Update `CHANGELOG.md` (move `[Unreleased]` into `[X.Y.Z] — YYYY-MM-DD`) and verify `python -B tools/version.py check` is green.
-2. Verify all offline suites pass locally (`python -B tools/test.py`).
-3. Run the job-free interactive Windows desktop suite locally (`python -B tools/test.py --desktop --tray --lifetime`).
-4. Run OpenCode compatibility verification (`python -B tools/test.py --opencode`, aligning pinned binary version documentation if updated beyond `2.5.1`).
+2. Verify all offline suites pass locally (`python -B tools/test.py` or `--offline`).
+3. Run the job-free interactive Windows desktop suite locally (`python -B tools/test.py --skip-build --desktop --tray --lifetime`).
+4. Run OpenCode compatibility verification (`python -B tools/test.py --skip-build --opencode`, verified on `v2.7.0`).
 5. Cut annotated Git tags per [docs/versioning.md](versioning.md#4-git-tags--release-workflow): `vX.Y.Z` (and matching `plugin/<id>/vX.Y.Z` for plugins whose version changed), push tags, approve the `release` GitHub Environment gate.
 6. Download the Draft `.zip` into a clean temp folder on Windows, verify `SHA256SUMS`, launch `modelrelay-tray.exe` to confirm clean Initial Setup startup, and test an in-place upgrade + rollback on a disposable copy of `local/operator/`.
 7. Click **Publish** on the Draft GitHub Release.
@@ -344,11 +347,11 @@ Before clicking **Publish** on any Draft GitHub Release:
 
 | Phase | Scope | Key Acceptance Gates |
 | --- | --- | --- |
-| **Phase 1: Core Engine & Trust (`modelrelay-ops::update`)** | Add audited crates (`ureq`, `rustls`, `zip`, `ed25519-dalek`) to workspace `Cargo.lock`; implement typed `release-manifest.json`, Ed25519 keyring verification, `stable`/`prerelease` discovery with `ETag` cache, `config/pins.json` `update` policy, drift/adoption/compatibility checks, and 3-link pin reconciliation. | Unit tests for Ed25519 valid/tampered/wrong-key/rotation, zip-slip/symlink/size-limit rejection, anti-rollback, dev-build warnings, first-time adoption, and 3-link pin math; zero GUI deps on `modelrelay-cli`. |
-| **Phase 2: Staged Helper & CLI (`modelrelay update` + `__apply-update`)** | Implement `update-state/` (`receipt.json`, `pending.json`, `cleanup.json`, `backups/tx-<tx>/`), `BatchGuard` + idle-relay stop integration, detached `__apply-update` swap + auto-rollback + 1-step `rollback`, downstream read-only drift summary, and `modelrelay update status\|check\|plan\|apply\|rollback`. | New offline Python suite `tests/offline/update_cli.py` against loopback HTTP mock release server with synthetic Ed25519 keys: upgrade, locked-file rename-aside, active-batch refusal, busy-relay refusal, drift refusal, tamper refusal, crash-lock detection, and 1-step rollback. |
-| **Phase 3: Tray UI Integration (`modelrelay-ui` + `modelrelay-tray`)** | Add non-blocking background periodic check timer (strictly when `auto_check == true`), *Settings → Updates* card, Popover/Overview update badge, viewport-responsive Update Modal with live phase progress & rollback confirmation, and downstream drift banner. | Headless `egui` render & state-machine tests (`crates/modelrelay-ui/tests/headless_ui.rs`), vendor-neutrality check, and zero blocking on UI event loop. |
-| **Phase 4: Packaging Script & GitHub Actions (`W02`)** | Add `tools/package_release.ps1` (portable `.zip` + `plugins/pins.json` + initial `update-state/receipt.json` + `CHANGELOG.md` extractor + `release-manifest.json` + `SHA256SUMS`), `tools/sign_manifest` helper (or Rust subcommand/tool), clean-machine unpack smoke test, and `.github/workflows/release.yml`. | Local dry-run packaging + clean-directory unpack smoke test + offline update from packaged `.zip` + `windows_resources.ps1` PASS. |
-| **Phase 5: `W02` Live Sign-Off & First Release (`v0.1.0`)** | Configure GitHub `release` Environment + Ed25519 secret, commit public key in keyring, run local `-Desktop -Tray -Lifetime` + `-OpenCode` + clean-machine `.zip` smoke test, cut `v0.1.0` + `plugin/*/v0.1.0` tags, review & publish Draft release. | Full `W02` checklist recorded in `STATUS.md`. |
+| **Phase 1: Core Engine, Trust & `DoctorReport` (`modelrelay-ops::update`)** | Add MSRV-verified (`<= 1.89`) cached crates (`ureq`, `rustls`, `rustls-native-certs`, `ring`, `zip`, `ed25519-dalek`, `base64`) to workspace `Cargo.lock` + update `NOTICE`; add `UpdateChannel`/`UpdatePolicy` to `modelrelay-core` & `config_mgr`; implement typed `release-manifest.json`, Ed25519 keyring verification, `stable`/`prerelease` discovery with `ETag` cache, drift/adoption/compatibility checks, 3-link pin reconciliation (preserving `desktop.verify`), and `Updates` check in `DoctorReport`. | Unit tests for Ed25519 valid/tampered/wrong-key/rotation, zip-slip/symlink/size-limit rejection, anti-rollback, dev-build warnings, first-time adoption, and 3-link pin math; zero GUI deps on `modelrelay-cli`; MSRV `1.89` Clippy clean. |
+| **Phase 2: Staged Helper & CLI (`modelrelay update` + `__apply-update`)** | Implement `update-state/` (`receipt.json`, `pending.json`, `cleanup.json`, `backups/tx-<tx>/`), `BatchGuard` + idle-relay stop integration, OS-isolated detached `__apply-update` swap + auto-rollback + 1-step `rollback`, downstream read-only drift summary, `examples/release_sign.rs`, and `modelrelay update status\|check\|plan\|apply\|rollback`. | New offline Python suite `tests/offline/update_cli.py` (using `tests/_platform.py`) against loopback HTTP mock release server with synthetic Ed25519 keys: upgrade, locked-file rename-aside, active-batch refusal, busy-relay refusal, drift refusal, tamper refusal, crash-lock detection, `DoctorReport` warning, `ETag` 304 caching, and 1-step rollback. |
+| **Phase 3: Tray UI Integration (`modelrelay-ui` + `modelrelay-tray`)** | Add non-blocking background periodic check timer (strictly when `auto_check == true`), *Settings → Backend & Desktop → Updates* card, Popover/Overview update badge, viewport-responsive Update Modal with live phase progress & rollback confirmation, and downstream drift banner. | Headless `egui` render & state-machine tests (`crates/modelrelay-ui/tests/headless_ui.rs`), vendor-neutrality check, and zero blocking on UI event loop. |
+| **Phase 4: Cross-Platform Packaging, CI & Release Workflows (`W02`)** | Add `tools/package_release.py` (portable `.zip` + `LICENSE-MIT`/`LICENSE-APACHE`/`NOTICE`/`README-FIRST.txt` + `plugins/pins.json` + initial `update-state/receipt.json` + `CHANGELOG.md` extractor + `release-manifest.json` + `SHA256SUMS` + `--smoke-test`), `.github/workflows/ci.yml`, `.github/workflows/release.yml`, and `SECURITY.md` update. | Local `python -B tools/package_release.py --version 0.1.0 --out-dir local/release-dryrun --offline --smoke-test` + full `python -B tools/test.py --offline` PASS. |
+| **Phase 5: `W02` Live Sign-Off & First Release (`v0.1.0`)** | Generate production Ed25519 keypair, configure GitHub `release` Environment + secrets, commit public key in keyring, re-run local `--desktop --tray --lifetime` + `--opencode` + clean-machine `.zip` smoke test, cut `v0.1.0` + `plugin/*/v0.1.0` tags, review & publish Draft release. | Full `W02` checklist recorded in `STATUS.md`. |
 
 ---
 

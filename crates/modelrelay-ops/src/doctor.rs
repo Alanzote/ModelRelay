@@ -506,6 +506,66 @@ pub fn run_doctor_report(
         }
     }
 
+    // 7. Release & Update State (strictly offline, read-only)
+    match crate::update::status(install_dir) {
+        Ok(up) => {
+            if let Some(ref lock) = up.pending_lock {
+                checks.push(DoctorCheck {
+                    name: "Updates".into(),
+                    status: DoctorSeverity::Warn,
+                    summary: format!(
+                        "Pending update lock present (tx-{}, target {})",
+                        lock.transaction, lock.target_version
+                    ),
+                    detail: lock.error.clone(),
+                    remediation: Some(
+                        "Inspect update-state/pending.json and update-state/backups/ before applying another update."
+                            .into(),
+                    ),
+                });
+            } else {
+                let mode = if up.policy.auto_check {
+                    format!(
+                        "{}, auto-check every {}h",
+                        up.policy.channel.as_str(),
+                        up.policy.check_interval_hours
+                    )
+                } else {
+                    format!("{}, manual check", up.policy.channel.as_str())
+                };
+                let receipt_str = if up.managed_receipt {
+                    format!("receipt tx-{}", up.transaction)
+                } else {
+                    "unadopted install".to_owned()
+                };
+                let rb_str = up
+                    .rollback_target_version
+                    .as_deref()
+                    .map(|v| format!(" · rollback to {v} available"))
+                    .unwrap_or_default();
+                checks.push(DoctorCheck {
+                    name: "Updates".into(),
+                    status: DoctorSeverity::Pass,
+                    summary: format!(
+                        "v{} ({mode}) · {receipt_str}{rb_str}",
+                        up.current_build_version
+                    ),
+                    detail: None,
+                    remediation: None,
+                });
+            }
+        }
+        Err(e) => {
+            checks.push(DoctorCheck {
+                name: "Updates".into(),
+                status: DoctorSeverity::Warn,
+                summary: "Could not inspect update-state/".into(),
+                detail: Some(e),
+                remediation: None,
+            });
+        }
+    }
+
     let fail_count = checks
         .iter()
         .filter(|c| c.status == DoctorSeverity::Fail)

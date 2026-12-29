@@ -8,7 +8,8 @@ use crate::{
     },
 };
 use modelrelay_core::{
-    CancelMode, DesktopVerifyMode,
+    CancelMode, DesktopVerifyMode, MAX_UPDATE_CHECK_INTERVAL_HOURS,
+    MIN_UPDATE_CHECK_INTERVAL_HOURS, UpdatePolicy,
     plugin_host::{PluginClient, load_pins},
 };
 use modelrelay_plugin_sdk::{
@@ -135,6 +136,8 @@ pub struct ConfigPinsDoc {
     pub cancel_mode: CancelMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop: Option<DesktopPolicyDoc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdatePolicy>,
 }
 
 #[derive(Clone, Debug)]
@@ -253,6 +256,13 @@ pub fn validate_operator_config(
         return Err(
             "local desktop policy cannot be enabled when allow_remote_backend is true".to_owned(),
         );
+    }
+    if let Some(ref update) = pins.update
+        && !update.is_valid()
+    {
+        return Err(format!(
+            "update.check_interval_hours must be between {MIN_UPDATE_CHECK_INTERVAL_HOURS} and {MAX_UPDATE_CHECK_INTERVAL_HOURS}"
+        ));
     }
     if let Some(ref desktop) = pins.desktop {
         if desktop.image.as_os_str().is_empty() || !desktop.image.is_absolute() {
@@ -489,15 +499,44 @@ pub fn plan_config_change_with_cancel(
     desktop: Option<DesktopPolicyDoc>,
     run_backend_validate: bool,
 ) -> OpsResult<ConfigPlan> {
+    let existing_update = load_operator_config(install_dir)
+        .ok()
+        .flatten()
+        .and_then(|c| c.pins.update);
+    plan_config_change_with_policies(
+        install_dir,
+        plugins_dir,
+        draft_relay,
+        allow_remote_backend,
+        cancel_mode,
+        desktop,
+        existing_update,
+        run_backend_validate,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn plan_config_change_with_policies(
+    install_dir: &Path,
+    plugins_dir: &Path,
+    draft_relay: &RelayConfigDoc,
+    allow_remote_backend: bool,
+    cancel_mode: CancelMode,
+    desktop: Option<DesktopPolicyDoc>,
+    update: Option<UpdatePolicy>,
+    run_backend_validate: bool,
+) -> OpsResult<ConfigPlan> {
     let mut relay_text = serde_json::to_string_pretty(draft_relay)
         .map_err(|e| format!("serialize relay.json: {e}"))?;
     relay_text.push('\n');
     let relay_sha256 = digest(relay_text.as_bytes())?;
+    let update = update.filter(|u| !u.is_default());
     let pins = ConfigPinsDoc {
         relay_sha256: relay_sha256.clone(),
         allow_remote_backend,
         cancel_mode,
         desktop,
+        update,
     };
     validate_operator_config(plugins_dir, draft_relay, &pins, run_backend_validate)?;
 

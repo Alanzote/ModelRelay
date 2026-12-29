@@ -94,6 +94,7 @@ pub fn render_settings(
                         state.settings.autostart.synced_from_os = false;
                         actions.push(UiAction::Enqueue(WorkerCommand::LoadSettingsData));
                         actions.push(UiAction::Enqueue(WorkerCommand::LoadAutostartStatus));
+                        actions.push(UiAction::Enqueue(WorkerCommand::LoadUpdateStatus));
                     }
                     if widgets::action_button(
                         ui,
@@ -2363,6 +2364,8 @@ fn render_login_companion_card(
             }
         });
     });
+
+    crate::views::updates::render_updates_card(ui, state, pal, actions);
 }
 
 fn render_integrations(
@@ -3166,6 +3169,7 @@ fn render_config_apply_footer(
                             allow_remote_backend: state.settings.allow_remote_backend,
                             cancel_mode: state.settings.cancel_mode,
                             desktop,
+                            update: Some(state.settings.update_policy.clone()),
                             for_setup: false,
                         }));
                     }

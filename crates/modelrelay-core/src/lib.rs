@@ -31,6 +31,10 @@ use modelrelay_plugin_sdk::{
 pub use platform::{CLI_BINARY, TRAY_BINARY, diagnostics_base_dir, supports_authenticode};
 use serde::Serialize;
 use std::{path::Path, time::Duration};
+pub use version::{
+    DEFAULT_UPDATE_CHECK_INTERVAL_HOURS, MAX_UPDATE_CHECK_INTERVAL_HOURS,
+    MIN_UPDATE_CHECK_INTERVAL_HOURS, UpdateChannel, UpdatePolicy,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {

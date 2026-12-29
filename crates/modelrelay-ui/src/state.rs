@@ -12,7 +12,7 @@ use modelrelay_bench::{
     agentic::{AgenticDriver, AgenticProgress, AgenticRunOptions},
 };
 use modelrelay_core::{
-    DesktopVerifyMode, Error,
+    DesktopVerifyMode, Error, UpdateChannel, UpdatePolicy,
     control::{self, Diagnostics as DiagOp, Status},
     hardware::{HostInfo, Sample},
     logging::{LogLevel, LogRecord},
@@ -36,6 +36,10 @@ use modelrelay_ops::{
     },
     skills::{
         Action as SkillsAction, ManagedProjectSummary, Options as SkillsOptions, SkillsPreview,
+    },
+    update::{
+        DownstreamAdvisories, RollbackPlan, UpdateAvailability, UpdateCheckResult,
+        UpdateHandoffResult, UpdatePlan, UpdateProgress, UpdateStatus,
     },
 };
 use modelrelay_plugin_sdk::{
@@ -670,6 +674,8 @@ pub struct SettingsState {
     pub plugins_msg: Option<(bool, String)>,
     // Login Companion (D03, Section 2)
     pub autostart: AutostartUiState,
+    // Release update policy (config/pins.json -> update)
+    pub update_policy: UpdatePolicy,
 }
 
 impl Default for SettingsState {
@@ -733,6 +739,7 @@ impl Default for SettingsState {
             pending_pin_confirm: None,
             plugins_msg: None,
             autostart: AutostartUiState::default(),
+            update_policy: UpdatePolicy::default(),
         }
     }
 }
@@ -747,6 +754,7 @@ impl SettingsState {
         }
         self.allow_remote_backend = loaded.pins.allow_remote_backend;
         self.cancel_mode = loaded.pins.cancel_mode;
+        self.update_policy = loaded.pins.update.clone().unwrap_or_default();
         self.models = loaded.relay.models.clone();
         self.profiles = loaded
             .relay
@@ -1354,6 +1362,7 @@ pub enum WorkerCommand {
         allow_remote_backend: bool,
         cancel_mode: modelrelay_core::CancelMode,
         desktop: Option<DesktopPolicyDoc>,
+        update: Option<UpdatePolicy>,
         for_setup: bool,
     },
     ApplyConfig {
@@ -1448,6 +1457,19 @@ pub enum WorkerCommand {
         options: AgenticRunOptions,
     },
     FinishGuidedAgentic,
+    // Release updates
+    LoadUpdateStatus,
+    CheckForUpdates {
+        channel: Option<UpdateChannel>,
+    },
+    PlanUpdate {
+        channel: Option<UpdateChannel>,
+    },
+    ApplyUpdate {
+        channel: Option<UpdateChannel>,
+    },
+    PlanUpdateRollback,
+    ApplyUpdateRollback,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1589,6 +1611,16 @@ pub enum WorkerEvent {
     BenchmarkPromoteApplied(Result<String, String>),
     AgenticProgressUpdate(AgenticProgress),
     AgenticFinished(Result<(PathBuf, RunSummary), String>),
+    // Release updates
+    UpdateStatusLoaded {
+        status: Result<UpdateStatus, String>,
+        advisories: DownstreamAdvisories,
+    },
+    UpdateCheckFinished(Result<UpdateCheckResult, String>),
+    UpdatePlanReady(Result<UpdatePlan, String>),
+    UpdateRollbackPlanReady(Result<RollbackPlan, String>),
+    UpdateProgress(UpdateProgress),
+    UpdateHandoffReady(Result<UpdateHandoffResult, String>),
 }
 
 /// Intents produced by UI widgets and handled deterministically by `AppState`.
@@ -1606,10 +1638,35 @@ pub enum UiAction {
     OpenDiagnosticsSection(DiagnosticsSectionTab),
     OpenSetupWizard,
     CloseSetupWizard,
+    OpenUpdateModal,
     ClosePopover,
     HideMainWindow,
     QuitTray,
     Enqueue(WorkerCommand),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UpdateUiState {
+    pub status: Option<UpdateStatus>,
+    pub check_result: Option<UpdateCheckResult>,
+    pub plan: Option<UpdatePlan>,
+    pub rollback_plan: Option<RollbackPlan>,
+    pub advisories: DownstreamAdvisories,
+    pub advisories_dismissed: bool,
+    pub modal_open: bool,
+    pub rollback_modal_open: bool,
+    pub busy: bool,
+    pub progress: Option<UpdateProgress>,
+    pub msg: Option<(bool, String)>,
+}
+
+impl UpdateUiState {
+    pub fn available_update_version(&self) -> Option<&str> {
+        self.check_result
+            .as_ref()
+            .filter(|c| c.availability == UpdateAvailability::UpdateAvailable)
+            .map(|c| c.available_version.as_str())
+    }
 }
 
 pub struct AppState {
@@ -1639,6 +1696,7 @@ pub struct AppState {
     pub benchmarks: BenchmarksState,
     pub diagnostics: DiagnosticsState,
     pub setup: SetupWizardState,
+    pub updates: UpdateUiState,
     pub login_start: Option<LoginStartConfig>,
 }
 
@@ -1677,6 +1735,7 @@ impl AppState {
             benchmarks: BenchmarksState::default(),
             diagnostics: DiagnosticsState::default(),
             setup: SetupWizardState::default(),
+            updates: UpdateUiState::default(),
             login_start: None,
         }
     }
@@ -2040,6 +2099,17 @@ impl AppState {
                 self.setup.active = false;
                 self.active_tab = Tab::Overview;
                 vec![WorkerCommand::Inspect, WorkerCommand::LoadSettingsData]
+            }
+            UiAction::OpenUpdateModal => {
+                self.updates.modal_open = true;
+                self.updates.busy = true;
+                self.updates.msg = None;
+                self.updates.plan = None;
+                self.popover_open = false;
+                self.main_visible = true;
+                vec![WorkerCommand::PlanUpdate {
+                    channel: Some(self.settings.update_policy.channel),
+                }]
             }
             UiAction::ClosePopover => {
                 self.popover_open = false;
@@ -3002,6 +3072,94 @@ impl AppState {
                     }
                     Err(e) => {
                         self.benchmarks.notice = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::UpdateStatusLoaded { status, advisories } => {
+                self.updates.advisories = advisories;
+                match status {
+                    Ok(st) => {
+                        self.updates.status = Some(st);
+                    }
+                    Err(e) => {
+                        self.updates.msg = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::UpdateCheckFinished(res) => {
+                self.updates.busy = false;
+                match res {
+                    Ok(c) => {
+                        let msg = match c.availability {
+                            UpdateAvailability::UpdateAvailable => {
+                                format!("Verified update v{} is available.", c.available_version)
+                            }
+                            UpdateAvailability::UpToDate => {
+                                format!("ModelRelay v{} is up to date.", c.current_version)
+                            }
+                            UpdateAvailability::DevBuildSameVersion => format!(
+                                "Local dev build ({}) matches release v{}.",
+                                c.current_build_version, c.available_version
+                            ),
+                            UpdateAvailability::DowngradeBlocked => format!(
+                                "Latest {} release (v{}) is older than installed v{}.",
+                                c.channel.as_str(),
+                                c.available_version,
+                                c.current_version
+                            ),
+                            UpdateAvailability::Incompatible => c
+                                .compatibility_detail
+                                .clone()
+                                .unwrap_or_else(|| "Release is incompatible.".to_owned()),
+                        };
+                        self.updates.msg = Some((true, msg));
+                        self.updates.check_result = Some(c);
+                        followup.push(WorkerCommand::LoadUpdateStatus);
+                    }
+                    Err(e) => {
+                        self.updates.msg = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::UpdatePlanReady(res) => {
+                self.updates.busy = false;
+                match res {
+                    Ok(plan) => {
+                        self.updates.check_result = Some(plan.check.clone());
+                        self.updates.plan = Some(plan);
+                    }
+                    Err(e) => {
+                        self.updates.msg = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::UpdateRollbackPlanReady(res) => {
+                self.updates.busy = false;
+                match res {
+                    Ok(rb) => {
+                        self.updates.rollback_plan = Some(rb);
+                        self.updates.rollback_modal_open = true;
+                    }
+                    Err(e) => {
+                        self.updates.msg = Some((false, e));
+                    }
+                }
+            }
+            WorkerEvent::UpdateProgress(prog) => {
+                self.updates.busy = true;
+                self.updates.progress = Some(prog);
+            }
+            WorkerEvent::UpdateHandoffReady(res) => {
+                self.updates.busy = false;
+                self.updates.progress = None;
+                match res {
+                    Ok(_) => {
+                        self.updates.modal_open = false;
+                        self.updates.rollback_modal_open = false;
+                        self.quit_requested = true;
+                    }
+                    Err(e) => {
+                        self.updates.msg = Some((false, e));
                     }
                 }
             }

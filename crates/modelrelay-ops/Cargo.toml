@@ -10,16 +10,24 @@ homepage.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
 modelrelay-core.workspace = true
 modelrelay-mcp.workspace = true
 modelrelay-plugin-sdk.workspace = true
 modelrelay-skills.workspace = true
+ring.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+ureq.workspace = true
+zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_System_Registry",
+    "Win32_System_Threading",
 ] }

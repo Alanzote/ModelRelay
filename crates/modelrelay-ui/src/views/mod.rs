@@ -6,3 +6,4 @@ pub mod projects;
 pub mod schema_form;
 pub mod settings;
 pub mod setup;
+pub mod updates;

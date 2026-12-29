@@ -676,6 +676,12 @@ impl<T: PlatformTray, P: FilePicker> TrayHostApp<T, P> {
                 {
                     self.send_worker(WorkerCommand::LoadOverviewExtras);
                 }
+                if !self.state.updates.busy
+                    && modelrelay_ui::should_run_periodic_update_check(&self.state.install_dir)
+                {
+                    self.state.updates.busy = true;
+                    self.send_worker(WorkerCommand::CheckForUpdates { channel: None });
+                }
             }
         }
     }
@@ -1143,10 +1149,12 @@ fn run() -> Result<(), String> {
         retry_budget,
     )
     .map_err(|_| "Could not create the system tray icon.".to_owned())?;
+    let _ = modelrelay_ui::run_update_deferred_cleanup(&dir);
     let worker = WorkerHandle::spawn(dir, wake)
         .map_err(|_| "Could not start the ModelRelay background worker.".to_owned())?;
     let _ = worker.send(WorkerCommand::Inspect);
     let _ = worker.send(WorkerCommand::RefreshProjectsBadge);
+    let _ = worker.send(WorkerCommand::LoadUpdateStatus);
 
     let mut app = TrayHostApp {
         state,

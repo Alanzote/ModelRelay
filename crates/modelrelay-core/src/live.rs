@@ -473,6 +473,8 @@ struct Pins {
     cancel_mode: crate::CancelMode,
     #[serde(default, deserialize_with = "desktop::present")]
     desktop: Option<desktop::Desktop>,
+    #[serde(default)]
+    update: Option<crate::UpdatePolicy>,
 }
 
 fn checked(parent: &Path, name: &str) -> Result<PathBuf> {
@@ -493,6 +495,11 @@ struct Preset {
 impl Preset {
     fn verify(live_root: &Path, plugins_root: &Path, pins: &Pins) -> Result<Self> {
         if pins.allow_remote_backend && pins.desktop.is_some() {
+            return Err(Error::Config);
+        }
+        if let Some(ref update) = pins.update
+            && !update.is_valid()
+        {
             return Err(Error::Config);
         }
         let plugin_pins = load_pins(plugins_root)?;

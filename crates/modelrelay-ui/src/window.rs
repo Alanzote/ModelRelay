@@ -363,6 +363,8 @@ pub fn render_main_window(
             });
         });
 
+    crate::views::updates::render_update_modals(ctx, state, &pal, &mut out.actions);
+
     out
 }
 

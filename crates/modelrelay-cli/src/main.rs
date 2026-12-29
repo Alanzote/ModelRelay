@@ -5,6 +5,7 @@ mod plugins;
 mod project;
 mod provider;
 mod skills;
+mod update;
 
 use clap::{CommandFactory, Parser};
 use cli::{Cli, Command};
@@ -365,6 +366,18 @@ fn run(command: Command) -> Result<(), Error> {
                 Error::Cancelled
             });
         }
+        Command::Update { action } => {
+            return update::run(action).map_err(|error| {
+                eprintln!("Update blocked: {error}");
+                Error::Cancelled
+            });
+        }
+        Command::ApplyUpdate(args) => {
+            return update::run_apply_helper(args).map_err(|error| {
+                eprintln!("Update helper failed: {error}");
+                Error::Cancelled
+            });
+        }
         Command::Tray { port } => {
             #[cfg(windows)]
             {
@@ -397,10 +410,12 @@ fn run(command: Command) -> Result<(), Error> {
             if let Ok(exe) = std::env::current_exe()
                 && let Some(dir) = exe.parent()
             {
+                let _ = modelrelay_ops::update::run_deferred_cleanup(dir);
                 println!(
                     "Login companion  {}",
                     modelrelay_ops::autostart::doctor_summary(dir)
                 );
+                println!("Updates          {}", update::doctor_summary(dir));
             }
             return Ok(());
         }

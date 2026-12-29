@@ -202,6 +202,21 @@ pub fn render_popover(ctx: &egui::Context, state: &AppState, dark: bool) -> Popo
                     action = Some(UiAction::OpenTab(Tab::Diagnostics));
                 }
 
+                if let Some(ver) = state.updates.available_update_version() {
+                    let badge = format!("v{ver}");
+                    if widgets::popover_nav_row(
+                        ui,
+                        Icon::Update,
+                        "Update available",
+                        Some(badge.as_str()),
+                        &pal,
+                    )
+                    .clicked()
+                    {
+                        action = Some(UiAction::OpenUpdateModal);
+                    }
+                }
+
                 ui.separator();
 
                 let quit_w = ui.available_width();

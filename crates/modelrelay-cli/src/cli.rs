@@ -194,6 +194,20 @@ Review the preview and type APPLY to confirm changes."
         #[command(subcommand)]
         action: crate::autostart::Action,
     },
+    /// Check, plan, apply, or roll back signed GitHub Release updates (consent-gated)
+    #[command(after_long_help = r"Examples:
+  modelrelay update status
+  modelrelay update check
+  modelrelay update plan
+  modelrelay update apply
+  modelrelay update rollback
+
+Update checks are manual by default (zero background network calls unless opted in).
+Review the plan/diff and type APPLY to download and install verified updates.")]
+    Update {
+        #[command(subcommand)]
+        action: crate::update::Action,
+    },
     /// Open the Windows notification icon without starting a relay
     #[command(
         after_help = "Click the M icon to inspect or control the relay. Start, Stop and Restart act immediately. Start requires an idle, empty backend and exclusive use throughout the run. Stop drains requests and may unload the owned model. Restart reuses the current port. Quit tray leaves the relay running."
@@ -322,6 +336,8 @@ Press Ctrl+C to stop qualification. Residents are left intact.")]
     },
     #[command(name = "__operator", hide = true)]
     Operator { parent: String },
+    #[command(name = "__apply-update", hide = true)]
+    ApplyUpdate(crate::update::ApplyHelperCliArgs),
 }
 
 #[cfg(test)]
@@ -434,6 +450,56 @@ mod tests {
             revoke.command,
             Some(Command::Plugins(ref args))
                 if matches!(args.action, Some(crate::plugins::Action::Revoke { ref plugin }) if plugin == "sample-backend")
+        ));
+    }
+
+    #[test]
+    fn update_cli_parses_subcommands_and_hidden_helper() {
+        let st = Cli::try_parse_from(["modelrelay", "update", "status", "--json"]).unwrap();
+        assert!(matches!(
+            st.command,
+            Some(Command::Update {
+                action: crate::update::Action::Status { json: true, .. }
+            })
+        ));
+
+        let plan = Cli::try_parse_from([
+            "modelrelay",
+            "update",
+            "plan",
+            "--channel",
+            "prerelease",
+            "--allow-downgrade",
+            "--force-drift",
+        ])
+        .unwrap();
+        assert!(matches!(
+            plan.command,
+            Some(Command::Update {
+                action: crate::update::Action::Plan {
+                    channel: Some(crate::update::ChannelArg::Prerelease),
+                    allow_downgrade: true,
+                    force_drift: true,
+                    ..
+                }
+            })
+        ));
+
+        let helper = Cli::try_parse_from([
+            "modelrelay",
+            "__apply-update",
+            "--tx",
+            "3",
+            "--wait-pid",
+            "1234",
+            "--install-dir",
+            "C:\\ModelRelay",
+            "--relaunch-tray",
+        ])
+        .unwrap();
+        assert!(matches!(
+            helper.command,
+            Some(Command::ApplyUpdate(ref a)) if a.tx == 3 && a.wait_pid == 1234 && a.relaunch_tray && !a.rollback
         ));
     }
 }

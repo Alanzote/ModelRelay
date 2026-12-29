@@ -1523,3 +1523,143 @@ fn setup_wizard_chrome_hardware_presets_overwrite_guard_and_benchmarks_handoff()
             .any(|c| matches!(c, modelrelay_ui::WorkerCommand::LoadBenchmarksData))
     );
 }
+
+#[test]
+fn headless_update_surfaces_and_modals_render_cleanly() {
+    use modelrelay_core::{UpdateChannel, UpdatePolicy};
+    use modelrelay_ops::update::{
+        DownstreamAdvisories, PluginVersionDiff, RollbackPlan, UpdateAvailability,
+        UpdateCheckResult, UpdateHandoffResult, UpdatePhase, UpdatePlan, UpdateProgress,
+        UpdateStatus,
+    };
+
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        PathBuf::from("C:\\Install"),
+        Some(1236),
+        UiPrefs::default(),
+        true,
+    );
+
+    let check = UpdateCheckResult {
+        current_version: "0.1.0".into(),
+        current_build_version: "0.1.0".into(),
+        is_dev_build: false,
+        channel: UpdateChannel::Stable,
+        available_version: "0.2.0".into(),
+        tag: "v0.2.0".into(),
+        published_at: "2026-12-29T12:00:00Z".into(),
+        release_url: "https://github.com/Alanzote/ModelRelay/releases/tag/v0.2.0".into(),
+        release_notes: "### Added\n- Consent-gated release updates".into(),
+        signing_key_id: "release-2026-01".into(),
+        availability: UpdateAvailability::UpdateAvailable,
+        compatibility_detail: None,
+        from_etag_cache: false,
+        plugin_diffs: vec![PluginVersionDiff {
+            id: "sample-backend".into(),
+            kind: "backend".into(),
+            current_version: Some("0.1.0".into()),
+            target_version: "0.2.0".into(),
+            changed: true,
+        }],
+    };
+    let status = UpdateStatus {
+        current_version: "0.1.0".into(),
+        current_build_version: "0.1.0".into(),
+        is_dev_build: false,
+        target_triple: "windows-x86_64".into(),
+        policy: UpdatePolicy::default(),
+        managed_receipt: true,
+        receipt_version: Some("0.1.0".into()),
+        transaction: 1,
+        tracked_plugins: vec!["sample-backend".into()],
+        rollback_available: true,
+        rollback_target_version: Some("0.0.9".into()),
+        pending_lock: None,
+        last_checked_unix_s: Some(1_700_000_000),
+        last_verified_version: Some("0.2.0".into()),
+        last_error: None,
+        trusted_keys_configured: 1,
+    };
+    let advisories = DownstreamAdvisories {
+        outdated_providers: vec!["agent-provider".into()],
+        outdated_projects: vec![PathBuf::from("C:\\Projects\\Demo")],
+    };
+    state.apply_worker_event(WorkerEvent::UpdateStatusLoaded {
+        status: Ok(status),
+        advisories,
+    });
+    state.apply_worker_event(WorkerEvent::UpdateCheckFinished(Ok(check.clone())));
+    assert_eq!(state.updates.available_update_version(), Some("0.2.0"));
+
+    // Overview banners + Popover badge + Settings Updates card all render cleanly.
+    state.active_tab = Tab::Overview;
+    run_headless_frame(&ctx, &mut state);
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = render_popover(ctx, &state, true);
+    });
+    state.active_tab = Tab::Settings;
+    state.settings.section = SettingsSectionTab::BackendDesktop;
+    run_headless_frame(&ctx, &mut state);
+
+    // Update Modal with plan + progress bar renders cleanly.
+    let plan = UpdatePlan {
+        check: check.clone(),
+        transaction: 2,
+        first_time_adoption: false,
+        can_apply: true,
+        blockers: vec![],
+        warnings: vec![],
+        core_files: vec!["modelrelay.exe".into()],
+        plugin_diffs: check.plugin_diffs.clone(),
+        pin_reconciliation: vec!["plugins/pins.json: update 'sample-backend'".into()],
+        drift: vec![],
+        relay_running: false,
+        relay_idle: true,
+        relay_port: None,
+        archive_url: "https://github.com/Alanzote/ModelRelay/releases/download/v0.2.0/a.zip".into(),
+        archive_name: "modelrelay-v0.2.0-windows-x86_64.zip".into(),
+        archive_size: 4096,
+        archive_sha256: "a".repeat(64),
+    };
+    let cmds = state.handle_action(UiAction::OpenUpdateModal);
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, modelrelay_ui::WorkerCommand::PlanUpdate { .. }))
+    );
+    state.apply_worker_event(WorkerEvent::UpdatePlanReady(Ok(plan)));
+    state.apply_worker_event(WorkerEvent::UpdateProgress(UpdateProgress {
+        phase: UpdatePhase::Downloading,
+        message: "Downloading...".into(),
+        downloaded_bytes: Some(2048),
+        total_bytes: Some(4096),
+    }));
+    run_headless_frame(&ctx, &mut state);
+
+    // Rollback Modal renders cleanly, and handoff requests clean tray exit.
+    state.updates.modal_open = false;
+    state.updates.busy = false;
+    state.apply_worker_event(WorkerEvent::UpdateRollbackPlanReady(Ok(RollbackPlan {
+        transaction: 1,
+        current_version: "0.2.0".into(),
+        target_version: "0.1.0".into(),
+        file_count: 3,
+        can_rollback: true,
+        blockers: vec![],
+        relay_running: false,
+        relay_idle: true,
+        relay_port: None,
+    })));
+    assert!(state.updates.rollback_modal_open);
+    run_headless_frame(&ctx, &mut state);
+
+    state.apply_worker_event(WorkerEvent::UpdateHandoffReady(Ok(UpdateHandoffResult {
+        transaction: 2,
+        target_version: "0.2.0".into(),
+        helper_pid: 42,
+        stopped_relay: false,
+        relaunch_relay: false,
+        relaunch_tray: true,
+    })));
+    assert!(state.quit_requested);
+}

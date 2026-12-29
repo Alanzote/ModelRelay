@@ -46,6 +46,7 @@ OFFLINE_SUITES: Tuple[str, ...] = (
     "tests/offline/diagnostics.py",
     "tests/offline/skills_cli.py",
     "tests/offline/autostart_cli.py",
+    "tests/offline/update_cli.py",
     "tests/offline/mcp_contract.py",
     "tests/offline/provider_and_mcp_acceptance.py",
     "tests/offline/worktree_acceptance.py",
@@ -131,6 +132,11 @@ def main(argv: List[str] | None = None) -> int:
             invoke_cargo(["test", *common])
 
         invoke_cargo(["build", *offline_flag, "--locked", "--workspace", "--target-dir", "target"])
+        invoke_cargo([
+            "build", *offline_flag, "--locked",
+            "-p", "modelrelay-ops", "--example", "release_sign",
+            "--target-dir", "target",
+        ])
         invoke_cargo([
             "build", *offline_flag, "--locked",
             "--manifest-path", "tests/fixtures/mock-backend/Cargo.toml",

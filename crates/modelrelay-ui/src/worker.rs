@@ -20,7 +20,7 @@ use modelrelay_core::{
 };
 use modelrelay_ops::{
     autostart, config_mgr, diagnostics_report, doctor, logs, plugins, project_settings, provider,
-    skills,
+    skills, update,
 };
 use modelrelay_plugin_sdk::{
     EmptyParams,
@@ -258,6 +258,61 @@ async fn handle_command(
                         ))
                     })();
                     let _ = tx.send(WorkerEvent::AgenticFinished(res));
+                    wake_bg();
+                });
+            None
+        }
+        WorkerCommand::ApplyUpdate { channel } => {
+            let dir = install_dir.to_path_buf();
+            let tx = ev_tx.clone();
+            let wake_bg = wake.clone();
+            let _ = thread::Builder::new()
+                .name("modelrelay-update-apply".into())
+                .spawn(move || {
+                    let res = match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(rt) => rt.block_on(async {
+                            let opts = update::UpdateOptions {
+                                channel,
+                                ..Default::default()
+                            };
+                            let prepared = update::plan(&dir, opts).await?;
+                            update::stage_and_handoff_apply(&dir, prepared, true, |prog| {
+                                let _ = tx.send(WorkerEvent::UpdateProgress(prog));
+                                wake_bg();
+                            })
+                            .await
+                        }),
+                        Err(e) => Err(format!("failed starting update runtime: {e}")),
+                    };
+                    let _ = tx.send(WorkerEvent::UpdateHandoffReady(res));
+                    wake_bg();
+                });
+            None
+        }
+        WorkerCommand::ApplyUpdateRollback => {
+            let dir = install_dir.to_path_buf();
+            let tx = ev_tx.clone();
+            let wake_bg = wake.clone();
+            let _ = thread::Builder::new()
+                .name("modelrelay-update-rollback".into())
+                .spawn(move || {
+                    let res = match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(rt) => rt.block_on(async {
+                            update::stage_and_handoff_rollback(&dir, true, |prog| {
+                                let _ = tx.send(WorkerEvent::UpdateProgress(prog));
+                                wake_bg();
+                            })
+                            .await
+                        }),
+                        Err(e) => Err(format!("failed starting rollback runtime: {e}")),
+                    };
+                    let _ = tx.send(WorkerEvent::UpdateHandoffReady(res));
                     wake_bg();
                 });
             None
@@ -592,15 +647,17 @@ async fn handle_sync_command(
             allow_remote_backend,
             cancel_mode,
             desktop,
+            update,
             for_setup,
         } => {
-            let result = config_mgr::plan_config_change_with_cancel(
+            let result = config_mgr::plan_config_change_with_policies(
                 install_dir,
                 &plugins_dir,
                 &relay,
                 allow_remote_backend,
                 cancel_mode,
                 desktop,
+                update,
                 true,
             );
             WorkerEvent::ConfigPlanned { for_setup, result }
@@ -979,7 +1036,32 @@ async fn handle_sync_command(
             })();
             WorkerEvent::BenchmarkPromoteApplied(result)
         }
-        WorkerCommand::StartBenchmark { .. }
+        WorkerCommand::LoadUpdateStatus => {
+            let status = update::status(install_dir);
+            let advisories = update::check_downstream_advisories(install_dir);
+            WorkerEvent::UpdateStatusLoaded { status, advisories }
+        }
+        WorkerCommand::CheckForUpdates { channel } => {
+            let opts = update::UpdateOptions {
+                channel,
+                ..Default::default()
+            };
+            WorkerEvent::UpdateCheckFinished(update::check(install_dir, opts))
+        }
+        WorkerCommand::PlanUpdate { channel } => {
+            let opts = update::UpdateOptions {
+                channel,
+                ..Default::default()
+            };
+            let res = update::plan(install_dir, opts).await.map(|p| p.plan);
+            WorkerEvent::UpdatePlanReady(res)
+        }
+        WorkerCommand::PlanUpdateRollback => {
+            WorkerEvent::UpdateRollbackPlanReady(update::plan_rollback(install_dir).await)
+        }
+        WorkerCommand::ApplyUpdate { .. }
+        | WorkerCommand::ApplyUpdateRollback
+        | WorkerCommand::StartBenchmark { .. }
         | WorkerCommand::CancelBenchmark
         | WorkerCommand::StartAgenticBenchmark { .. }
         | WorkerCommand::FinishGuidedAgentic => unreachable!(),

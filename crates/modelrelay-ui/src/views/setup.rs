@@ -237,6 +237,7 @@ fn render_setup_footer(
                                         allow_remote_backend: state.setup.allow_remote_backend,
                                         cancel_mode: modelrelay_core::CancelMode::Drain,
                                         desktop,
+                                        update: None,
                                         for_setup: true,
                                     }));
                                 }

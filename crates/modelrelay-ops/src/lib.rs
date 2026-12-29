@@ -10,6 +10,7 @@ pub mod plugins;
 pub mod project_settings;
 pub mod provider;
 pub mod skills;
+pub mod update;
 
 pub use modelrelay_mcp::store::BatchGuard;
 

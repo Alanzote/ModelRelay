@@ -11,6 +11,10 @@ Third-Party Notices
   Font (Ubuntu Font Licence 1.0) and Hack / Noto Emoji fonts (SIL Open Font
   License 1.1). The headless CLI binary (`modelrelay`) does not link any GUI
   or font crates.
+- The consent-gated updater (`modelrelay-ops`) links `ring` (`Apache-2.0 AND ISC`,
+  which includes OpenSSL/BoringSSL-derived cryptographic routines), `rustls` /
+  `rustls-native-certs`, `ureq`, `zip`, `ed25519-dalek` (`BSD-3-Clause`), and
+  `base64`.
 - All Rust crate dependencies declared in `Cargo.lock` and plugin lockfiles
   are licensed under permissive open-source licenses (MIT, Apache-2.0, BSD,
   ISC, Zlib, BSL-1.0, Unicode-3.0, Unlicense, or 0BSD).
