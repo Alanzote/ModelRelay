@@ -1,5 +1,19 @@
 # ModelRelay status
 
+## Release `v0.1.0` Sign-Off (`W02` Phase 5) & Production Keyring | 2026-12-29
+
+Completed Phase 5 pre-release sign-off for **`v0.1.0`** (`W02`), compiled the production Ed25519 public key (`release-2026-01`, `e61db317…f873`) into `PROD_KEYRING` ([`crates/modelrelay-ops/src/update/trust.rs`](crates/modelrelay-ops/src/update/trust.rs)), finalized [`CHANGELOG.md`](CHANGELOG.md) (`## [0.1.0] — 2026-12-29`), and cut annotated SemVer release tags (`v0.1.0`, `plugin/lmstudio/v0.1.0`, `plugin/opencode/v0.1.0`, `plugin/t3-code/v0.1.0`) to trigger `.github/workflows/release.yml`:
+
+- **Directly measured verification (`2026-12-29`):**
+  - `cargo fmt --all -- --check`, strict `cargo clippy --offline --locked -p modelrelay-ops --all-targets -- -D warnings`, and `modelrelay-ops` (`19/19` unit incl. `prod_keyring_contains_valid_ed25519_keys` + `2/2` integration) passed.
+  - **OpenCode `v2.7.0` (`--opencode`):** `tests/opencode/opencode_compat.py` (**3/3**, `12.3 s`) and `tests/opencode/opencode_roles.py` (**6/6**, `47.3 s`) passed against real local `opencode v2.7.0`.
+  - **Disposable `local/operator/` live adoption, upgrade & 1-step rollback (zero production mutations):** Verified baseline `modelrelay doctor --port 1249` PASS, signed `v0.1.1` upgrade adopting real `local/operator/` config + atomically reconciling `lmstudio`/`opencode`/`t3-code` pins + `config/relay.json` + `config/pins.json` (preserving Authenticode & `cancel_mode`) with `doctor` PASS, and 1-step `modelrelay update rollback` restoring all configs byte-for-byte with `doctor` PASS.
+  - **Locked release build & `W02` clean-machine unpack smoke test (`python -B tools/package_release.py --version 0.1.0 --offline --smoke-test`):** Passed (`11,611,647`-byte `.zip`, `CHANGELOG.md` `0.1.0` notes extracted cleanly, `LICENSE-MIT`/`LICENSE-APACHE`/`NOTICE`/`README-FIRST.txt` verified, `3/3` bundled first-party plugins pinned, PE `VERSIONINFO` + icons verified, and release `modelrelay.exe update status --json` confirmed `trusted_keys_configured == 1`).
+- **User-reported job-free Windows desktop verification (`2026-12-29`):**
+  - Full `python -B tools/test.py --offline --skip-build --desktop --tray --lifetime`: **PASS**.
+- **Pending human publish gate on GitHub:**
+  - Approve the protected `release` GitHub Actions Environment gate on the `v0.1.0` workflow run, review the generated Draft GitHub Release assets (`*.zip`, `release-manifest.json`, `release-manifest.json.sig`, `SHA256SUMS`), and click **Publish** (flipping `Alanzote/ModelRelay` public when ready for unauthenticated live update checks).
+
 ## GitHub Release Packaging (`W02`), CI Workflows & Consent-Gated Auto-Update (Phases 1–4) | 2026-12-29
 
 Implemented Phases 1–4 of [docs/release-and-update.md](docs/release-and-update.md) across `modelrelay-core`, `modelrelay-ops`, `modelrelay-cli`, `modelrelay-ui`, `modelrelay-tray`, cross-platform packaging tooling, and GitHub Actions (leaving Phase 5 — offline Ed25519 keygen, GitHub `release` Environment setup, local desktop/OpenCode sign-off, and `v0.1.0` tagging — for separate explicit approval):

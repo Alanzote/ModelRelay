@@ -9,9 +9,15 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 /// Compiled-in production Ed25519 release verification keyring (`key_id`, 32-byte public key).
 ///
-/// Multiple entries allow seamless key rotation across releases. Remains intentionally empty
-/// until Phase 5 key generation so release binaries fail closed on unauthenticated releases.
-pub const PROD_KEYRING: &[(&str, [u8; 32])] = &[];
+/// Multiple entries allow seamless key rotation across releases.
+pub const PROD_KEYRING: &[(&str, [u8; 32])] = &[(
+    "release-2026-01",
+    [
+        0xe6, 0x1d, 0xb3, 0x17, 0x5b, 0x14, 0xd5, 0xc4, 0xf3, 0xf7, 0xdf, 0xf7, 0x0e, 0xc0, 0xc0,
+        0x12, 0x33, 0x68, 0x0c, 0xdf, 0x7c, 0xcb, 0x00, 0xfd, 0x05, 0xb2, 0xc0, 0x20, 0xe6, 0xb0,
+        0xf8, 0x73,
+    ],
+)];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedSignature {
@@ -156,4 +162,22 @@ pub fn sign_manifest_bytes(
 /// Derive the 32-byte Ed25519 public key from a 32-byte seed.
 pub fn public_key_from_seed(seed: &[u8; 32]) -> [u8; 32] {
     SigningKey::from_bytes(seed).verifying_key().to_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prod_keyring_contains_valid_ed25519_keys() {
+        assert!(!PROD_KEYRING.is_empty());
+        for (id, pk) in PROD_KEYRING {
+            assert!(valid_id(id));
+            assert!(VerifyingKey::from_bytes(pk).is_ok());
+        }
+        assert_eq!(
+            encode_hex(&PROD_KEYRING[0].1),
+            "e61db3175b14d5c4f3f7dff70ec0c01233680cdf7ccb00fd05b2c020e6b0f873"
+        );
+    }
 }

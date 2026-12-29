@@ -1,6 +1,6 @@
 # Release Packaging (`W02`), CI & GitHub Auto-Update Design
 
-> **Status: Phases 1–4 Implemented & Verified Offline (2026-12-29); Phase 5 Pre-Release Sign-Off Pending.** Implements **Path A** (full built-in consent-gated self-updater + cross-platform `tools/package_release.py` + GitHub Actions `ci.yml` & `release.yml`) aligned with `MIT OR Apache-2.0`, `rust-version = "1.89"`, Python 3.9+ `tools/test.py` & `tools/version.py`, pure-Rust SHA-256 + `modelrelay-core::platform`, Authenticode desktop verification, structured `DoctorReport`, and OpenCode `v2.7.0`.
+> **Status: Implemented & Signed Off for `v0.1.0` (`W02`, 2026-12-29).** Implements **Path A** (full built-in consent-gated self-updater + cross-platform `tools/package_release.py` + GitHub Actions `ci.yml` & `release.yml` + compiled `PROD_KEYRING` `release-2026-01`) aligned with `MIT OR Apache-2.0`, `rust-version = "1.89"`, Python 3.9+ `tools/test.py` & `tools/version.py`, pure-Rust SHA-256 + `modelrelay-core::platform`, Authenticode desktop verification, structured `DoctorReport`, and OpenCode `v2.7.0`.
 
 This document specifies ModelRelay's reproducible GitHub Release packaging (`W02`), CI verification, and consent-gated self-update architecture across `modelrelay-core`, `modelrelay-ops`, `modelrelay-cli`, `modelrelay-tray` / `modelrelay-ui`, and GitHub Actions.
 
