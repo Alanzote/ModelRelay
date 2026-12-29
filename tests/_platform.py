@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -10,6 +11,15 @@ from typing import Dict, Optional
 REPO_ROOT = Path(__file__).resolve().parent.parent
 IS_WINDOWS = sys.platform == "win32"
 EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
+
+
+def workspace_version() -> str:
+    """Read the current `[workspace.package].version` from `Cargo.toml`."""
+    raw = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', raw)
+    if not m:
+        raise RuntimeError("Missing workspace version in Cargo.toml")
+    return m.group(1)
 
 
 def exe_name(stem: str) -> str:

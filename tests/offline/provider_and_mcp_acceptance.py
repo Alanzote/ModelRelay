@@ -19,7 +19,9 @@ import unittest
 import skills_cli
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from _platform import IS_WINDOWS, cli_bin, exe_name, plugin_bin
+from _platform import IS_WINDOWS, cli_bin, exe_name, plugin_bin, workspace_version
+
+WS_VER = workspace_version()
 
 CLI = cli_bin().resolve()
 OPENCODE_EXE = (
@@ -241,7 +243,7 @@ class Pillar1McpAndAgentFallback(unittest.TestCase):
                     init = mcp.request("initialize", {"roots": [{"uri": repo.as_uri()}]})
                     self.assertEqual(init["result"]["serverInfo"]["name"], "modelrelay")
                     self.assertTrue(
-                        init["result"]["serverInfo"]["version"].startswith("0.1.0"),
+                        init["result"]["serverInfo"]["version"].startswith(WS_VER),
                         init["result"]["serverInfo"]["version"],
                     )
                     mcp.notify("notifications/initialized")
@@ -1245,7 +1247,7 @@ fn main() {
         self.assertFalse((portable / "live").exists())
         doc = subprocess.run([cli, "doctor", "--port", "0"], capture_output=True, text=True)
         self.assertEqual(doc.returncode, 0, doc.stdout + doc.stderr)
-        self.assertIn("ModelRelay 0.1.0", doc.stdout)
+        self.assertIn(f"ModelRelay {WS_VER}", doc.stdout)
         self.assertIn("Plugin lmstudio v0.1.0 SHA-256", doc.stdout)
         self.assertIn(pins["plugins"]["lmstudio"]["manifest_sha256"], doc.stdout)
 

@@ -21,6 +21,7 @@ from provider_and_mcp_acceptance import (
     CLI,
     McpClient,
     TEST_SKILL_HASH,
+    WS_VER,
     init_repo,
     make_plan,
     reader_task,
@@ -1140,7 +1141,7 @@ class V34Phase3aAcceptance(unittest.TestCase):
         self.assertEqual(dry_coord["workflow"]["skill"], "modelrelay-coordinator")
         self.assertEqual(dry_coord["workflow"]["skillHash"], hashes["coordinator"])
         self.assertEqual(dry_coord["workflow"]["route"], "modelrelay/developer")
-        self.assertIn("READY 0.1.0 CL1/C/1", dry_coord["workflow"]["readyLine"])
+        self.assertIn(f"READY {WS_VER} CL1/C/1", dry_coord["workflow"]["readyLine"])
 
         frozen, is_err = arch.call_tool("mr_plan", {"plan": plan, "prefer_direct": True})
         self.assertFalse(is_err, frozen)
@@ -1158,7 +1159,7 @@ class V34Phase3aAcceptance(unittest.TestCase):
         w1, w2 = wave["assignments"]
         self.assertEqual(w1["dispatch"]["route"], "openai/gpt-5.4")
         self.assertEqual(w1["dispatch"]["override"]["provider"], "openai")
-        self.assertIn("READY 0.1.0 CL1.T1 developer openai/gpt-5.4", w1["dispatch"]["brief"])
+        self.assertIn(f"READY {WS_VER} CL1.T1 developer openai/gpt-5.4", w1["dispatch"]["brief"])
         self.assertEqual(w2["dispatch"]["route"], "modelrelay/developer")
 
         # Settle reader T2 first.

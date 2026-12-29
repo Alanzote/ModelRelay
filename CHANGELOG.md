@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] — 2026-12-29
+
+First quality-of-life patch release bringing onboarding controls for opt-in automatic update checks and Login Companion directly into the Initial Setup wizard, a dedicated `Settings → App & Updates` section, visual alignment/wrapping fixes, and faster CI/Release pipelines.
+
 ### Added
 - **5-step Setup Wizard (`Step 4: App & Updates` → `Step 5: Review`):** Added an optional Step 4 to the Setup Wizard allowing first-time users to pre-configure **Release Update Checks** (channel, opt-in automatic periodic checks, interval — written into `config/pins.json`, defaulting strictly off) and **Login Companion** (opt-in per-user Windows sign-in startup + optional relay auto-start/delay — executed as an independent post-config transaction while preserving any existing startup entry on re-runs), backed by an **App & Updates** summary card on Step 5 (*Review & Apply*).
 

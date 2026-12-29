@@ -11,7 +11,9 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from _platform import IS_WINDOWS, cli_bin, exe_name, plugin_bin, stage_manifest
+from _platform import IS_WINDOWS, cli_bin, exe_name, plugin_bin, stage_manifest, workspace_version
+
+WS_VER = workspace_version()
 
 ROLES = ("architect", "coordinator", "developer")
 FILES = tuple(Path("modelrelay-" + role) / "SKILL.md" for role in ROLES)
@@ -127,8 +129,8 @@ class Skills(unittest.TestCase):
             self.assertNotIn("{{skills_dir}}", text)
             self.assertNotIn("{{version}}", text)
         for clause in (
-            "ModelRelay 0.1.0 | Active role: Architect | Binding: t3-code",
-            "READY Architect 0.1.0",
+            f"ModelRelay {WS_VER} | Active role: Architect | Binding: t3-code",
+            f"READY Architect {WS_VER}",
             "ZERO tool calls after `delegate_task`",
             "orchestrator_capabilities",
             "mr_status",
@@ -151,7 +153,7 @@ class Skills(unittest.TestCase):
         ):
             self.assertIn(clause, architect)
         for clause in (
-            "ModelRelay 0.1.0 | Active role: Coordinator | Binding: t3-code",
+            f"ModelRelay {WS_VER} | Active role: Coordinator | Binding: t3-code",
             "never run `skill` and hash in parallel",
             "ZERO tool calls after `delegate_task`",
             "mr_status",
@@ -166,7 +168,7 @@ class Skills(unittest.TestCase):
         ):
             self.assertIn(clause, coordinator)
         for clause in (
-            "ModelRelay 0.1.0 | Active role: Developer | Binding: t3-code",
+            f"ModelRelay {WS_VER} | Active role: Developer | Binding: t3-code",
             "never run `skill` and hash in parallel",
             "mr_status",
             "mr_submit",
@@ -186,7 +188,7 @@ class Skills(unittest.TestCase):
         preview = self.cmd("plan", implicit=True)
         for role in ROLES:
             self.assertIn("modelrelay-" + role, preview)
-        self.assertIn("Available release 0.1.0 (t3-code)", preview)
+        self.assertIn(f"Available release {WS_VER} (t3-code)", preview)
         for answer in ("", "yes\n", "APPLY extra\n"):
             self.cmd("install", answer, ok=False)
         self.assertEqual(snapshot(self.root), before)
@@ -194,7 +196,7 @@ class Skills(unittest.TestCase):
         self.check_installed()
         # status works even when --binding is omitted (reads binding from receipt).
         status = self.cmd("status", binding=None)
-        self.assertIn("Installed 0.1.0 (t3-code)", status)
+        self.assertIn(f"Installed {WS_VER} (t3-code)", status)
         before = snapshot(self.root)
         for action in ("install", "update", "plan", "status"):
             self.cmd(action)
@@ -279,7 +281,7 @@ class Skills(unittest.TestCase):
 
         self.cmd("update", "APPLY\n")
         self.check_installed()
-        self.assertIn("Installed 0.1.0 (t3-code)", self.cmd("status"))
+        self.assertIn(f"Installed {WS_VER} (t3-code)", self.cmd("status"))
 
         # Corrupt backup hash must block rollback.
         saved = path.read_bytes()
@@ -396,7 +398,7 @@ class Skills(unittest.TestCase):
         self.assertIn("stale", self.cmd("plan", binding="t3-code"))
         self.cmd("update", "APPLY\n", binding="t3-code")
         self.check_installed()
-        self.assertIn("Installed 0.1.0 (t3-code)", self.cmd("status"))
+        self.assertIn(f"Installed {WS_VER} (t3-code)", self.cmd("status"))
 
         rb = self.cmd("rollback", "APPLY\n", binding=None)
         self.assertIn(f"Installed v3.3 (t3-opencode)  {prior_manifest}", rb)

@@ -1,5 +1,14 @@
 # ModelRelay status
 
+## Release `v0.1.1` Cut & Dynamic Version Test Hardening | 2026-12-29
+
+- **Version bump & changelog ([`Cargo.toml`](Cargo.toml), [`crates/modelrelay-plugin-sdk/Cargo.toml`](crates/modelrelay-plugin-sdk/Cargo.toml), [`CHANGELOG.md`](CHANGELOG.md)):**
+  - Bumped workspace + `modelrelay-plugin-sdk` from `0.1.0` to **`0.1.1`** via `python -B tools/version.py set 0.1.1 --target workspace` (keeping unchanged first-party plugins `lmstudio-backend`, `opencode-provider`, and `t3-code` on independent `0.1.0`), refreshed all `Cargo.lock` files offline, promoted `CHANGELOG.md` `## [0.1.1] — 2026-12-29`, and cut annotated tag `v0.1.1` to trigger `.github/workflows/release.yml`.
+  - Added `workspace_version()` to [`tests/_platform.py`](tests/_platform.py) and replaced hardcoded `"0.1.0"` workspace assertions in `tests/offline/{skills_cli,provider_and_mcp_acceptance,worktree_acceptance}.py` so future workspace version bumps pass automatically.
+- **Directly measured verification (`2026-12-29`, `rustc 1.101.0`):**
+  - `python -B tools/test.py --offline --headless`: **PASS** (all 5 Cargo manifests, 0 warnings, `version.py check` `workspace=0.1.1, sdk=0.1.1, plugins=4 verified`, `windows_resources.ps1` `0.1.1` PE resources, and all 15/15 offline Python suites / 112/112 tests).
+  - `python -B tools/package_release.py --version 0.1.1 --offline --smoke-test`: **PASS** (`11,519,615`-byte `modelrelay-v0.1.1-windows-x86_64.zip`, `CHANGELOG.md` `0.1.1` notes extracted, PE resources and clean-machine unpack verified).
+
 ## 5-Step Setup Wizard (`App & Updates` Onboarding Step) | 2026-12-29
 
 - **5-step Setup Wizard ([`crates/modelrelay-ui/src/{state,worker,widgets,views/{setup,settings}}.rs`](crates/modelrelay-ui/src/)):**
