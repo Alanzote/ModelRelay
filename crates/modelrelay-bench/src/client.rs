@@ -279,8 +279,9 @@ impl BenchHttpClient {
                 (p_n, c_n, cache_n, p_tps, d_tps)
             } else {
                 let gen_s = end.duration_since(first_inst).as_secs_f64();
-                let d_tps = (gen_s > 0.0).then(|| f64::from(n_predict) / gen_s);
-                let p_tps = (ttft_ms > 0.0).then(|| (token_ids.len() as f64) / (ttft_ms / 1000.0));
+                let d_tps = (gen_s > 0.0).then_some(f64::from(n_predict) / gen_s);
+                let p_tps =
+                    (ttft_ms > 0.0).then_some((token_ids.len() as f64) / (ttft_ms / 1000.0));
                 (
                     token_ids.len() as u64,
                     u64::from(n_predict),
@@ -427,9 +428,9 @@ impl BenchHttpClient {
         let c_tok = completion_tokens.unwrap_or(delta_chunks.max(1));
         let gen_s = end.duration_since(first_inst).as_secs_f64();
         let prefill_tps = engine_prefill_tps
-            .or_else(|| (ttft_ms > 0.0).then(|| (p_tok as f64) / (ttft_ms / 1000.0)));
+            .or_else(|| (ttft_ms > 0.0).then_some((p_tok as f64) / (ttft_ms / 1000.0)));
         let decode_tps = engine_decode_tps
-            .or_else(|| (gen_s > 0.0 && c_tok > 0).then(|| (c_tok as f64) / gen_s));
+            .or_else(|| (gen_s > 0.0 && c_tok > 0).then_some((c_tok as f64) / gen_s));
 
         Ok(RequestMeasurement {
             prompt_tokens: p_tok,

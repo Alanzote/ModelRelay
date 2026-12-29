@@ -56,7 +56,7 @@ mod imp {
         let (old_idle, old_total) = previous.replace((idle, total))?;
         let elapsed = total.checked_sub(old_total)?;
         let busy = elapsed.checked_sub(idle.checked_sub(old_idle)?)?;
-        (elapsed != 0).then(|| 100.0 * busy as f64 / elapsed as f64)
+        (elapsed != 0).then_some(100.0 * busy as f64 / elapsed as f64)
     }
     impl Monitor for Windows {
         fn sample(&mut self) -> Sample {
