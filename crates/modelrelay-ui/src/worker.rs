@@ -792,6 +792,7 @@ async fn handle_sync_command(
             plugin_id,
             endpoint,
             allow_remote_backend,
+            for_setup,
         } => {
             let result =
                 query_discover_models(&plugins_dir, &plugin_id, endpoint, allow_remote_backend);
@@ -808,6 +809,7 @@ async fn handle_sync_command(
                 }
             };
             WorkerEvent::ModelsDiscovered {
+                for_setup,
                 result,
                 unreachable,
             }
@@ -816,9 +818,11 @@ async fn handle_sync_command(
             plugin_id,
             endpoint,
             desktop,
+            for_setup,
         } => {
             if !endpoint.ip().is_loopback() {
                 return WorkerEvent::ModelsDiscovered {
+                    for_setup,
                     result: Err(
                         "Local backend launch is only available for loopback endpoints.".into(),
                     ),
@@ -829,6 +833,7 @@ async fn handle_sync_command(
                 Ok(j) => j,
                 Err(e) => {
                     return WorkerEvent::ModelsDiscovered {
+                        for_setup,
                         result: Err(format!("Invalid local backend policy: {e}")),
                         unreachable: true,
                     };
@@ -839,14 +844,14 @@ async fn handle_sync_command(
             {
                 let detail = match err {
                     Error::Integrity => {
-                        "Local backend executable failed Authenticode/SHA-256 verification. Re-run Auto-Detect on Step 1."
+                        "Local backend executable failed Authenticode/SHA-256 verification. Re-run Auto-Detect first."
                             .to_owned()
                     }
                     Error::Timeout => format!(
                         "Launched local backend app, but it did not start listening on {endpoint} within 20s. Open it manually and click Discover again."
                     ),
                     Error::Config | Error::Path | Error::File => {
-                        "Invalid or missing local backend executable path in Step 1. Verify the path and try again."
+                        "Invalid or missing local backend executable path. Verify the path and try again."
                             .to_owned()
                     }
                     other => format!(
@@ -854,6 +859,7 @@ async fn handle_sync_command(
                     ),
                 };
                 return WorkerEvent::ModelsDiscovered {
+                    for_setup,
                     result: Err(detail),
                     unreachable: true,
                 };
@@ -866,6 +872,7 @@ async fn handle_sync_command(
                 )
                 .is_err();
             WorkerEvent::ModelsDiscovered {
+                for_setup,
                 result,
                 unreachable,
             }

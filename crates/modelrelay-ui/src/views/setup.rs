@@ -839,23 +839,42 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
         let mut discover_clicked = false;
 
         if !state.setup.discovered_models.is_empty() {
-            ui.columns(2, |cols| {
-                widgets::field_label(&mut cols[0], "DISCOVERED LOCAL MODELS", pal);
+            widgets::field_label(ui, "DISCOVERED LOCAL MODELS", pal);
+            ui.horizontal(|ui| {
+                let btn_w = 112.0;
+                let gap = ui.spacing().item_spacing.x;
+                let combo_w = (ui.available_width() - btn_w - gap).clamp(180.0, 440.0);
                 let mut chosen = state.setup.model_key.clone();
-                egui::ComboBox::from_id_salt("setup_discovered_models")
-                    .width((cols[0].available_width() - 8.0).max(160.0))
-                    .selected_text(if chosen.is_empty() {
-                        "(choose a discovered model)"
-                    } else {
-                        chosen.as_str()
+                let selected_label = state
+                    .setup
+                    .discovered_models
+                    .iter()
+                    .find(|m| m.key == chosen)
+                    .map(|m| {
+                        if m.display_name == m.key {
+                            m.key.clone()
+                        } else {
+                            format!("{} ({})", m.display_name, m.key)
+                        }
                     })
-                    .show_ui(&mut cols[0], |ui| {
+                    .unwrap_or_else(|| {
+                        if chosen.is_empty() {
+                            "(choose a discovered model)".to_owned()
+                        } else {
+                            chosen.clone()
+                        }
+                    });
+                egui::ComboBox::from_id_salt("setup_discovered_models")
+                    .width(combo_w)
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
                         for m in &state.setup.discovered_models {
-                            ui.selectable_value(
-                                &mut chosen,
-                                m.key.clone(),
-                                format!("{} ({})", m.display_name, m.key),
-                            );
+                            let label = if m.display_name == m.key {
+                                m.key.clone()
+                            } else {
+                                format!("{} ({})", m.display_name, m.key)
+                            };
+                            ui.selectable_value(&mut chosen, m.key.clone(), label);
                         }
                     });
                 if chosen != state.setup.model_key {
@@ -863,49 +882,40 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
                     state.setup.validated_plan = None;
                     state.setup.step2_msg = None;
                 }
-
-                widgets::field_label(&mut cols[1], "MODEL KEY", pal);
-                cols[1].horizontal(|ui| {
-                    let btn_w = 112.0;
-                    let gap = ui.spacing().item_spacing.x;
-                    let input_w = (ui.available_width() - btn_w - gap).max(120.0);
-                    if ui
-                        .add_sized(
-                            [input_w, 28.0],
-                            egui::TextEdit::singleline(&mut state.setup.model_key)
-                                .font(egui::TextStyle::Monospace)
-                                .vertical_align(Align::Center)
-                                .hint_text("Exact model key"),
-                        )
-                        .changed()
-                    {
-                        state.setup.validated_plan = None;
-                        state.setup.step2_msg = None;
-                    }
-                    let btn_label = if state.setup.discovery_busy {
-                        "Working…"
-                    } else {
-                        "Discover"
-                    };
-                    if widgets::action_button_sized(
-                        ui,
-                        Icon::Search,
-                        btn_label,
-                        ButtonTone::Default,
-                        can_discover,
-                        Some(btn_w),
-                        28.0,
-                        pal,
-                    )
-                    .on_hover_text(
-                        "Re-query installed local models from your backend without loading any",
-                    )
-                    .clicked()
-                    {
-                        discover_clicked = true;
-                    }
-                });
+                let btn_label = if state.setup.discovery_busy {
+                    "Working…"
+                } else {
+                    "Discover"
+                };
+                if widgets::action_button_sized(
+                    ui,
+                    Icon::Search,
+                    btn_label,
+                    ButtonTone::Default,
+                    can_discover,
+                    Some(btn_w),
+                    28.0,
+                    pal,
+                )
+                .on_hover_text(
+                    "Re-query installed local models from your backend without loading any",
+                )
+                .clicked()
+                {
+                    discover_clicked = true;
+                }
             });
+            if !state.setup.model_key.trim().is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Selected model key: {} · saved as model ID `baseline` (editable later in Settings).",
+                        state.setup.model_key.trim()
+                    ))
+                    .color(pal.text_muted)
+                    .size(11.5),
+                );
+            }
         } else {
             widgets::field_label(ui, "MODEL KEY", pal);
             ui.horizontal(|ui| {
@@ -918,7 +928,7 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
                         egui::TextEdit::singleline(&mut state.setup.model_key)
                             .font(egui::TextStyle::Monospace)
                             .vertical_align(Align::Center)
-                            .hint_text("Enter a model key or click Discover Models"),
+                            .hint_text("Exact backend model key (or click Discover Models)"),
                     )
                     .changed()
                 {
@@ -948,6 +958,14 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
                     discover_clicked = true;
                 }
             });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Saved under model ID `baseline` for initial setup. You can add or rename model IDs later in Settings.",
+                )
+                .color(pal.text_muted)
+                .size(11.5),
+            );
         }
 
         if discover_clicked && let Some(ep) = valid_ep {
@@ -955,6 +973,7 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
                 plugin_id: state.setup.backend_plugin.clone(),
                 endpoint: ep,
                 allow_remote_backend: state.setup.allow_remote_backend,
+                for_setup: true,
             }));
         }
 
@@ -1016,6 +1035,7 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
                                     plugin_id: state.setup.backend_plugin.clone(),
                                     endpoint: ep,
                                     desktop,
+                                    for_setup: true,
                                 },
                             ));
                         }

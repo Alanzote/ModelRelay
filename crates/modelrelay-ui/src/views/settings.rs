@@ -199,7 +199,7 @@ pub fn render_settings(
                             }
                             match state.settings.section {
                                 SettingsSectionTab::RelayProfiles => {
-                                    render_relay_profiles(ui, state, pal, &mut out);
+                                    render_relay_profiles(ui, state, pal, &mut out, actions);
                                 }
                                 SettingsSectionTab::BackendDesktop => {
                                     render_backend_desktop(ui, state, pal, picker, actions);
@@ -230,6 +230,7 @@ fn render_relay_profiles(
     state: &mut AppState,
     pal: &Palette,
     out: &mut SettingsOutput,
+    actions: &mut Vec<UiAction>,
 ) {
     // 1. Appearance & Local Listener (clean 2-column card)
     widgets::card(ui, pal, |ui| {
@@ -290,7 +291,17 @@ fn render_relay_profiles(
 
     ui.add_space(12.0);
 
-    // 2. Models (full-width proportional table)
+    // 2. Models (full-width proportional table + backend model discovery)
+    let valid_backend_ep = state
+        .settings
+        .endpoint_text
+        .trim()
+        .parse::<SocketAddr>()
+        .ok();
+    let can_discover_models = !state.settings.backend_plugin.is_empty()
+        && valid_backend_ep.is_some()
+        && !state.settings.discovery_busy;
+
     widgets::card(ui, pal, |ui| {
         widgets::header_row(ui, |ui| {
             ui.label(
@@ -310,12 +321,46 @@ fn render_relay_profiles(
                 )
                 .clicked()
                 {
-                    let idx = state.settings.models.len() + 1;
+                    let mut idx = state.settings.models.len() + 1;
+                    while state
+                        .settings
+                        .models
+                        .iter()
+                        .any(|m| m.id == format!("model-{idx}"))
+                    {
+                        idx += 1;
+                    }
                     state.settings.models.push(ModelDoc {
                         id: format!("model-{idx}"),
                         key: String::new(),
                     });
                     state.settings.dirty = true;
+                }
+                let discover_label = if state.settings.discovery_busy {
+                    "Working…"
+                } else {
+                    "Discover Models"
+                };
+                if widgets::action_button(
+                    ui,
+                    Icon::Search,
+                    discover_label,
+                    ButtonTone::Default,
+                    can_discover_models,
+                    pal,
+                )
+                .on_hover_text(
+                    "Queries installed local models from your configured backend without loading any",
+                )
+                .clicked()
+                    && let Some(ep) = valid_backend_ep
+                {
+                    actions.push(UiAction::Enqueue(WorkerCommand::DiscoverModels {
+                        plugin_id: state.settings.backend_plugin.clone(),
+                        endpoint: ep,
+                        allow_remote_backend: state.settings.allow_remote_backend,
+                        for_setup: false,
+                    }));
                 }
             });
         });
@@ -324,6 +369,180 @@ fn render_relay_profiles(
                 .color(pal.text_muted)
                 .size(12.0),
         );
+
+        if state.settings.discovery_busy {
+            if let Some((_, ref msg)) = state.settings.discovery_msg {
+                ui.add_space(6.0);
+                ui.label(RichText::new(msg).color(pal.accent).size(12.0));
+            }
+        } else if state.settings.discovery_unreachable {
+            let ep_display = state.settings.endpoint_text.trim();
+            let draft_desktop = state.settings.build_desktop_policy();
+            ui.add_space(8.0);
+            Frame::new()
+                .fill(pal.tint(pal.pending, 18))
+                .stroke(Stroke::new(1.0, pal.pending))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(format!("Backend at {ep_display} is not reachable"))
+                            .color(pal.pending)
+                            .strong()
+                            .size(12.5),
+                    );
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new(
+                            "Open your backend app and click Discover Models again — or add the exact model key manually below.",
+                        )
+                        .color(pal.text_secondary)
+                        .size(12.0),
+                    );
+                    if let Some((false, ref detail)) = state.settings.discovery_msg
+                        && !detail.to_ascii_lowercase().contains("catalog connection failed")
+                    {
+                        ui.add_space(3.0);
+                        ui.label(RichText::new(detail).color(pal.error).size(11.5));
+                    }
+                    if let (Some(desktop), Some(ep)) = (draft_desktop, valid_backend_ep)
+                        && ep.ip().is_loopback()
+                    {
+                        ui.add_space(8.0);
+                        if widgets::action_button(
+                            ui,
+                            Icon::Play,
+                            "Launch Backend & Discover",
+                            ButtonTone::Primary,
+                            !state.settings.discovery_busy,
+                            pal,
+                        )
+                        .on_hover_text(
+                            "Verifies your local backend executable, starts it without loading any model, and queries installed models. Leaves the backend open.",
+                        )
+                        .clicked()
+                        {
+                            actions.push(UiAction::Enqueue(
+                                WorkerCommand::LaunchBackendAndDiscover {
+                                    plugin_id: state.settings.backend_plugin.clone(),
+                                    endpoint: ep,
+                                    desktop,
+                                    for_setup: false,
+                                },
+                            ));
+                        }
+                    }
+                });
+        } else if let Some((ok, ref msg)) = state.settings.discovery_msg {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(msg)
+                    .color(if ok { pal.running } else { pal.error })
+                    .size(12.0),
+            );
+        }
+
+        if !state.settings.discovered_models.is_empty() {
+            ui.add_space(8.0);
+            Frame::new()
+                .fill(pal.bg_canvas)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    widgets::field_label(ui, "ADD FROM DISCOVERED LOCAL MODELS", pal);
+                    let mut chosen = state.settings.selected_discovered_model.clone();
+                    let selected_label = state
+                        .settings
+                        .discovered_models
+                        .iter()
+                        .find(|m| m.key == chosen)
+                        .map(|m| {
+                            if m.display_name == m.key {
+                                m.key.clone()
+                            } else {
+                                format!("{} ({})", m.display_name, m.key)
+                            }
+                        })
+                        .unwrap_or_else(|| "(choose a discovered model)".to_owned());
+                    let already_present = !chosen.is_empty()
+                        && state
+                            .settings
+                            .models
+                            .iter()
+                            .any(|m| m.key.trim() == chosen.as_str());
+                    ui.horizontal(|ui| {
+                        let btn_w = 138.0;
+                        let gap = ui.spacing().item_spacing.x;
+                        let combo_w = (ui.available_width() - btn_w - gap).clamp(180.0, 440.0);
+                        egui::ComboBox::from_id_salt("settings_discovered_models")
+                            .width(combo_w)
+                            .selected_text(selected_label)
+                            .show_ui(ui, |ui| {
+                                for m in &state.settings.discovered_models {
+                                    let label = if m.display_name == m.key {
+                                        m.key.clone()
+                                    } else {
+                                        format!("{} ({})", m.display_name, m.key)
+                                    };
+                                    ui.selectable_value(&mut chosen, m.key.clone(), label);
+                                }
+                            });
+                        if chosen != state.settings.selected_discovered_model {
+                            state.settings.selected_discovered_model = chosen.clone();
+                        }
+                        let btn_label = if already_present {
+                            "Already Added"
+                        } else {
+                            "Add Selected"
+                        };
+                        if widgets::action_button_sized(
+                            ui,
+                            Icon::Plus,
+                            btn_label,
+                            ButtonTone::Primary,
+                            !chosen.is_empty() && !already_present,
+                            Some(btn_w),
+                            28.0,
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            if let Some(empty_row) = state
+                                .settings
+                                .models
+                                .iter_mut()
+                                .find(|m| m.key.trim().is_empty())
+                            {
+                                empty_row.key = chosen;
+                            } else {
+                                let new_id = if state.settings.models.is_empty() {
+                                    "baseline".to_owned()
+                                } else {
+                                    let mut idx = state.settings.models.len() + 1;
+                                    while state
+                                        .settings
+                                        .models
+                                        .iter()
+                                        .any(|m| m.id == format!("model-{idx}"))
+                                    {
+                                        idx += 1;
+                                    }
+                                    format!("model-{idx}")
+                                };
+                                state.settings.models.push(ModelDoc {
+                                    id: new_id,
+                                    key: chosen,
+                                });
+                            }
+                            state.settings.dirty = true;
+                        }
+                    });
+                });
+        }
+
         ui.add_space(8.0);
         if state.settings.models.is_empty() {
             ui.label(

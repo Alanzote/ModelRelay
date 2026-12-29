@@ -620,6 +620,11 @@ pub struct SettingsState {
     pub hostname_input: String,
     pub resolved_ip_msg: Option<(bool, String)>,
     pub models: Vec<ModelDoc>,
+    pub discovered_models: Vec<DiscoveredModel>,
+    pub selected_discovered_model: String,
+    pub discovery_msg: Option<(bool, String)>,
+    pub discovery_busy: bool,
+    pub discovery_unreachable: bool,
     pub profiles: Vec<ProfileDraft>,
     pub selected_profile: usize,
     pub routes: Vec<RouteDoc>,
@@ -684,6 +689,11 @@ impl Default for SettingsState {
             hostname_input: String::new(),
             resolved_ip_msg: None,
             models: Vec::new(),
+            discovered_models: Vec::new(),
+            selected_discovered_model: String::new(),
+            discovery_msg: None,
+            discovery_busy: false,
+            discovery_unreachable: false,
             profiles: Vec::new(),
             selected_profile: 0,
             routes: Vec::new(),
@@ -813,6 +823,77 @@ impl SettingsState {
         self.dirty = true;
     }
 
+    /// Build the draft local desktop supervision policy from current Settings fields, if enabled.
+    pub fn build_desktop_policy(&self) -> Option<DesktopPolicyDoc> {
+        if self.allow_remote_backend
+            || !self.desktop_enabled
+            || self.desktop_image.trim().is_empty()
+        {
+            return None;
+        }
+        let launch_args: Vec<String> = self
+            .desktop_launch_args
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let close = if self.desktop_close_enabled && !self.desktop_probe_image.trim().is_empty() {
+            let service = if !self.desktop_service_status.trim().is_empty()
+                && !self.desktop_service_start.trim().is_empty()
+            {
+                let stop_vec: Vec<String> = self
+                    .desktop_service_stop
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect();
+                Some(ServicePolicyDoc {
+                    status_args: self
+                        .desktop_service_status
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect(),
+                    start_args: self
+                        .desktop_service_start
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect(),
+                    stop_args: (!stop_vec.is_empty()).then_some(stop_vec),
+                })
+            } else {
+                None
+            };
+            Some(ClosePolicyDoc {
+                window_class: (!self.desktop_window_class.trim().is_empty())
+                    .then(|| self.desktop_window_class.trim().to_owned()),
+                service,
+                probe_image: PathBuf::from(self.desktop_probe_image.trim()),
+                probe_sha256: self.desktop_probe_sha256.trim().to_owned(),
+                probe_args: self
+                    .desktop_probe_args
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect(),
+            })
+        } else {
+            None
+        };
+        Some(DesktopPolicyDoc {
+            image: PathBuf::from(self.desktop_image.trim()),
+            sha256: if self.desktop_verify == DesktopVerifyMode::Authenticode {
+                String::new()
+            } else {
+                self.desktop_sha256.trim().to_owned()
+            },
+            verify: self.desktop_verify,
+            launch_args,
+            close: close.map(|mut c| {
+                if self.desktop_verify == DesktopVerifyMode::Authenticode {
+                    c.probe_sha256.clear();
+                }
+                c
+            }),
+        })
+    }
+
     /// Build typed `RelayConfigDoc` and optional `DesktopPolicyDoc` from current form state.
     pub fn build_draft(&self) -> Result<(RelayConfigDoc, Option<DesktopPolicyDoc>), String> {
         let endpoint: SocketAddr = self
@@ -849,71 +930,7 @@ impl SettingsState {
             routes: self.routes.clone(),
             roles: self.roles.clone(),
         };
-        let desktop = if !self.allow_remote_backend && self.desktop_enabled {
-            let launch_args: Vec<String> = self
-                .desktop_launch_args
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect();
-            let close = if self.desktop_close_enabled {
-                let service = if !self.desktop_service_status.trim().is_empty()
-                    && !self.desktop_service_start.trim().is_empty()
-                {
-                    let stop_vec: Vec<String> = self
-                        .desktop_service_stop
-                        .split_whitespace()
-                        .map(str::to_owned)
-                        .collect();
-                    Some(ServicePolicyDoc {
-                        status_args: self
-                            .desktop_service_status
-                            .split_whitespace()
-                            .map(str::to_owned)
-                            .collect(),
-                        start_args: self
-                            .desktop_service_start
-                            .split_whitespace()
-                            .map(str::to_owned)
-                            .collect(),
-                        stop_args: (!stop_vec.is_empty()).then_some(stop_vec),
-                    })
-                } else {
-                    None
-                };
-                Some(ClosePolicyDoc {
-                    window_class: (!self.desktop_window_class.trim().is_empty())
-                        .then(|| self.desktop_window_class.trim().to_owned()),
-                    service,
-                    probe_image: PathBuf::from(self.desktop_probe_image.trim()),
-                    probe_sha256: self.desktop_probe_sha256.trim().to_owned(),
-                    probe_args: self
-                        .desktop_probe_args
-                        .split_whitespace()
-                        .map(str::to_owned)
-                        .collect(),
-                })
-            } else {
-                None
-            };
-            Some(DesktopPolicyDoc {
-                image: PathBuf::from(self.desktop_image.trim()),
-                sha256: if self.desktop_verify == DesktopVerifyMode::Authenticode {
-                    String::new()
-                } else {
-                    self.desktop_sha256.trim().to_owned()
-                },
-                verify: self.desktop_verify,
-                launch_args,
-                close: close.map(|mut c| {
-                    if self.desktop_verify == DesktopVerifyMode::Authenticode {
-                        c.probe_sha256.clear();
-                    }
-                    c
-                }),
-            })
-        } else {
-            None
-        };
+        let desktop = self.build_desktop_policy();
         Ok((relay, desktop))
     }
 }
@@ -1102,7 +1119,7 @@ impl SetupWizardState {
                     serde_json::to_string_pretty(&Value::Object(map.clone())).unwrap_or_default();
                 ProfileDraft {
                     id: p.id.clone(),
-                    model: "primary".into(),
+                    model: "baseline".into(),
                     backend: "primary".into(),
                     context: p.context,
                     max_parallel: p.max_parallel.max(1),
@@ -1244,7 +1261,7 @@ impl SetupWizardState {
                 endpoint,
             }],
             models: vec![ModelDoc {
-                id: "primary".into(),
+                id: "baseline".into(),
                 key: self.model_key.trim().to_owned(),
             }],
             profiles,
@@ -1381,16 +1398,18 @@ pub enum WorkerCommand {
     LoadLogs {
         query: LogQuery,
     },
-    // Setup wizard backend probes
+    // Backend model discovery probes (shared by Setup Wizard and Settings)
     DiscoverModels {
         plugin_id: String,
         endpoint: SocketAddr,
         allow_remote_backend: bool,
+        for_setup: bool,
     },
     LaunchBackendAndDiscover {
         plugin_id: String,
         endpoint: SocketAddr,
         desktop: DesktopPolicyDoc,
+        for_setup: bool,
     },
     LoadStarterPresets {
         plugin_id: String,
@@ -1550,6 +1569,7 @@ pub enum WorkerEvent {
     },
     LogsLoaded(Result<LogInspectResult, String>),
     ModelsDiscovered {
+        for_setup: bool,
         result: Result<Vec<DiscoveredModel>, String>,
         unreachable: bool,
     },
@@ -2058,19 +2078,35 @@ impl AppState {
                         self.benchmarks.running = true;
                         self.benchmarks.notice = None;
                     }
-                    WorkerCommand::DiscoverModels { .. } => {
-                        self.setup.discovery_busy = true;
-                        self.setup.discovery_unreachable = false;
-                        self.setup.discovery_msg =
-                            Some((true, "Querying installed local models…".into()));
+                    WorkerCommand::DiscoverModels { for_setup, .. } => {
+                        if *for_setup {
+                            self.setup.discovery_busy = true;
+                            self.setup.discovery_unreachable = false;
+                            self.setup.discovery_msg =
+                                Some((true, "Querying installed local models…".into()));
+                        } else {
+                            self.settings.discovery_busy = true;
+                            self.settings.discovery_unreachable = false;
+                            self.settings.discovery_msg =
+                                Some((true, "Querying installed local models…".into()));
+                        }
                     }
-                    WorkerCommand::LaunchBackendAndDiscover { .. } => {
-                        self.setup.discovery_busy = true;
-                        self.setup.discovery_unreachable = false;
-                        self.setup.discovery_msg = Some((
-                            true,
-                            "Starting local backend app and querying models…".into(),
-                        ));
+                    WorkerCommand::LaunchBackendAndDiscover { for_setup, .. } => {
+                        if *for_setup {
+                            self.setup.discovery_busy = true;
+                            self.setup.discovery_unreachable = false;
+                            self.setup.discovery_msg = Some((
+                                true,
+                                "Starting local backend app and querying models…".into(),
+                            ));
+                        } else {
+                            self.settings.discovery_busy = true;
+                            self.settings.discovery_unreachable = false;
+                            self.settings.discovery_msg = Some((
+                                true,
+                                "Starting local backend app and querying models…".into(),
+                            ));
+                        }
                     }
                     _ => {}
                 }
@@ -2744,26 +2780,52 @@ impl AppState {
                 }
             },
             WorkerEvent::ModelsDiscovered {
+                for_setup,
                 result,
                 unreachable,
             } => {
-                self.setup.discovery_busy = false;
-                match result {
-                    Ok(models) => {
-                        if self.setup.model_key.is_empty()
-                            && let Some(first) = models.first()
-                        {
-                            self.setup.model_key = first.key.clone();
+                if for_setup {
+                    self.setup.discovery_busy = false;
+                    match result {
+                        Ok(models) => {
+                            if !models.iter().any(|m| m.key == self.setup.model_key)
+                                && let Some(first) = models.first()
+                            {
+                                self.setup.model_key = first.key.clone();
+                                self.setup.validated_plan = None;
+                            }
+                            let count = models.len();
+                            self.setup.discovered_models = models;
+                            self.setup.discovery_unreachable = false;
+                            self.setup.discovery_msg =
+                                Some((true, format!("Discovered {count} model(s) (read-only).")));
                         }
-                        let count = models.len();
-                        self.setup.discovered_models = models;
-                        self.setup.discovery_unreachable = false;
-                        self.setup.discovery_msg =
-                            Some((true, format!("Discovered {count} model(s) (read-only).")));
+                        Err(e) => {
+                            self.setup.discovery_unreachable = unreachable;
+                            self.setup.discovery_msg = Some((false, e));
+                        }
                     }
-                    Err(e) => {
-                        self.setup.discovery_unreachable = unreachable;
-                        self.setup.discovery_msg = Some((false, e));
+                } else {
+                    self.settings.discovery_busy = false;
+                    match result {
+                        Ok(models) => {
+                            if !models
+                                .iter()
+                                .any(|m| m.key == self.settings.selected_discovered_model)
+                            {
+                                self.settings.selected_discovered_model =
+                                    models.first().map(|m| m.key.clone()).unwrap_or_default();
+                            }
+                            let count = models.len();
+                            self.settings.discovered_models = models;
+                            self.settings.discovery_unreachable = false;
+                            self.settings.discovery_msg =
+                                Some((true, format!("Discovered {count} model(s) (read-only).")));
+                        }
+                        Err(e) => {
+                            self.settings.discovery_unreachable = unreachable;
+                            self.settings.discovery_msg = Some((false, e));
+                        }
                     }
                 }
             }

@@ -1409,6 +1409,7 @@ fn setup_wizard_chrome_hardware_presets_overwrite_guard_and_benchmarks_handoff()
 
     state.setup.discovery_busy = true;
     state.apply_worker_event(WorkerEvent::ModelsDiscovered {
+        for_setup: true,
         result: Err("discover_models failed (Disconnected): catalog connection failed".into()),
         unreachable: true,
     });
@@ -1417,6 +1418,7 @@ fn setup_wizard_chrome_hardware_presets_overwrite_guard_and_benchmarks_handoff()
     run_headless_frame(&ctx, &mut state);
 
     state.apply_worker_event(WorkerEvent::ModelsDiscovered {
+        for_setup: true,
         result: Ok(vec![DiscoveredModel {
             key: "sample-model-32b".into(),
             display_name: "Sample Model 32B".into(),
@@ -1427,7 +1429,39 @@ fn setup_wizard_chrome_hardware_presets_overwrite_guard_and_benchmarks_handoff()
     });
     assert!(!state.setup.discovery_unreachable);
     assert_eq!(state.setup.model_key, "sample-model-32b");
+    assert_eq!(state.setup.profiles[0].model, "baseline");
     run_headless_frame(&ctx, &mut state);
+
+    // Settings -> Relay & Profiles also supports model discovery (offline unreachable + discovered picker).
+    state.setup.active = false;
+    state.active_tab = Tab::Settings;
+    state.settings.section = modelrelay_ui::state::SettingsSectionTab::RelayProfiles;
+    state.settings.backend_plugin = "mock-backend".into();
+    state.settings.endpoint_text = "127.0.0.1:1234".into();
+    state.settings.desktop_enabled = true;
+    state.settings.desktop_image = r"C:\Apps\Backend\backend.exe".into();
+    state.apply_worker_event(WorkerEvent::ModelsDiscovered {
+        for_setup: false,
+        result: Err("discover_models failed (Disconnected): catalog connection failed".into()),
+        unreachable: true,
+    });
+    assert!(state.settings.discovery_unreachable);
+    run_headless_frame(&ctx, &mut state);
+    state.apply_worker_event(WorkerEvent::ModelsDiscovered {
+        for_setup: false,
+        result: Ok(vec![DiscoveredModel {
+            key: "sample-model-32b".into(),
+            display_name: "Sample Model 32B".into(),
+            kind: "llm".into(),
+            size_bytes: Some(18_000_000_000),
+        }]),
+        unreachable: false,
+    });
+    assert!(!state.settings.discovery_unreachable);
+    assert_eq!(state.settings.selected_discovered_model, "sample-model-32b");
+    run_headless_frame(&ctx, &mut state);
+    state.setup.active = true;
+    state.setup.step = 2;
 
     // Failed auto-validation keeps user on Step 2 with error message.
     state.setup.validating_step2 = true;
