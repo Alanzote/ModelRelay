@@ -57,7 +57,7 @@ pub fn render_updates_card(
         ui.add_space(10.0);
         Frame::new()
             .fill(pal.bg_canvas)
-            .stroke(Stroke::new(1.0, pal.border))
+            .stroke(Stroke::new(1.0_f32, pal.border))
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
@@ -204,7 +204,7 @@ pub fn render_overview_banners(
     if let Some(ver) = state.updates.available_update_version() {
         Frame::new()
             .fill(pal.tint(pal.accent, 16))
-            .stroke(Stroke::new(1.0, pal.accent))
+            .stroke(Stroke::new(1.0_f32, pal.accent))
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
@@ -251,7 +251,7 @@ pub fn render_overview_banners(
         }
         Frame::new()
             .fill(pal.tint(pal.pending, 14))
-            .stroke(Stroke::new(1.0, pal.pending))
+            .stroke(Stroke::new(1.0_f32, pal.pending))
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
@@ -397,7 +397,7 @@ pub fn render_update_modals(
                             ui.add_space(8.0);
                             Frame::new()
                                 .fill(pal.tint(pal.error, 14))
-                                .stroke(Stroke::new(1.0, pal.error))
+                                .stroke(Stroke::new(1.0_f32, pal.error))
                                 .corner_radius(CornerRadius::same(4))
                                 .inner_margin(Margin::same(10))
                                 .show(ui, |ui| {
@@ -465,7 +465,7 @@ pub fn render_update_modals(
                             widgets::field_label(ui, "RELEASE NOTES", pal);
                             Frame::new()
                                 .fill(pal.bg_canvas)
-                                .stroke(Stroke::new(1.0, pal.border))
+                                .stroke(Stroke::new(1.0_f32, pal.border))
                                 .corner_radius(CornerRadius::same(4))
                                 .inner_margin(Margin::same(10))
                                 .show(ui, |ui| {

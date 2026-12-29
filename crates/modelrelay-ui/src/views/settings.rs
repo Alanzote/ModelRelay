@@ -145,7 +145,7 @@ pub fn render_settings(
             ui.painter().hline(
                 (sep_rect.left() - 20.0)..=(sep_rect.right() + 20.0),
                 ui.cursor().top(),
-                Stroke::new(1.0, pal.border),
+                Stroke::new(1.0_f32, pal.border),
             );
         });
 
@@ -165,7 +165,7 @@ pub fn render_settings(
             ui.painter().hline(
                 (panel_rect.left() - 20.0)..=(panel_rect.right() + 20.0),
                 panel_rect.top() - 10.0,
-                Stroke::new(1.0, pal.border),
+                Stroke::new(1.0_f32, pal.border),
             );
             render_config_apply_footer(ui, state, pal, actions);
         });
@@ -189,7 +189,7 @@ pub fn render_settings(
                             if let Some((false, ref msg)) = state.settings.config_msg {
                                 Frame::new()
                                     .fill(pal.tint(pal.error, 14))
-                                    .stroke(Stroke::new(1.0, pal.error))
+                                    .stroke(Stroke::new(1.0_f32, pal.error))
                                     .corner_radius(CornerRadius::same(4))
                                     .inner_margin(Margin::same(10))
                                     .show(ui, |ui| {
@@ -256,7 +256,7 @@ fn render_relay_profiles(
                 widgets::field_label(ui, "LOCAL LISTENER", pal);
                 Frame::new()
                     .fill(pal.bg_inset)
-                    .stroke(Stroke::new(1.0, pal.border))
+                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::symmetric(10, 4))
                     .show(ui, |ui| {
@@ -382,7 +382,7 @@ fn render_relay_profiles(
             ui.add_space(8.0);
             Frame::new()
                 .fill(pal.tint(pal.pending, 18))
-                .stroke(Stroke::new(1.0, pal.pending))
+                .stroke(Stroke::new(1.0_f32, pal.pending))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
@@ -450,7 +450,7 @@ fn render_relay_profiles(
             ui.add_space(8.0);
             Frame::new()
                 .fill(pal.bg_canvas)
-                .stroke(Stroke::new(1.0, pal.border))
+                .stroke(Stroke::new(1.0_f32, pal.border))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
@@ -756,7 +756,7 @@ fn render_relay_profiles(
                 let mut changed = false;
                 Frame::new()
                     .fill(pal.bg_canvas)
-                    .stroke(Stroke::new(1.0, pal.border))
+                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
@@ -1605,7 +1605,7 @@ fn render_backend_desktop(
             ui.add_space(10.0);
             Frame::new()
                 .fill(pal.tint(pal.pending, 14))
-                .stroke(Stroke::new(1.0, pal.pending))
+                .stroke(Stroke::new(1.0_f32, pal.pending))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
@@ -1762,7 +1762,7 @@ fn render_backend_desktop(
             // Inset panel 1: Launch Policy
             Frame::new()
                 .fill(pal.bg_canvas)
-                .stroke(Stroke::new(1.0, pal.border))
+                .stroke(Stroke::new(1.0_f32, pal.border))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(14))
                 .show(ui, |ui| {
@@ -1849,7 +1849,7 @@ fn render_backend_desktop(
             // Inset panel 2: Graceful Close & Service Control
             Frame::new()
                 .fill(pal.bg_canvas)
-                .stroke(Stroke::new(1.0, pal.border))
+                .stroke(Stroke::new(1.0_f32, pal.border))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(14))
                 .show(ui, |ui| {
@@ -2080,7 +2080,7 @@ fn render_login_companion_card(
             let tone_color = if ok { pal.running } else { pal.error };
             Frame::new()
                 .fill(pal.tint(tone_color, 14))
-                .stroke(Stroke::new(1.0, tone_color))
+                .stroke(Stroke::new(1.0_f32, tone_color))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
@@ -2108,7 +2108,7 @@ fn render_login_companion_card(
             };
             Frame::new()
                 .fill(pal.tint(adv_color, 14))
-                .stroke(Stroke::new(1.0, adv_color))
+                .stroke(Stroke::new(1.0_f32, adv_color))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
@@ -2120,7 +2120,7 @@ fn render_login_companion_card(
         ui.add_space(10.0);
         Frame::new()
             .fill(pal.bg_canvas)
-            .stroke(Stroke::new(1.0, pal.border))
+            .stroke(Stroke::new(1.0_f32, pal.border))
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
@@ -2535,7 +2535,7 @@ fn render_integrations(
 
         Frame::new()
             .fill(pal.bg_canvas)
-            .stroke(Stroke::new(1.0, pal.border))
+            .stroke(Stroke::new(1.0_f32, pal.border))
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
@@ -2690,7 +2690,7 @@ fn render_integrations(
             let tint_col = if ok { pal.running } else { pal.error };
             Frame::new()
                 .fill(pal.tint(tint_col, 14))
-                .stroke(Stroke::new(1.0, tint_col))
+                .stroke(Stroke::new(1.0_f32, tint_col))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
@@ -2901,7 +2901,7 @@ fn render_plugins_pins(
 
             Frame::new()
                 .fill(pal.bg_card)
-                .stroke(Stroke::new(1.0, frame_stroke))
+                .stroke(Stroke::new(1.0_f32, frame_stroke))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(14))
                 .show(ui, |ui| {
@@ -3020,7 +3020,7 @@ fn render_plugins_pins(
                             ui.add_space(4.0);
                             Frame::new()
                                 .fill(pal.tint(pal.error, 16))
-                                .stroke(Stroke::new(1.0, pal.tint(pal.error, 90)))
+                                .stroke(Stroke::new(1.0_f32, pal.tint(pal.error, 90)))
                                 .corner_radius(CornerRadius::same(3))
                                 .inner_margin(Margin::symmetric(8, 5))
                                 .show(ui, |ui| {
@@ -3302,7 +3302,7 @@ fn render_config_plan_modal(
                 if let Some(ref err) = review_error {
                     Frame::new()
                         .fill(pal.tint(pal.error, 14))
-                        .stroke(Stroke::new(1.0, pal.error))
+                        .stroke(Stroke::new(1.0_f32, pal.error))
                         .corner_radius(CornerRadius::same(4))
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
@@ -3416,7 +3416,7 @@ fn render_config_plan_modal(
                             ui.add_space(10.0);
                             Frame::new()
                                 .fill(pal.tint(pal.pending, 14))
-                                .stroke(Stroke::new(1.0, pal.pending))
+                                .stroke(Stroke::new(1.0_f32, pal.pending))
                                 .corner_radius(CornerRadius::same(4))
                                 .inner_margin(Margin::same(10))
                                 .show(ui, |ui| {
@@ -3439,7 +3439,7 @@ fn render_config_plan_modal(
                             ui.add_space(10.0);
                             Frame::new()
                                 .fill(pal.tint(pal.error, 14))
-                                .stroke(Stroke::new(1.0, pal.error))
+                                .stroke(Stroke::new(1.0_f32, pal.error))
                                 .corner_radius(CornerRadius::same(4))
                                 .inner_margin(Margin::same(10))
                                 .show(ui, |ui| {
@@ -3704,7 +3704,7 @@ fn render_integration_modal(
                 if let Some(ref adv) = preview.duplicate_mcp_advisory {
                     Frame::new()
                         .fill(pal.tint(pal.pending, 14))
-                        .stroke(Stroke::new(1.0, pal.pending))
+                        .stroke(Stroke::new(1.0_f32, pal.pending))
                         .corner_radius(CornerRadius::same(4))
                         .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
@@ -4268,7 +4268,7 @@ fn render_autostart_modal(
                     ui.add_space(10.0);
                     Frame::new()
                         .fill(pal.tint(pal.pending, 14))
-                        .stroke(Stroke::new(1.0, pal.pending))
+                        .stroke(Stroke::new(1.0_f32, pal.pending))
                         .corner_radius(CornerRadius::same(4))
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {

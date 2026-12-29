@@ -107,7 +107,7 @@ pub fn render_benchmarks(
             ui.painter().hline(
                 (sep_rect.left() - 20.0)..=(sep_rect.right() + 20.0),
                 ui.cursor().top(),
-                Stroke::new(1.0, pal.border),
+                Stroke::new(1.0_f32, pal.border),
             );
         });
 
@@ -126,7 +126,7 @@ pub fn render_benchmarks(
             ui.painter().hline(
                 (panel_rect.left() - 20.0)..=(panel_rect.right() + 20.0),
                 panel_rect.top() - 10.0,
-                Stroke::new(1.0, pal.border),
+                Stroke::new(1.0_f32, pal.border),
             );
             render_benchmarks_footer(ui, state, pal, actions);
         });
@@ -152,7 +152,7 @@ pub fn render_benchmarks(
                                     let mut dismiss = false;
                                     Frame::new()
                                         .fill(pal.tint(pal.running, 14))
-                                        .stroke(Stroke::new(1.0, pal.running))
+                                        .stroke(Stroke::new(1.0_f32, pal.running))
                                         .corner_radius(CornerRadius::same(4))
                                         .inner_margin(Margin::same(10))
                                         .show(ui, |ui| {
@@ -1925,7 +1925,7 @@ fn render_promote_modal(
                     ui.add_space(8.0);
                     Frame::new()
                         .fill(pal.tint(pal.busy, 16))
-                        .stroke(Stroke::new(1.0, pal.busy))
+                        .stroke(Stroke::new(1.0_f32, pal.busy))
                         .corner_radius(CornerRadius::same(4))
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
@@ -2027,7 +2027,7 @@ fn render_promote_modal(
 fn error_callout(ui: &mut Ui, msg: &str, pal: &Palette) {
     Frame::new()
         .fill(pal.tint(pal.error, 14))
-        .stroke(Stroke::new(1.0, pal.error))
+        .stroke(Stroke::new(1.0_f32, pal.error))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {

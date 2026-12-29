@@ -102,7 +102,7 @@ pub fn render_popover(ctx: &egui::Context, state: &AppState, dark: bool) -> Popo
                 // Status card
                 Frame::new()
                     .fill(pal.bg_card)
-                    .stroke(Stroke::new(1.0, pal.border))
+                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::same(9))
                     .show(ui, |ui| {
@@ -247,7 +247,7 @@ pub fn render_popover(ctx: &egui::Context, state: &AppState, dark: bool) -> Popo
     .rect_stroke(
         screen,
         CornerRadius::same(4),
-        Stroke::new(1.0, pal.border),
+        Stroke::new(1.0_f32, pal.border),
         StrokeKind::Inside,
     );
 

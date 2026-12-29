@@ -89,7 +89,7 @@ pub fn render_setup_wizard(
             ui.painter().hline(
                 (r.left() - 20.0)..=(r.right() + 20.0),
                 r.bottom() + 12.0,
-                Stroke::new(1.0, pal.border),
+                Stroke::new(1.0_f32, pal.border),
             );
         });
 
@@ -108,7 +108,7 @@ pub fn render_setup_wizard(
             ui.painter().hline(
                 (panel_rect.left() - 20.0)..=(panel_rect.right() + 20.0),
                 panel_rect.top() - 10.0,
-                Stroke::new(1.0, pal.border),
+                Stroke::new(1.0_f32, pal.border),
             );
             render_setup_footer(ui, state, pal, actions);
         });
@@ -443,7 +443,7 @@ fn render_step1(
                 }
                 Frame::new()
                     .fill(pal.bg_canvas)
-                    .stroke(Stroke::new(1.0, pal.border))
+                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
@@ -758,7 +758,7 @@ fn render_step1(
                 ui.add_space(8.0);
                 Frame::new()
                     .fill(pal.bg_canvas)
-                    .stroke(Stroke::new(1.0, pal.border))
+                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
@@ -989,7 +989,7 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
             ui.add_space(8.0);
             Frame::new()
                 .fill(pal.tint(pal.pending, 18))
-                .stroke(Stroke::new(1.0, pal.pending))
+                .stroke(Stroke::new(1.0_f32, pal.pending))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
@@ -1111,7 +1111,7 @@ fn render_step2(ui: &mut Ui, state: &mut AppState, pal: &Palette, actions: &mut 
                 }
                 let resp = Frame::new()
                     .fill(fill_col)
-                    .stroke(Stroke::new(1.0, stroke_col))
+                    .stroke(Stroke::new(1.0_f32, stroke_col))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
@@ -1386,7 +1386,7 @@ fn render_step3(
             ui.add_space(10.0);
             Frame::new()
                 .fill(pal.tint(pal.pending, 18))
-                .stroke(Stroke::new(1.0, pal.pending))
+                .stroke(Stroke::new(1.0_f32, pal.pending))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
@@ -1490,7 +1490,7 @@ fn render_step4(ui: &mut Ui, state: &mut AppState, pal: &Palette) {
     if let Some(ref existing) = state.settings.loaded {
         Frame::new()
             .fill(pal.tint(pal.pending, 18))
-            .stroke(Stroke::new(1.0, pal.pending))
+            .stroke(Stroke::new(1.0_f32, pal.pending))
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {

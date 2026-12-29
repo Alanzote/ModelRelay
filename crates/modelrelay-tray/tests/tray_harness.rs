@@ -382,6 +382,7 @@ impl HarnessHook<MockTray, MockPicker> for ScriptedHarness {
 
 #[test]
 fn automated_live_winit_opengl_tray_harness() {
+    #[allow(unused_mut)]
     let mut builder = EventLoop::<AppEvent>::with_user_event();
     #[cfg(windows)]
     {

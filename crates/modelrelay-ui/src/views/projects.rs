@@ -113,7 +113,7 @@ pub fn render_projects(
             ui.painter().hline(
                 (r.left() - 20.0)..=(r.right() + 20.0),
                 r.bottom() + 12.0,
-                Stroke::new(1.0, pal.border),
+                Stroke::new(1.0_f32, pal.border),
             );
         });
 
@@ -1074,7 +1074,7 @@ fn render_project_settings_modal(
                             ui.add_space(8.0);
                             Frame::new()
                                 .fill(pal.bg_canvas)
-                                .stroke(Stroke::new(1.0, pal.border_soft))
+                                .stroke(Stroke::new(1.0_f32, pal.border_soft))
                                 .corner_radius(CornerRadius::same(4))
                                 .inner_margin(Margin::symmetric(12, 10))
                                 .show(ui, |ui| {

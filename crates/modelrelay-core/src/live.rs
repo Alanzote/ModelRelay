@@ -8,7 +8,6 @@ use crate::{
 };
 mod desktop;
 mod interruption;
-#[cfg(windows)]
 use interruption::Pending;
 #[cfg(windows)]
 use interruption::event;

@@ -115,12 +115,11 @@ impl Sha256 {
             }
         }
 
-        let mut chunks = data.chunks_exact(64);
-        for chunk in &mut chunks {
-            Self::compress(&mut self.state, chunk.try_into().unwrap());
+        let (chunks, rem) = data.as_chunks::<64>();
+        for chunk in chunks {
+            Self::compress(&mut self.state, chunk);
         }
 
-        let rem = chunks.remainder();
         if !rem.is_empty() {
             self.buffer[..rem.len()].copy_from_slice(rem);
             self.buffered = rem.len();

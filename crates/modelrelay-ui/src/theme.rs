@@ -179,12 +179,12 @@ pub fn apply_theme(ctx: &egui::Context, pref: ThemePreference, os_dark: bool) ->
     visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
 
     visuals.selection.bg_fill = p.accent_soft;
-    visuals.selection.stroke = Stroke::new(1.0, p.accent_border);
+    visuals.selection.stroke = Stroke::new(1.0_f32, p.accent_border);
 
     let r = CornerRadius::same(4);
     visuals.window_corner_radius = CornerRadius::same(6);
     visuals.menu_corner_radius = r;
-    visuals.window_stroke = Stroke::new(1.0, p.border);
+    visuals.window_stroke = Stroke::new(1.0_f32, p.border);
     visuals.window_shadow = Shadow {
         offset: [0, 6],
         blur: 18,
@@ -200,38 +200,38 @@ pub fn apply_theme(ctx: &egui::Context, pref: ThemePreference, os_dark: bool) ->
     // Non-interactive surfaces (labels, separators, frames)
     visuals.widgets.noninteractive.bg_fill = p.bg_card;
     visuals.widgets.noninteractive.weak_bg_fill = p.bg_inset;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_secondary);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text_secondary);
     visuals.widgets.noninteractive.corner_radius = r;
 
     // Inactive buttons / inputs / comboboxes
     visuals.widgets.inactive.bg_fill = p.bg_button;
     visuals.widgets.inactive.weak_bg_fill = p.bg_button;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     visuals.widgets.inactive.corner_radius = r;
 
     // Hovered controls
     visuals.widgets.hovered.bg_fill = p.bg_button_hover;
     visuals.widgets.hovered.weak_bg_fill = p.bg_button_hover;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent_border);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text_primary);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent_border);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     visuals.widgets.hovered.corner_radius = r;
     visuals.widgets.hovered.expansion = 0.0;
 
     // Active / pressed controls
     visuals.widgets.active.bg_fill = p.bg_button_active;
     visuals.widgets.active.weak_bg_fill = p.bg_button_active;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text_primary);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     visuals.widgets.active.corner_radius = r;
     visuals.widgets.active.expansion = 0.0;
 
     // Open dropdown / combo menus
     visuals.widgets.open.bg_fill = p.bg_button_hover;
     visuals.widgets.open.weak_bg_fill = p.bg_button_hover;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.accent_border);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0, p.text_primary);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.accent_border);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     visuals.widgets.open.corner_radius = r;
 
     ctx.set_visuals(visuals);

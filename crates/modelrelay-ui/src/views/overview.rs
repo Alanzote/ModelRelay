@@ -54,7 +54,7 @@ pub fn render_overview(
                     .add(
                         egui::Button::new(RichText::new(chip).color(col).strong().size(11.5))
                             .fill(pal.tint(col, if pal.dark { 22 } else { 16 }))
-                            .stroke(Stroke::new(1.0, pal.tint(col, 95)))
+                            .stroke(Stroke::new(1.0_f32, pal.tint(col, 95)))
                             .corner_radius(CornerRadius::same(3)),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -236,7 +236,7 @@ fn render_relay_status_card(
                 ui.add_space(6.0);
                 Frame::new()
                     .fill(pal.tint(pal.error, 16))
-                    .stroke(Stroke::new(1.0, pal.error))
+                    .stroke(Stroke::new(1.0_f32, pal.error))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::symmetric(10, 7))
                     .show(ui, |ui| {
@@ -419,7 +419,7 @@ fn render_relay_status_card(
             ui.add_space(10.0);
             Frame::new()
                 .fill(pal.bg_inset)
-                .stroke(Stroke::new(1.0, pal.border_soft))
+                .stroke(Stroke::new(1.0_f32, pal.border_soft))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
@@ -509,7 +509,7 @@ fn render_relay_status_card(
                     control::format_blocked_details(s.blocked_reason, s.blocked_detail.as_deref());
                 Frame::new()
                     .fill(pal.tint(pal.error, 16))
-                    .stroke(Stroke::new(1.0, pal.error))
+                    .stroke(Stroke::new(1.0_f32, pal.error))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
@@ -927,7 +927,7 @@ fn render_doctor_modal(
             };
             Frame::new()
                 .fill(pal.tint(banner_col, 16))
-                .stroke(Stroke::new(1.0, pal.tint(banner_col, 90)))
+                .stroke(Stroke::new(1.0_f32, pal.tint(banner_col, 90)))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
@@ -954,7 +954,7 @@ fn render_doctor_modal(
                     };
                     Frame::new()
                         .fill(pal.bg_canvas)
-                        .stroke(Stroke::new(1.0, pal.border))
+                        .stroke(Stroke::new(1.0_f32, pal.border))
                         .corner_radius(CornerRadius::same(4))
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {

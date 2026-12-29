@@ -778,6 +778,7 @@ impl<T: PlatformTray, P: FilePicker> TrayHostApp<T, P> {
                     compute_popover_pos(anchor, [POPOVER_WIDTH, POPOVER_ESTIMATED_HEIGHT]);
                 let phys_x = (px * scale).round() as i32;
                 let phys_y = (py * scale).round() as i32;
+                #[allow(unused_mut)]
                 let mut attrs = WindowAttributes::default()
                     .with_title("ModelRelay Popover")
                     .with_decorations(false)

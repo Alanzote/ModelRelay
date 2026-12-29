@@ -84,7 +84,7 @@ pub fn render_diagnostics(
             ui.painter().hline(
                 (sep_rect.left() - 20.0)..=(sep_rect.right() + 20.0),
                 ui.cursor().top(),
-                Stroke::new(1.0, pal.border),
+                Stroke::new(1.0_f32, pal.border),
             );
         });
 

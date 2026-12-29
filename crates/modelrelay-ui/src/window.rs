@@ -43,7 +43,7 @@ pub fn render_main_window(
             Frame::new()
                 .fill(pal.bg_chrome)
                 .inner_margin(Margin::symmetric(16, 10))
-                .stroke(Stroke::new(1.0, pal.border)),
+                .stroke(Stroke::new(1.0_f32, pal.border)),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -145,7 +145,7 @@ pub fn render_main_window(
                         ui.painter().hline(
                             (panel_rect.left() - pad_x)..=(panel_rect.right() + pad_x),
                             panel_rect.top() - 10.0,
-                            Stroke::new(1.0, pal.border),
+                            Stroke::new(1.0_f32, pal.border),
                         );
                         ui.spacing_mut().item_spacing.y = 4.0;
                         let tip = "Quit the tray app (any running relay stays active). Closing this window hides it back to the tray.";
@@ -297,7 +297,7 @@ pub fn render_main_window(
                 ui.painter().vline(
                     rail_rect.right() - 0.5,
                     rail_rect.y_range(),
-                    Stroke::new(1.0, pal.border),
+                    Stroke::new(1.0_f32, pal.border),
                 );
             });
     }

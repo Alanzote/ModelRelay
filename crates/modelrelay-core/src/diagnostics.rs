@@ -275,6 +275,7 @@ impl Session {
         writeln!(f)?;
         fs::rename(tmp, &path)?;
         if self.detailed {
+            #[cfg_attr(not(windows), allow(unused_variables))]
             let s = self.clone();
             // A stalled driver must not accumulate worker threads across sessions.
             static POLLING: AtomicBool = AtomicBool::new(false);

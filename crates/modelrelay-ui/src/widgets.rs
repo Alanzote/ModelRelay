@@ -61,7 +61,7 @@ pub fn icon_button(
             rect,
             CornerRadius::same(4),
             bg,
-            Stroke::new(1.0, border),
+            Stroke::new(1.0_f32, border),
             StrokeKind::Inside,
         );
         let icon_rect =
@@ -214,7 +214,7 @@ pub fn action_button_sized(
             rect,
             CornerRadius::same(4),
             bg,
-            Stroke::new(1.0, border),
+            Stroke::new(1.0_f32, border),
             StrokeKind::Inside,
         );
 
@@ -260,7 +260,7 @@ pub fn status_pill(ui: &mut Ui, label: &str, color: Color32, with_dot: bool, pal
             rect,
             CornerRadius::same(3),
             fill,
-            Stroke::new(1.0, stroke),
+            Stroke::new(1.0_f32, stroke),
             StrokeKind::Inside,
         );
         let mut x = rect.left() + 8.0;
@@ -362,7 +362,7 @@ pub fn nav_rail_item(
                     brect,
                     CornerRadius::same(3),
                     pal.accent_soft,
-                    Stroke::new(1.0, pal.accent_border),
+                    Stroke::new(1.0_f32, pal.accent_border),
                     StrokeKind::Inside,
                 );
                 ui.painter().galley(
@@ -453,7 +453,7 @@ pub fn underline_tab(
 pub fn card(ui: &mut Ui, pal: &Palette, add_contents: impl FnOnce(&mut Ui)) {
     Frame::new()
         .fill(pal.bg_card)
-        .stroke(Stroke::new(1.0, pal.border))
+        .stroke(Stroke::new(1.0_f32, pal.border))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
@@ -466,7 +466,7 @@ pub fn card(ui: &mut Ui, pal: &Palette, add_contents: impl FnOnce(&mut Ui)) {
 pub fn kpi_tile(ui: &mut Ui, label: &str, value: &str, value_color: Color32, pal: &Palette) {
     Frame::new()
         .fill(pal.bg_inset)
-        .stroke(Stroke::new(1.0, pal.border_soft))
+        .stroke(Stroke::new(1.0_f32, pal.border_soft))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
@@ -543,7 +543,7 @@ pub fn popover_nav_row(
                 brect,
                 CornerRadius::same(3),
                 pal.accent_soft,
-                Stroke::new(1.0, pal.accent_border),
+                Stroke::new(1.0_f32, pal.accent_border),
                 StrokeKind::Inside,
             );
             ui.painter().galley(
@@ -578,7 +578,7 @@ pub fn stepper_item(ui: &mut Ui, num: u8, label: &str, current_step: u8, pal: &P
             rect,
             CornerRadius::same(4),
             bg,
-            Stroke::new(1.0, border),
+            Stroke::new(1.0_f32, border),
             StrokeKind::Inside,
         );
 
@@ -654,7 +654,7 @@ pub fn table_column_widths(total_width: f32, gap: f32, weights: &[f32]) -> Vec<f
 pub fn table_frame(ui: &mut Ui, pal: &Palette, body: impl FnOnce(&mut Ui, f32)) {
     Frame::new()
         .fill(pal.bg_canvas)
-        .stroke(Stroke::new(1.0, pal.border))
+        .stroke(Stroke::new(1.0_f32, pal.border))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::ZERO)
         .show(ui, |ui| {
@@ -791,7 +791,7 @@ pub fn chip_tab(ui: &mut Ui, label: &str, selected: bool, pal: &Palette) -> Resp
             rect,
             CornerRadius::same(4),
             bg,
-            Stroke::new(1.0, border),
+            Stroke::new(1.0_f32, border),
             StrokeKind::Inside,
         );
         let text_galley =
@@ -941,7 +941,7 @@ pub fn modal_dialog(
     let layout = ModalLayout::for_viewport(ctx.content_rect().size(), size);
     let modal_frame = Frame::new()
         .fill(pal.bg_card)
-        .stroke(Stroke::new(1.5, tone.border_color(pal)))
+        .stroke(Stroke::new(1.5_f32, tone.border_color(pal)))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::same(size.inner_margin()));
     let backdrop = if pal.dark {
@@ -1202,7 +1202,7 @@ pub fn text_diff_view(
     let (rows, counts) = compute_line_diff(old_text, new_text, 3);
     Frame::new()
         .fill(pal.bg_inset)
-        .stroke(Stroke::new(1.0, pal.border_soft))
+        .stroke(Stroke::new(1.0_f32, pal.border_soft))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
@@ -1302,7 +1302,7 @@ pub fn plugin_kind_pill(ui: &mut Ui, kind: &str, pal: &Palette) {
             rect,
             CornerRadius::same(3),
             fill,
-            Stroke::new(1.0, stroke),
+            Stroke::new(1.0_f32, stroke),
             StrokeKind::Inside,
         );
         ui.painter().galley(
@@ -1363,7 +1363,7 @@ pub fn capability_chip(ui: &mut Ui, cap: &str, pal: &Palette) {
             rect,
             CornerRadius::same(3),
             fill,
-            Stroke::new(1.0, stroke),
+            Stroke::new(1.0_f32, stroke),
             StrokeKind::Inside,
         );
         ui.painter().galley(

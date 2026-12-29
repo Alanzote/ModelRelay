@@ -330,7 +330,7 @@ pub fn render_schema_form(
             continue;
         }
         Frame::new()
-            .stroke(Stroke::new(1.0, border))
+            .stroke(Stroke::new(1.0_f32, border))
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
