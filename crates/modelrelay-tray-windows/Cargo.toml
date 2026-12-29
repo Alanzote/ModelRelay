@@ -1,7 +1,12 @@
 [package]
 name = "modelrelay-tray-windows"
+description = "Windows Win32 tray host and single-instance adapter for ModelRelay"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 publish.workspace = true
 
 [dependencies]

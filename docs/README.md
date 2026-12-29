@@ -19,6 +19,7 @@ ModelRelay's documentation is organized into **living guides** (describing curre
 | Guide | What it covers |
 | --- | --- |
 | [Architecture & Public Contracts](architecture.md) | System boundaries, virtual Cargo workspace crate layout (`crates/`), plugin SDK & capability routing, proxy/scheduler invariants, and authenticated control plane. |
+| [Building a Plugin](plugin-development.md) | Authoring third-party backend, provider, skill-binding, or platform plugins with `modelrelay-plugin-sdk`, `plugin.json`, `hello` negotiation, and SHA-256 pinning. |
 | [Porting Guide](porting.md) | Cross-platform OS abstraction seams (`modelrelay-core::platform`, `AutostartBackend`, `Monitor`, `modelrelay-tray-platform`) and checklist for Linux/macOS adapters. |
 | [Versioning Policy](versioning.md) | Unified SemVer `0.1.0` rules, independent plugin SemVer, compile-time build metadata, Git tag convention, `tools/version.py`, and `agent-v3` store migration. |
 | [Testing Guide](../TESTING.md) | Unified cross-platform `python -B tools/test.py` runner, all 14 offline acceptance suites, isolated Windows desktop/tray suites (`--desktop --tray --lifetime`), and opt-in OpenCode binary tests (`--opencode`). |

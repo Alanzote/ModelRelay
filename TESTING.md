@@ -4,13 +4,16 @@ All routine verification runs completely offline against synthetic loopback peer
 
 ## Unified cross-platform test runner (`tools/test.py`)
 
-From the repository root (with Rust 2024, `rustfmt`, `clippy`, Python 3.9+, the approved offline Cargo cache, and on Windows the Windows SDK resource compiler `rc.exe`):
+From the repository root (with Rust 1.89+ / 2024 edition, `rustfmt`, `clippy`, Python 3.9+, and on Windows the Windows SDK resource compiler `rc.exe`):
 
 ```bash
 # Default offline regression: Rust fmt, strict clippy, Rust tests across workspace + all 4
-# independent plugin/fixture crates, offline builds, zero-GUI CLI dep check, version drift
-# check, Windows PE resource checks (on Windows), and all 14 suites in tests/offline/
+# independent plugin/fixture crates, builds, zero-GUI CLI dep check, version drift check,
+# Windows PE resource checks (on Windows), and all 14 suites in tests/offline/
 python -B tools/test.py
+
+# Restrict Cargo to a pre-warmed local cache (no network access)
+python -B tools/test.py --offline
 
 # Iterate on Python suites without rebuilding Rust targets
 python -B tools/test.py --skip-build
@@ -27,7 +30,7 @@ python -B tools/test.py --opencode
 
 | Location | Purpose & requirements | Suites |
 | --- | --- | --- |
-| [`crates/modelrelay-cli/tests/acceptance.rs`](crates/modelrelay-cli/tests/acceptance.rs) | Rust integration & headless tests for plugin discovery, manifest/SHA pinning, `modelrelay plugins` CLI, mock lifecycle recovery, shared `modelrelay-ops`, `modelrelay-bench`, and headless `egui` UI render passes (`cargo test --workspace --offline --locked`). | 10 CLI acceptance tests + unit/integration suites across `modelrelay-bench`, `modelrelay-core`, `modelrelay-ops`, `modelrelay-cli`, `modelrelay-tray-platform`, `modelrelay-ui` (including `tests/headless_ui.rs` + vendor-neutrality check), `modelrelay-mcp`, `modelrelay-skills`, `modelrelay-monitor-windows`, `mock-backend`, `lmstudio-backend`, `opencode-provider`, and `t3-code` |
+| [`crates/modelrelay-cli/tests/acceptance.rs`](crates/modelrelay-cli/tests/acceptance.rs) | Rust integration & headless tests for plugin discovery, manifest/SHA pinning, `modelrelay plugins` CLI, mock lifecycle recovery, shared `modelrelay-ops`, `modelrelay-bench`, and headless `egui` UI render passes (`cargo test --workspace --locked`). | 10 CLI acceptance tests + unit/integration suites across `modelrelay-bench`, `modelrelay-core`, `modelrelay-ops`, `modelrelay-cli`, `modelrelay-tray-platform`, `modelrelay-ui` (including `tests/headless_ui.rs` + vendor-neutrality check), `modelrelay-mcp`, `modelrelay-skills`, `modelrelay-monitor-windows`, `mock-backend`, `lmstudio-backend`, `opencode-provider`, and `t3-code` |
 | [`tests/offline/`](tests/offline/) | Fast, deterministic offline suites with zero live dependencies. Run by default in `python -B tools/test.py`. | `windows_resources.ps1` (Windows only), `simulation.py`, `native_inspection.py`, `native_routing.py`, `supervised.py`, `http_cancel.py`, `cold_catalog.py`, `diagnostics.py`, `skills_cli.py`, `autostart_cli.py`, `mcp_contract.py`, `provider_and_mcp_acceptance.py`, `worktree_acceptance.py`, `benchmark_cli.py`, `migrate_agent_v3_store_test.py` |
 | [`tests/desktop/`](tests/desktop/) | Windows control-pipe, deadline, 2-slot concurrency, desktop launch/shutdown, job breakaway, and interactive tray suites. Run via `python -B tools/test.py --desktop` from a job-free Windows desktop terminal so control pipes are isolated from any running production operator. | `isolated_controls.py`, `operator_cli.py`, `live_cli.py`, `operator_deadlines.py`, `concurrency.py`, `desktop_windows.py`, `launcher_lifetime.py`, `tray_windows.py` |
 | [`tests/opencode/`](tests/opencode/) | Opt-in tests exercising the pinned local OpenCode 2.7.0 binary in a temporary `APPDATA`/`HOME` against a private synthetic proxy. | `opencode_compat.py`, `opencode_roles.py` |

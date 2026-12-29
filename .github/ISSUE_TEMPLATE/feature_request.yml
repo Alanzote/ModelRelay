@@ -1,0 +1,41 @@
+name: Feature or Plugin Request
+description: Propose a new feature, backend/platform plugin, or OS adapter
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Core proxy / scheduler / cancellation
+        - CLI / MCP workflow / skills
+        - Desktop tray companion UI
+        - Benchmark or diagnostics
+        - New backend or platform plugin
+        - Linux / macOS porting adapter
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or limitation are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, contract, or UX you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Safety & architecture notes (optional)
+      description: Any thoughts on fail-closed behavior, plugin boundaries, or backwards compatibility.

@@ -1,0 +1,16 @@
+ModelRelay
+Copyright 2026 Alanzote
+
+This product is dual-licensed under either the MIT License (LICENSE-MIT) or
+the Apache License, Version 2.0 (LICENSE-APACHE), at your option.
+
+Third-Party Notices
+-------------------
+- The desktop tray companion (`modelrelay-tray`) links `egui` with the
+  `default_fonts` feature (`epaint_default_fonts`), which embeds the Ubuntu
+  Font (Ubuntu Font Licence 1.0) and Hack / Noto Emoji fonts (SIL Open Font
+  License 1.1). The headless CLI binary (`modelrelay`) does not link any GUI
+  or font crates.
+- All Rust crate dependencies declared in `Cargo.lock` and plugin lockfiles
+  are licensed under permissive open-source licenses (MIT, Apache-2.0, BSD,
+  ISC, Zlib, BSL-1.0, Unicode-3.0, Unlicense, or 0BSD).

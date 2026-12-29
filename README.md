@@ -1,6 +1,8 @@
 # ModelRelay
 
-ModelRelay is a Windows local-AI companion, loopback OpenAI-compatible proxy, and typed MCP workflow server for running coding agents with [OpenCode](docs/platforms.md#opencode-agentic-platform--pluginsopencode-provider) and [T3 Code](docs/platforms.md#t3-code-skill--shared-mcp-platform--pluginst3-code) backed by [LM Studio](docs/lmstudio-backend.md).
+ModelRelay is a local-AI companion, loopback OpenAI-compatible proxy, and typed MCP workflow server for running coding agents with [OpenCode](docs/platforms.md#opencode-agentic-platform--pluginsopencode-provider) and [T3 Code](docs/platforms.md#t3-code-skill--shared-mcp-platform--pluginst3-code) backed by [LM Studio](docs/lmstudio-backend.md).
+
+> **Platform status:** Windows 10/11 x64 is fully supported today (CLI, tray companion, hardware monitor, login startup, and desktop supervision). Core runtime, CLI, MCP server, plugin SDK, `egui` views, and offline test suites already sit behind OS abstraction seams—contributions adding Linux or macOS adapters are welcome (see [`docs/porting.md`](docs/porting.md)).
 
 It manages single-GPU hardware profiles cleanly without replacing your inference engine or agent runtime: OpenCode and T3 Code stay in full control of conversations, tools, permissions, and native async delegation, while ModelRelay handles verified profile switching, opt-in same-profile concurrency, client disconnect cancellation, local diagnostics, benchmarking, and transactional project/provider setup.
 
@@ -26,7 +28,7 @@ It manages single-GPU hardware profiles cleanly without replacing your inference
 ## Prerequisites
 
 **To build from source (Windows 10/11 x64):**
-- Stable Rust (2024 edition) with `rustfmt` and `clippy`
+- Stable Rust 1.89+ (2024 edition) with `rustfmt` and `clippy`
 - Windows SDK resource compiler (`rc.exe`, included with Visual Studio Build Tools / Windows SDK)
 - Python 3.9+ (for running offline test suites in `tests/offline/`)
 - Git
@@ -45,12 +47,12 @@ From the repository root in PowerShell:
 
 ```powershell
 # 1. Build release workspace binaries (modelrelay.exe + modelrelay-tray.exe)
-cargo build --release --locked --offline --workspace
+cargo build --release --locked --workspace
 
 # 2. Build first-party out-of-process plugins
-cargo build --release --locked --offline --manifest-path plugins/lmstudio-backend/Cargo.toml --target-dir local/lmstudio-plugin --bins
-cargo build --release --locked --offline --manifest-path plugins/opencode-provider/Cargo.toml --target-dir local/opencode-provider-build
-cargo build --release --locked --offline --manifest-path plugins/t3-code/Cargo.toml --target-dir local/t3-code-build
+cargo build --release --locked --manifest-path plugins/lmstudio-backend/Cargo.toml --target-dir local/lmstudio-plugin --bins
+cargo build --release --locked --manifest-path plugins/opencode-provider/Cargo.toml --target-dir local/opencode-provider-build
+cargo build --release --locked --manifest-path plugins/t3-code/Cargo.toml --target-dir local/t3-code-build
 
 # 3. Stage a portable directory (example: .\local\my-relay)
 $stage = ".\local\my-relay"
@@ -62,7 +64,7 @@ Copy-Item local\opencode-provider-build\release\opencode-provider.exe, plugins\o
 Copy-Item local\t3-code-build\release\t3-code.exe, plugins\t3-code\plugin.json "$stage\plugins\t3-code"
 ```
 
-*(Omit `--offline` if populating a fresh machine without a pre-warmed Cargo cache. Release packaging into pre-built `.zip` archives is tracked under deferred gate [`W02`](docs/release-and-update.md).)*
+*(Add `--offline` to Cargo commands if building from a pre-warmed or air-gapped cache. Release packaging into pre-built `.zip` archives is tracked under deferred gate [`W02`](docs/release-and-update.md).)*
 
 ---
 
@@ -226,6 +228,9 @@ All default tests run completely offline against synthetic loopback peers and di
 # resources (on Windows), and all 14 tests/offline/ suites
 python -B tools/test.py
 
+# Same suite using a pre-warmed local Cargo cache without network access
+python -B tools/test.py --offline
+
 # Iterate on Python offline suites without rebuilding Rust targets
 python -B tools/test.py --skip-build
 
@@ -245,6 +250,17 @@ See [TESTING.md](TESTING.md) for full details and live-run safety boundaries.
 Browse the full documentation index in [`docs/README.md`](docs/README.md):
 
 - **User & Operator Guides:** [Operator CLI & Tray](docs/operator-cli.md) · [LM Studio Backend](docs/lmstudio-backend.md) · [OpenCode & T3 Code Platforms](docs/platforms.md) · [Project Skills, Settings & MCP](docs/skills-and-agent.md) · [Concurrency & Switch Grace](docs/concurrency.md) · [Local Diagnostics](docs/diagnostics.md) · [Benchmarks](docs/benchmarks.md)
-- **Architecture & Engineering:** [Architecture & Contracts](docs/architecture.md) · [Porting Guide](docs/porting.md) · [Versioning Policy](docs/versioning.md) · [Testing Guide](TESTING.md)
+- **Architecture & Engineering:** [Architecture & Contracts](docs/architecture.md) · [Building a Plugin](docs/plugin-development.md) · [Porting Guide](docs/porting.md) · [Versioning Policy](docs/versioning.md) · [Testing Guide](TESTING.md)
+- **Community & Governance:** [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
 - **Project Tracking:** [Roadmap & Open Gates](docs/roadmap.md) · [Release Packaging (`W02`) & Auto-Update Design](docs/release-and-update.md) · [Changelog](CHANGELOG.md) · [Status](STATUS.md) · [Architecture Decisions](DECISIONS.md)
 - **Historical Archive:** [Evolution & Dated Evidence (`docs/history/`)](docs/history/README.md)
+
+## Background & How It Was Built
+
+ModelRelay started as a personal project to solve a practical problem: running high-end local AI models for software development on a single GPU, with multiple optimized hardware profiles and guaranteed single-model residency. The codebase was built with AI assistance—specifically **GPT 6.3 Astra** and **Gemini 4 Neon** working together to write code and resolve issues—while I (**Alanzote**) personally oversaw everything that went in. From the CLI and profile-specific role skills to the tray UI, I gave explicit direction, made the design and creative decisions, and manually tested and tuned it for my own workflow.
+
+I'm aware ModelRelay isn't perfect and that better alternatives may exist for some setups, but even if it doesn't go far as an open-source project, building it has been a great learning experience—and I'm sharing it in case it helps someone else working with local models.
+
+## License
+
+ModelRelay is dual-licensed under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option. See [NOTICE](NOTICE) for third-party notices.

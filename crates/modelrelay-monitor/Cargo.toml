@@ -1,7 +1,12 @@
 [package]
 name = "modelrelay-monitor"
+description = "Cross-platform hardware telemetry monitor traits for ModelRelay"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 publish.workspace = true
 
 [dependencies]

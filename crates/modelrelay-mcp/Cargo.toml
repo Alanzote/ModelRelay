@@ -1,7 +1,12 @@
 [package]
 name = "modelrelay-mcp"
+description = "Typed stdio JSON-RPC 2.0 MCP workflow server for ModelRelay"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 publish.workspace = true
 
 [dependencies]

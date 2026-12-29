@@ -13,6 +13,7 @@ Optional switches enable additional test tiers:
   --lifetime    Include Windows job breakaway lifetime suite (implies --desktop)
   --opencode    Run opt-in OpenCode binary suites in tests/opencode/
   --skip-build  Skip Cargo fmt/check/clippy/test/build steps when iterating on Python tests
+  --offline     Pass --offline to Cargo commands (for air-gapped or pre-warmed caches)
 """
 from __future__ import annotations
 
@@ -108,11 +109,11 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--lifetime", action="store_true", help="Include Windows job breakaway lifetime suite (implies --desktop)")
     parser.add_argument("--opencode", action="store_true", help="Run opt-in OpenCode binary suites in tests/opencode/")
     parser.add_argument("--skip-build", action="store_true", help="Skip Cargo fmt/check/clippy/test/build steps")
-    parser.add_argument("--online", action="store_true", help="Allow Cargo network access instead of --offline")
+    parser.add_argument("--offline", action="store_true", help="Pass --offline to Cargo commands (requires pre-warmed cache)")
     args = parser.parse_args(argv)
 
     desktop = args.desktop or args.tray or args.lifetime
-    offline_flag: List[str] = [] if args.online else ["--offline"]
+    offline_flag: List[str] = ["--offline"] if args.offline else []
 
     if not args.skip_build:
         for manifest, target_dir in CARGO_SUITES:

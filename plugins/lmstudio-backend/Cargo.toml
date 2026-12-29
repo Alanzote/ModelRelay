@@ -2,8 +2,13 @@
 
 [package]
 name = "lmstudio-backend"
+description = "First-party LM Studio backend lifecycle, observer, and benchmark plugin for ModelRelay"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Alanzote/ModelRelay"
+homepage = "https://github.com/Alanzote/ModelRelay/tree/main/plugins/lmstudio-backend"
 publish = false
 
 [[bin]]
