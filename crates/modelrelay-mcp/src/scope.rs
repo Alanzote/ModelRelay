@@ -38,6 +38,10 @@ impl Entry {
     pub fn is_link(&self) -> bool {
         self.hash.starts_with("link:")
     }
+
+    pub fn is_ignored_dir(&self) -> bool {
+        self.ignored && self.hash.starts_with("ignored-dir")
+    }
 }
 
 pub type Snapshot = BTreeMap<String, Entry>;
@@ -224,7 +228,7 @@ pub fn apply_tracked_deltas(
     src_target: &Snapshot,
     dst_expected_base: &Snapshot,
     allowed_paths: Option<&BTreeSet<String>>,
-) -> Result<Vec<String>> {
+) -> AgentResult<Vec<String>> {
     use std::io::Write;
 
     let mut ops: Vec<(String, &'static str)> = Vec::new();
@@ -246,7 +250,7 @@ pub fn apply_tracked_deltas(
         if b.is_some_and(|e| e.ignored || e.is_link())
             || t.is_some_and(|e| e.ignored || e.is_link())
         {
-            return Err("integration_conflict");
+            return Err("integration_conflict".into());
         }
         require(safe(p), "integration_conflict")?;
         let op_kind = match (b, t) {
@@ -262,14 +266,17 @@ pub fn apply_tracked_deltas(
     }
 
     // Strict pre-validation pass BEFORE mutating a single file.
-    let dst_snap = snapshot_in(dst_root)?;
+    for (p, _) in &ops {
+        regular_in(dst_root, p)?;
+    }
+    let op_paths: Vec<String> = ops.iter().map(|(p, _)| p.clone()).collect();
+    let dst_snap = snapshot_paths_in(dst_root, &op_paths)?;
     let mut backups: Vec<(String, Option<Vec<u8>>)> = Vec::new();
     let mut payloads: Vec<(String, Option<Vec<u8>>)> = Vec::new();
 
     for (p, op_kind) in &ops {
-        regular_in(dst_root, p)?;
         if dst_snap.get(p) != dst_expected_base.get(p) {
-            return Err("integration_conflict");
+            return Err("integration_conflict".into());
         }
         let dst_full = dst_root.join(p);
         let prior_bytes = if dst_full.exists() {
@@ -336,7 +343,7 @@ pub fn apply_tracked_deltas(
                 }
             }
         }
-        return Err(err);
+        return Err(err.into());
     }
 
     Ok(ops.into_iter().map(|(p, _)| p).collect())
@@ -972,6 +979,8 @@ pub fn undeclared_ignored_dirs(plan: &Plan, files: &Snapshot) -> Vec<String> {
         }
         if let Some((top, _)) = path.split_once('/') {
             dirs.insert(top.to_owned());
+        } else if entry.is_ignored_dir() {
+            dirs.insert(path.clone());
         }
     }
     dirs.into_iter()
@@ -989,29 +998,316 @@ pub fn undeclared_ignored_dirs(plan: &Plan, files: &Snapshot) -> Vec<String> {
         .collect()
 }
 
+/// Entry-count threshold above which an undeclared pure-gitignored directory (not overlapping
+/// tracked files, protected paths, grants, or research workspaces) is folded into a compact
+/// single-entry metadata digest rather than hashed file-by-file.
+const IGNORED_DIR_FOLD_THRESHOLD: usize = 256;
+
+struct SnapshotPolicy {
+    /// Lowercased pure-gitignored directory paths safe to fold when exceeding
+    /// `IGNORED_DIR_FOLD_THRESHOLD` entries.
+    foldable_ignored_dirs: BTreeSet<String>,
+    /// Lowercased subset of `foldable_ignored_dirs` covered by a writer task's full-churn
+    /// (`create` + `modify` + `delete`) `kind: "generated"` workspace. Pruned in O(1).
+    pruned_generated_dirs: BTreeSet<String>,
+}
+
+fn workspace_allows_all_ops(w: &Workspace) -> bool {
+    w.ops.iter().any(|o| o == "create")
+        && w.ops.iter().any(|o| o == "modify")
+        && w.ops.iter().any(|o| o == "delete")
+}
+
+impl SnapshotPolicy {
+    fn build(project: &Path, plan: Option<&Plan>) -> AgentResult<Self> {
+        let tracked_raw = crate::git_bytes_in(project, &["ls-files", "-z"])?;
+        let mut tracked_prefixes = BTreeSet::new();
+        for entry in tracked_raw.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+            if let Ok(path) = std::str::from_utf8(entry) {
+                let lower = path.to_ascii_lowercase();
+                let mut cur = lower.as_str();
+                while let Some((parent, _)) = cur.rsplit_once('/') {
+                    if !tracked_prefixes.insert(parent.to_owned()) {
+                        break;
+                    }
+                    cur = parent;
+                }
+            }
+        }
+
+        let ignored_raw = crate::git_bytes_in(
+            project,
+            &[
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+                "-z",
+            ],
+        )?;
+        let mut foldable_ignored_dirs = BTreeSet::new();
+        let mut pruned_generated_dirs = BTreeSet::new();
+        for entry in ignored_raw.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+            let Ok(raw_path) = std::str::from_utf8(entry) else {
+                continue;
+            };
+            let Some(dir) = raw_path.strip_suffix('/') else {
+                continue;
+            };
+            if dir.is_empty() || dir.eq_ignore_ascii_case(".git") {
+                continue;
+            }
+            let lower = dir.to_ascii_lowercase();
+            if tracked_prefixes.contains(&lower)
+                || under(dir, ".modelrelay")
+                || under(".modelrelay", dir)
+            {
+                continue;
+            }
+            if let Some(p) = plan {
+                let touches_protected = p.protected.iter().any(|k| under(dir, k) || under(k, dir));
+                let touches_grant = p.tasks.iter().any(|t| {
+                    t.operations
+                        .iter()
+                        .any(|g| under(dir, &g.path) || under(&g.path, dir))
+                });
+                let touches_non_generated_ws = p.tasks.iter().any(|t| {
+                    t.workspaces.iter().any(|w| {
+                        w.kind != "generated" && (under(dir, &w.path) || under(&w.path, dir))
+                    })
+                });
+                if touches_protected || touches_grant || touches_non_generated_ws {
+                    continue;
+                }
+                let covered_by_full_generated = p.tasks.iter().any(|t| {
+                    !t.read_only
+                        && t.workspaces.iter().any(|w| {
+                            w.kind == "generated"
+                                && under(dir, &w.path)
+                                && workspace_allows_all_ops(w)
+                        })
+                });
+                let touches_partial_generated = p.tasks.iter().any(|t| {
+                    t.workspaces.iter().any(|w| {
+                        w.kind == "generated"
+                            && (under(dir, &w.path) || under(&w.path, dir))
+                            && !workspace_allows_all_ops(w)
+                    })
+                });
+                if covered_by_full_generated && !touches_partial_generated {
+                    pruned_generated_dirs.insert(lower.clone());
+                }
+            }
+            foldable_ignored_dirs.insert(lower);
+        }
+
+        Ok(Self {
+            foldable_ignored_dirs,
+            pruned_generated_dirs,
+        })
+    }
+
+    fn is_pruned_generated(&self, rel_dir: &str) -> bool {
+        self.pruned_generated_dirs
+            .contains(&rel_dir.to_ascii_lowercase())
+    }
+
+    fn is_foldable_ignored(&self, rel_dir: &str) -> bool {
+        self.foldable_ignored_dirs
+            .contains(&rel_dir.to_ascii_lowercase())
+    }
+}
+
+fn is_reparse_or_symlink_meta(m: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        m.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        m.is_symlink()
+    }
+}
+
+fn exceeds_entry_limit(dir: &Path, limit: usize) -> AgentResult<bool> {
+    let mut count = 0usize;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        for item in fs::read_dir(&cur).map_err(|_| "inventory")? {
+            let p = item.map_err(|_| "inventory")?.path();
+            let m = p.symlink_metadata().map_err(|_| "inventory")?;
+            count += 1;
+            if count > limit {
+                return Ok(true);
+            }
+            if !is_reparse_or_symlink_meta(&m) && m.is_dir() {
+                stack.push(p);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn mtime_nanos(m: &fs::Metadata) -> u128 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos())
+}
+
+fn ignored_dir_meta_digest(dir: &Path, dir_meta: &fs::Metadata) -> AgentResult<String> {
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "dir:{}:{}",
+        mtime_nanos(dir_meta),
+        u8::from(dir_meta.permissions().readonly())
+    ));
+    let mut children = Vec::new();
+    for item in fs::read_dir(dir).map_err(|_| "inventory")? {
+        let entry = item.map_err(|_| "inventory")?;
+        let m = entry.path().symlink_metadata().map_err(|_| "inventory")?;
+        let kind = if is_reparse_or_symlink_meta(&m) {
+            "l"
+        } else if m.is_dir() {
+            "d"
+        } else {
+            "f"
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        children.push(format!(
+            "{name}\0{kind}\0{}\0{}\0{}",
+            m.len(),
+            mtime_nanos(&m),
+            u8::from(m.permissions().readonly())
+        ));
+    }
+    children.sort();
+    lines.extend(children);
+    Ok(modelrelay_skills::sha256_hex(lines.join("\n").as_bytes()))
+}
+
 // In addition to byte hashes, seal write times and parent directories for
 // readers. This catches ordinary write-and-restore and create-delete cycles.
 type Stamps = BTreeMap<String, (std::time::SystemTime, bool)>;
 
-pub fn reader_seal_in(project: &Path) -> Result<String> {
+pub fn reader_seal_in(project: &Path) -> AgentResult<String> {
+    reader_seal_in_for_plan(project, None)
+}
+
+pub fn reader_seal_in_for_plan(project: &Path, plan: Option<&Plan>) -> AgentResult<String> {
+    let policy = SnapshotPolicy::build(project, plan)?;
     let mut stamps = Stamps::new();
+    let mut links = Snapshot::new();
     walk(
         project,
         project,
+        &policy,
         &mut BTreeMap::new(),
-        &mut Snapshot::new(),
+        &mut links,
         Some(&mut stamps),
     )?;
-    digest_in(project, &stamps)
+    Ok(digest_in(project, &(&stamps, &links))?)
+}
+
+#[cfg(windows)]
+fn read_windows_reparse_hash(path: &Path) -> std::io::Result<String> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::{
+        Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        },
+        System::{IO::DeviceIoControl, Ioctl::FSCTL_GET_REPARSE_POINT},
+    };
+
+    // Windows MAXIMUM_REPARSE_DATA_BUFFER_SIZE is 16 KiB.
+    const MAX_REPARSE_DATA_BUFFER_SIZE: usize = 16 * 1024;
+
+    let file = fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+
+    let mut raw = vec![0u8; MAX_REPARSE_DATA_BUFFER_SIZE];
+    let mut bytes_returned: u32 = 0;
+    // SAFETY: `file` is a valid open handle, `raw` is a valid writable buffer of `raw.len()`
+    // bytes, and `bytes_returned` is a valid out-pointer for the duration of the call.
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_GET_REPARSE_POINT,
+            std::ptr::null(),
+            0,
+            raw.as_mut_ptr().cast(),
+            raw.len() as u32,
+            &mut bytes_returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let len = bytes_returned as usize;
+    if len < 8 || len > raw.len() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("unexpected reparse data buffer size {len}"),
+        ));
+    }
+    let payload = &raw[..len];
+    let tag = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+    Ok(format!(
+        "link:reparse:{tag:08x}:{}",
+        modelrelay_skills::sha256_hex(payload)
+    ))
+}
+
+fn read_link_hash(path: &Path, rel_name: &str) -> AgentResult<String> {
+    match fs::read_link(path) {
+        Ok(target) => {
+            let target_str = target.to_str().ok_or_else(|| {
+                AgentError::detail(
+                    "encoding",
+                    format!("symlink target at '{rel_name}' is not valid UTF-8"),
+                )
+            })?;
+            Ok(format!("link:{target_str}"))
+        }
+        Err(read_link_err) => {
+            #[cfg(windows)]
+            {
+                match read_windows_reparse_hash(path) {
+                    Ok(hash) => Ok(hash),
+                    Err(reparse_err) => Err(AgentError::detail(
+                        "link",
+                        format!(
+                            "failed to inspect reparse point '{rel_name}': read_link failed ({read_link_err}); FSCTL_GET_REPARSE_POINT failed ({reparse_err})"
+                        ),
+                    )),
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                Err(AgentError::detail(
+                    "link",
+                    format!("failed to read symlink '{rel_name}': {read_link_err}"),
+                ))
+            }
+        }
+    }
 }
 
 fn walk(
     root: &Path,
     dir: &Path,
+    policy: &SnapshotPolicy,
     paths: &mut BTreeMap<String, u32>,
     links: &mut Snapshot,
     mut stamps: Option<&mut Stamps>,
-) -> Result<()> {
+) -> AgentResult<()> {
     if dir == root
         && let Some(ref mut times) = stamps
     {
@@ -1045,19 +1341,12 @@ fn walk(
                 ),
             );
         }
-        #[cfg(windows)]
-        let linked = {
-            use std::os::windows::fs::MetadataExt;
-            m.file_attributes() & 0x400 != 0
-        };
-        #[cfg(not(windows))]
-        let linked = m.is_symlink();
-        if linked {
-            let target = fs::read_link(&p).map_err(|_| "link")?;
+        if is_reparse_or_symlink_meta(&m) {
+            let hash = read_link_hash(&p, &name)?;
             links.insert(
                 name,
                 Entry {
-                    hash: format!("link:{}", target.to_str().ok_or("encoding")?),
+                    hash,
                     ignored: false,
                     mode: 0,
                 },
@@ -1065,13 +1354,40 @@ fn walk(
             continue;
         }
         if m.is_dir() {
-            walk(root, &p, paths, links, stamps.as_deref_mut())?;
+            if policy.is_pruned_generated(&name) {
+                links.insert(
+                    name,
+                    Entry {
+                        hash: "ignored-dir".into(),
+                        ignored: true,
+                        mode: 0,
+                    },
+                );
+                continue;
+            }
+            if policy.is_foldable_ignored(&name)
+                && exceeds_entry_limit(&p, IGNORED_DIR_FOLD_THRESHOLD)?
+            {
+                let digest = ignored_dir_meta_digest(&p, &m)?;
+                links.insert(
+                    name,
+                    Entry {
+                        hash: format!("ignored-dir-meta:{digest}"),
+                        ignored: true,
+                        mode: 0,
+                    },
+                );
+                continue;
+            }
+            walk(root, &p, policy, paths, links, stamps.as_deref_mut())?;
             continue;
         }
-        require(
-            m.is_file() && !name.contains(['\r', '\n', '\\']) && !name.starts_with('"'),
-            "unsupported_path",
-        )?;
+        if !(m.is_file() && !name.contains(['\r', '\n', '\\']) && !name.starts_with('"')) {
+            return Err(AgentError::detail(
+                "unsupported_path",
+                format!("unsupported filesystem entry '{name}'"),
+            ));
+        }
         #[cfg(unix)]
         let mode = {
             use std::os::unix::fs::PermissionsExt;
@@ -1084,13 +1400,14 @@ fn walk(
     Ok(())
 }
 
-pub fn snapshot_in(project: &Path) -> Result<Snapshot> {
-    let mut paths = BTreeMap::new();
-    let mut links = Snapshot::new();
-    walk(project, project, &mut paths, &mut links, None)?;
+fn hash_paths_in(
+    project: &Path,
+    paths: BTreeMap<String, u32>,
+    mut out: Snapshot,
+) -> AgentResult<Snapshot> {
     let names = paths.keys().cloned().collect::<Vec<_>>();
     if names.is_empty() {
-        return Ok(links);
+        return Ok(out);
     }
     let ignored = git_input_in(
         project,
@@ -1106,7 +1423,7 @@ pub fn snapshot_in(project: &Path) -> Result<Snapshot> {
         false,
     )?;
     require(hashes.lines().count() == paths.len(), "inventory")?;
-    links.extend(
+    out.extend(
         paths
             .into_iter()
             .zip(hashes.lines())
@@ -1119,7 +1436,45 @@ pub fn snapshot_in(project: &Path) -> Result<Snapshot> {
                 (path, entry)
             }),
     );
-    Ok(links)
+    Ok(out)
+}
+
+fn snapshot_paths_in(project: &Path, rel_paths: &[String]) -> AgentResult<Snapshot> {
+    let mut paths = BTreeMap::new();
+    for rel in rel_paths {
+        let full = project.join(rel);
+        match fs::symlink_metadata(&full) {
+            Ok(m) => {
+                require(
+                    !is_reparse_or_symlink_meta(&m) && m.is_file(),
+                    "link-or-type",
+                )?;
+                #[cfg(unix)]
+                let mode = {
+                    use std::os::unix::fs::PermissionsExt;
+                    m.permissions().mode() & 0o111
+                };
+                #[cfg(not(unix))]
+                let mode = 0;
+                paths.insert(rel.clone(), mode);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => return Err("inventory".into()),
+        }
+    }
+    hash_paths_in(project, paths, Snapshot::new())
+}
+
+pub fn snapshot_in(project: &Path) -> AgentResult<Snapshot> {
+    snapshot_in_for_plan(project, None)
+}
+
+pub fn snapshot_in_for_plan(project: &Path, plan: Option<&Plan>) -> AgentResult<Snapshot> {
+    let policy = SnapshotPolicy::build(project, plan)?;
+    let mut paths = BTreeMap::new();
+    let mut links = Snapshot::new();
+    walk(project, project, &policy, &mut paths, &mut links, None)?;
+    hash_paths_in(project, paths, links)
 }
 
 pub fn is_generated_workspace_entry(plan: &Plan, t: &Task, path: &str, entry: &Entry) -> bool {
@@ -1394,5 +1749,403 @@ mod tests {
             .args(["worktree", "remove", "--force", wt.to_str().unwrap()])
             .status();
         let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn read_link_hash_returns_diagnostic_error_on_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "mr-link-err-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let regular = dir.join("not-a-link.txt");
+        fs::write(&regular, "plain file").unwrap();
+
+        let err = read_link_hash(&regular, ".tools/not-a-link.txt").unwrap_err();
+        assert_eq!(err.code, "link");
+        let detail = err.detail.as_deref().expect("link error must carry detail");
+        assert!(
+            detail.contains(".tools/not-a-link.txt"),
+            "expected relative path in detail, got: {detail}"
+        );
+        let payload = err.to_payload();
+        assert_eq!(payload.code, "link");
+        assert!(payload.detail.is_some());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lx_symlink_reparse_point_snapshots_and_detects_mutation() {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::{
+            Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+            System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_REPARSE_POINT},
+        };
+
+        const IO_REPARSE_TAG_LX_SYMLINK: u32 = 0xA000_001D;
+
+        let set_lx_symlink = |path: &Path, target: &str| {
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+                .unwrap();
+            let data_len = (4 + target.len()) as u16;
+            let mut buf = Vec::with_capacity(8 + data_len as usize);
+            buf.extend_from_slice(&IO_REPARSE_TAG_LX_SYMLINK.to_le_bytes());
+            buf.extend_from_slice(&data_len.to_le_bytes());
+            buf.extend_from_slice(&0u16.to_le_bytes());
+            buf.extend_from_slice(&2u32.to_le_bytes());
+            buf.extend_from_slice(target.as_bytes());
+            let mut returned: u32 = 0;
+            // SAFETY: `file` is a valid open handle, `buf` holds a valid REPARSE_DATA_BUFFER
+            // for IO_REPARSE_TAG_LX_SYMLINK, and `returned` is a valid out-pointer.
+            let ok = unsafe {
+                DeviceIoControl(
+                    file.as_raw_handle(),
+                    FSCTL_SET_REPARSE_POINT,
+                    buf.as_ptr().cast(),
+                    buf.len() as u32,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut returned,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_ne!(
+                ok,
+                0,
+                "FSCTL_SET_REPARSE_POINT failed: {}",
+                std::io::Error::last_os_error()
+            );
+        };
+
+        let repo = std::env::temp_dir().join(format!(
+            "mr-lx-reparse-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(repo.join(".tools/venv/bin")).unwrap();
+
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+
+        git(&["init", "-q"]);
+        fs::write(repo.join(".gitignore"), ".tools/\n").unwrap();
+        fs::write(repo.join("main.rs"), "fn main() {}\n").unwrap();
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ]);
+        let head = git(&["rev-parse", "HEAD"]).trim().to_owned();
+
+        let lx_path = repo.join(".tools/venv/bin/python");
+        set_lx_symlink(&lx_path, "python3");
+
+        // Confirm precondition: std::fs::read_link fails on WSL LX symlinks on Windows.
+        assert!(
+            fs::read_link(&lx_path).is_err(),
+            "test precondition: std::fs::read_link should reject IO_REPARSE_TAG_LX_SYMLINK"
+        );
+
+        let snap1 = snapshot_in(&repo).expect("snapshot_in must handle WSL LX symlinks");
+        let entry1 = snap1
+            .get(".tools/venv/bin/python")
+            .expect("LX symlink entry must be recorded in snapshot");
+        assert!(entry1.is_link());
+        assert!(
+            entry1.hash.starts_with("link:reparse:a000001d:"),
+            "unexpected reparse hash format: {}",
+            entry1.hash
+        );
+        reader_seal_in(&repo).expect("reader_seal_in must handle WSL LX symlinks");
+
+        // Mutating the reparse target must change the hash and remain fail-closed (unexpected),
+        // even when the parent directory is declared as a generated workspace.
+        set_lx_symlink(&lx_path, "/usr/bin/python3.14");
+        let snap2 = snapshot_in(&repo).unwrap();
+        let entry2 = snap2.get(".tools/venv/bin/python").unwrap();
+        assert_ne!(entry1.hash, entry2.hash);
+
+        let plan = Plan {
+            schema: crate::store::SCHEMA,
+            batch: "T1".into(),
+            baseline: head,
+            protected: vec![],
+            tasks: vec![Task {
+                read_only: false,
+                id: "T1-1".into(),
+                objective: "edit main".into(),
+                operations: vec![Grant {
+                    path: "main.rs".into(),
+                    op: "modify".into(),
+                    predicate: None,
+                }],
+                needs: vec![],
+                checks: vec![],
+                deliverables: vec![],
+                dependencies: vec![],
+                workspaces: vec![Workspace {
+                    path: ".tools".into(),
+                    kind: "generated".into(),
+                    ops: vec!["create".into(), "modify".into(), "delete".into()],
+                }],
+                estimate: 1,
+                attempts: 1,
+                facts: vec![],
+                milestones: vec![],
+                preview_paths: vec![],
+                route_override: None,
+            }],
+        };
+
+        let changes = delta(&plan, &plan.tasks[0], &snap1, &snap2);
+        assert!(
+            changes.iter().any(|c| {
+                c.path == ".tools/venv/bin/python" && c.op == "modify" && c.class == "unexpected"
+            }),
+            "mutated reparse point must be flagged as unexpected, got: {:?}",
+            changes
+                .iter()
+                .map(|c| (&c.path, &c.op, &c.class))
+                .collect::<Vec<_>>()
+        );
+        assert!(!only_generated_drift(&plan, &plan.tasks, &snap1, &snap2));
+
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn plan_aware_snapshot_prunes_generated_folds_large_undeclared_and_preserves_protected_research_tracked()
+     {
+        let repo = std::env::temp_dir().join(format!(
+            "mr-prune-fold-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(repo.join("build/sub")).unwrap();
+        fs::create_dir_all(repo.join("protected-assets")).unwrap();
+        fs::create_dir_all(repo.join("research-notes")).unwrap();
+        fs::create_dir_all(repo.join("mixed-tracked/obj")).unwrap();
+        fs::create_dir_all(repo.join("small-ignored")).unwrap();
+        fs::create_dir_all(repo.join("large-ignored")).unwrap();
+
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+
+        git(&["init", "-q"]);
+        fs::write(
+            repo.join(".gitignore"),
+            "build/\nprotected-assets/\nresearch-notes/\nmixed-tracked/\nsmall-ignored/\nlarge-ignored/\n",
+        )
+        .unwrap();
+        fs::write(repo.join("src.txt"), "hello\n").unwrap();
+        fs::write(
+            repo.join("mixed-tracked/keep.txt"),
+            "tracked-inside-ignored\n",
+        )
+        .unwrap();
+        git(&["add", ".gitignore", "src.txt"]);
+        git(&["add", "-f", "mixed-tracked/keep.txt"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ]);
+        let head = git(&["rev-parse", "HEAD"]).trim().to_owned();
+
+        fs::write(repo.join("build/a.obj"), "obj1").unwrap();
+        fs::write(repo.join("build/sub/b.obj"), "obj2").unwrap();
+        fs::write(repo.join("protected-assets/asset.bin"), "orig-v1").unwrap();
+        fs::write(repo.join("research-notes/notes.txt"), "notes-v1").unwrap();
+        fs::write(repo.join("mixed-tracked/obj/temp.o"), "temp").unwrap();
+        fs::write(repo.join("small-ignored/cache.bin"), "small").unwrap();
+        for idx in 0..=IGNORED_DIR_FOLD_THRESHOLD {
+            fs::write(repo.join(format!("large-ignored/f{idx:04}.dat")), "x").unwrap();
+        }
+
+        let plan = Plan {
+            schema: crate::store::SCHEMA,
+            batch: "P1".into(),
+            baseline: head,
+            protected: vec!["protected-assets".into()],
+            tasks: vec![Task {
+                read_only: false,
+                id: "P1-1".into(),
+                objective: "edit src".into(),
+                operations: vec![Grant {
+                    path: "src.txt".into(),
+                    op: "modify".into(),
+                    predicate: None,
+                }],
+                needs: vec![],
+                checks: vec![],
+                deliverables: vec![],
+                dependencies: vec![],
+                workspaces: vec![
+                    Workspace {
+                        path: "build".into(),
+                        kind: "generated".into(),
+                        ops: vec!["create".into(), "modify".into(), "delete".into()],
+                    },
+                    Workspace {
+                        path: "mixed-tracked".into(),
+                        kind: "generated".into(),
+                        ops: vec!["create".into(), "modify".into(), "delete".into()],
+                    },
+                    Workspace {
+                        path: "research-notes".into(),
+                        kind: "research".into(),
+                        ops: vec!["create".into(), "modify".into()],
+                    },
+                ],
+                estimate: 1,
+                attempts: 1,
+                facts: vec![],
+                milestones: vec![],
+                preview_paths: vec![],
+                route_override: None,
+            }],
+        };
+
+        let base = snapshot_in_for_plan(&repo, Some(&plan)).unwrap();
+        let seal1 = reader_seal_in_for_plan(&repo, Some(&plan)).unwrap();
+
+        // 1. Declared full-churn generated dir `build/` is pruned to a single sentinel entry.
+        let build_entry = base.get("build").expect("pruned generated dir sentinel");
+        assert!(build_entry.is_ignored_dir());
+        assert_eq!(build_entry.hash, "ignored-dir");
+        assert!(!base.contains_key("build/a.obj"));
+        assert!(!base.contains_key("build/sub/b.obj"));
+
+        // 2. Large undeclared ignored dir `large-ignored/` (> 256 entries) is folded to a single
+        //    meta entry, while small undeclared `small-ignored/` keeps per-file granularity.
+        let large_entry = base
+            .get("large-ignored")
+            .expect("folded undeclared dir entry");
+        assert!(large_entry.is_ignored_dir());
+        assert!(large_entry.hash.starts_with("ignored-dir-meta:"));
+        assert!(!base.contains_key("large-ignored/f0000.dat"));
+        assert!(base.contains_key("small-ignored/cache.bin"));
+
+        // 3. Protected (`protected-assets/`), research (`research-notes/`), and force-tracked
+        //    (`mixed-tracked/keep.txt`) are NEVER pruned, while the untracked ignored subdir
+        //    `mixed-tracked/obj` IS pruned.
+        assert!(base.contains_key("protected-assets/asset.bin"));
+        assert!(base.contains_key("research-notes/notes.txt"));
+        assert!(base.contains_key("mixed-tracked/keep.txt"));
+        assert!(
+            base.get("mixed-tracked/obj")
+                .is_some_and(Entry::is_ignored_dir)
+        );
+        assert!(!base.contains_key("mixed-tracked/obj/temp.o"));
+
+        // 4. `undeclared_ignored_dirs` still reports both `large-ignored` (folded) and
+        //    `small-ignored` (per-file).
+        assert_eq!(
+            undeclared_ignored_dirs(&plan, &base),
+            vec!["large-ignored".to_owned(), "small-ignored".to_owned()]
+        );
+
+        // 5. Churn inside declared generated `build/` causes zero drift.
+        fs::write(repo.join("build/new.obj"), "churn").unwrap();
+        let after_build_churn = snapshot_in_for_plan(&repo, Some(&plan)).unwrap();
+        assert_eq!(base, after_build_churn);
+        assert!(only_generated_drift(
+            &plan,
+            &plan.tasks,
+            &base,
+            &after_build_churn
+        ));
+
+        // 6. Tampering with protected `protected-assets/`, force-tracked `mixed-tracked/keep.txt`,
+        //    deleting research `research-notes/notes.txt`, or adding to folded `large-ignored/`
+        //    all fail closed!
+        fs::write(repo.join("protected-assets/asset.bin"), "tampered").unwrap();
+        fs::write(repo.join("mixed-tracked/keep.txt"), "tampered").unwrap();
+        fs::remove_file(repo.join("research-notes/notes.txt")).unwrap();
+        fs::write(repo.join("large-ignored/extra.dat"), "rogue").unwrap();
+
+        let after_tamper = snapshot_in_for_plan(&repo, Some(&plan)).unwrap();
+        let seal2 = reader_seal_in_for_plan(&repo, Some(&plan)).unwrap();
+        assert_ne!(seal1, seal2);
+        assert!(!only_generated_drift(
+            &plan,
+            &plan.tasks,
+            &base,
+            &after_tamper
+        ));
+
+        let changes = delta(&plan, &plan.tasks[0], &base, &after_tamper);
+        assert!(
+            changes
+                .iter()
+                .any(|c| c.path == "protected-assets/asset.bin" && c.class == "protected")
+        );
+        assert!(
+            changes
+                .iter()
+                .any(|c| c.path == "mixed-tracked/keep.txt" && c.class == "unexpected")
+        );
+        assert!(changes.iter().any(|c| c.path == "research-notes/notes.txt"
+            && c.op == "delete"
+            && c.class == "unexpected"));
+        assert!(
+            changes
+                .iter()
+                .any(|c| c.path == "large-ignored" && c.op == "modify" && c.class == "unexpected")
+        );
+
+        let _ = fs::remove_dir_all(&repo);
     }
 }
