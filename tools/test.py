@@ -113,7 +113,27 @@ def invoke_cargo(args: Sequence[str]) -> None:
     run_cmd(["cargo", *args], env=env)
 
 
-def warn_if_build_caches_large(threshold_gib: float = 12.0) -> None:
+def maybe_sweep_build_caches(
+    *,
+    repo_root: Path = REPO_ROOT,
+    threshold_gib: float | None = None,
+    env: dict[str, str] | None = None,
+    sweep_exe: str | None = None,
+    runner=subprocess.run,
+) -> bool:
+    """Check total Cargo build-cache size; auto-sweep stale artifacts locally when oversized.
+
+    Returns True if an auto-sweep was invoked, False otherwise. Never fails a passing
+    test run on transient lock errors or missing optional tools.
+    """
+    proc_env = os.environ if env is None else env
+    if threshold_gib is None:
+        raw_thresh = proc_env.get("MODELRELAY_CACHE_WARN_GIB", "12")
+        try:
+            threshold_gib = max(0.0, float(raw_thresh))
+        except ValueError:
+            threshold_gib = 12.0
+
     cache_dirs = (
         "target",
         "local/lmstudio-plugin",
@@ -127,7 +147,7 @@ def warn_if_build_caches_large(threshold_gib: float = 12.0) -> None:
     )
     total = 0
     for rel in cache_dirs:
-        root = REPO_ROOT / rel
+        root = repo_root / rel
         if not root.exists() or root.is_symlink():
             continue
         stack = [root]
@@ -148,12 +168,43 @@ def warn_if_build_caches_large(threshold_gib: float = 12.0) -> None:
             except OSError:
                 pass
     gib = total / (1024 ** 3)
-    if gib >= threshold_gib:
+    if gib < threshold_gib:
+        return False
+
+    in_ci = bool(proc_env.get("CI"))
+    auto_disabled = proc_env.get("MODELRELAY_AUTO_SWEEP") == "0"
+    exe = sweep_exe if sweep_exe is not None else shutil.which("cargo-sweep")
+
+    if in_ci or auto_disabled or not exe:
+        hint = (
+            "run 'python -B tools/clean.py --sweep' (or '--debug' / '--all') to reclaim space"
+            if exe
+            else "install cargo-sweep (`cargo install cargo-sweep`) for auto-sweep, "
+            "or run 'python -B tools/clean.py --debug' / '--all'"
+        )
         print(
-            f"=== [disk] Cargo build caches are {gib:.1f} GiB — "
-            "run 'python -B tools/clean.py --sweep' (or '--debug' / '--all') to reclaim space ===",
+            f"=== [disk] Cargo build caches are {gib:.1f} GiB — {hint} ===",
             flush=True,
         )
+        return False
+
+    print(
+        f"=== [disk] Cargo build caches are {gib:.1f} GiB (>= {threshold_gib:.1f} GiB); "
+        "auto-sweeping stale artifacts via cargo-sweep ===",
+        flush=True,
+    )
+    proc = runner(
+        [sys.executable, "-B", "tools/clean.py", "--sweep", "--days", "14", "--installed"],
+        cwd=repo_root,
+        check=False,
+    )
+    if proc.returncode != 0:
+        print(
+            f"=== [disk] auto-sweep exited {proc.returncode}; "
+            "run 'python -B tools/clean.py --sweep' manually if needed ===",
+            flush=True,
+        )
+    return True
 
 
 def invoke_python_suite(script: str, extra_args: Sequence[str] = ()) -> None:
@@ -317,7 +368,7 @@ def main(argv: List[str] | None = None) -> int:
         invoke_python_suite("tests/desktop/operator_deadlines.py")
         invoke_python_suite("tests/desktop/concurrency.py")
 
-    warn_if_build_caches_large()
+    maybe_sweep_build_caches()
     return 0
 
 

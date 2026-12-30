@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -12,15 +13,16 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
-def load_clean_module():
-    spec = importlib.util.spec_from_file_location("modelrelay_clean", REPO_ROOT / "tools" / "clean.py")
+def load_module(name: str, rel_path: str):
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / rel_path)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-CLEAN = load_clean_module()
+CLEAN = load_module("modelrelay_clean", "tools/clean.py")
+TEST_RUNNER = load_module("modelrelay_test_runner", "tools/test.py")
 
 
 def seed_fake_repo(root: Path) -> None:
@@ -131,6 +133,88 @@ class CleanToolTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("cargo install cargo-sweep", err.getvalue())
             self.assertTrue((root / "target/debug/modelrelay.pdb").is_file())
+
+    def test_auto_sweep_triggers_only_locally_above_threshold_with_cargo_sweep(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            seed_fake_repo(root)
+            calls = []
+
+            def fake_runner(cmd, *, cwd, check):
+                calls.append((cmd, cwd, check))
+                return subprocess.CompletedProcess(cmd, 0)
+
+            # Below threshold -> silent no-op.
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                ran = TEST_RUNNER.maybe_sweep_build_caches(
+                    repo_root=root,
+                    threshold_gib=12.0,
+                    env={},
+                    sweep_exe="/usr/bin/cargo-sweep",
+                    runner=fake_runner,
+                )
+            self.assertFalse(ran)
+            self.assertEqual(calls, [])
+            self.assertEqual(buf.getvalue(), "")
+
+            # Above threshold on CI -> warn only, no sweep.
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                ran = TEST_RUNNER.maybe_sweep_build_caches(
+                    repo_root=root,
+                    threshold_gib=0.0,
+                    env={"CI": "true"},
+                    sweep_exe="/usr/bin/cargo-sweep",
+                    runner=fake_runner,
+                )
+            self.assertFalse(ran)
+            self.assertEqual(calls, [])
+            self.assertIn("tools/clean.py --sweep", buf.getvalue())
+
+            # Above threshold with MODELRELAY_AUTO_SWEEP=0 -> warn only, no sweep.
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                ran = TEST_RUNNER.maybe_sweep_build_caches(
+                    repo_root=root,
+                    threshold_gib=0.0,
+                    env={"MODELRELAY_AUTO_SWEEP": "0"},
+                    sweep_exe="/usr/bin/cargo-sweep",
+                    runner=fake_runner,
+                )
+            self.assertFalse(ran)
+            self.assertEqual(calls, [])
+
+            # Above threshold without cargo-sweep -> actionable install hint, no sweep.
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                ran = TEST_RUNNER.maybe_sweep_build_caches(
+                    repo_root=root,
+                    threshold_gib=0.0,
+                    env={},
+                    sweep_exe="",
+                    runner=fake_runner,
+                )
+            self.assertFalse(ran)
+            self.assertEqual(calls, [])
+            self.assertIn("cargo install cargo-sweep", buf.getvalue())
+
+            # Above threshold locally with cargo-sweep -> invokes clean.py --sweep --days 14 --installed.
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                ran = TEST_RUNNER.maybe_sweep_build_caches(
+                    repo_root=root,
+                    threshold_gib=0.0,
+                    env={},
+                    sweep_exe="/usr/bin/cargo-sweep",
+                    runner=fake_runner,
+                )
+            self.assertTrue(ran)
+            self.assertEqual(len(calls), 1)
+            cmd, cwd, check = calls[0]
+            self.assertEqual(cmd[-5:], ["tools/clean.py", "--sweep", "--days", "14", "--installed"])
+            self.assertEqual(cwd, root)
+            self.assertFalse(check)
 
 
 if __name__ == "__main__":
