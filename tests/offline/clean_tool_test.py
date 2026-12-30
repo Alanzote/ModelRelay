@@ -134,6 +134,33 @@ class CleanToolTests(unittest.TestCase):
             self.assertIn("cargo install cargo-sweep", err.getvalue())
             self.assertTrue((root / "target/debug/modelrelay.pdb").is_file())
 
+    def test_sweep_runs_installed_and_time_as_separate_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (root / "target/debug").mkdir(parents=True, exist_ok=True)
+            calls = []
+
+            def fake_runner(cmd, *, cwd, env, check):
+                calls.append((cmd, cwd, env["CARGO_TARGET_DIR"], check))
+                return subprocess.CompletedProcess(cmd, 0)
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = CLEAN.run_sweep(
+                    repo_root=root,
+                    days=14,
+                    installed=True,
+                    dry_run=True,
+                    sweep_exe="cargo-sweep",
+                    runner=fake_runner,
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0][0], ["cargo-sweep", "sweep", "--installed", "--dry-run"])
+            self.assertEqual(calls[1][0], ["cargo-sweep", "sweep", "--time", "14", "--dry-run"])
+            self.assertEqual(calls[0][2], str((root / "target").resolve()))
+
     def test_auto_sweep_triggers_only_locally_above_threshold_with_cargo_sweep(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

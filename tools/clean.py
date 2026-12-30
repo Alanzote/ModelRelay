@@ -146,6 +146,7 @@ def run_sweep(
     installed: bool,
     dry_run: bool,
     sweep_exe: str | None = None,
+    runner=subprocess.run,
 ) -> int:
     exe = sweep_exe if sweep_exe is not None else shutil.which("cargo-sweep")
     if not exe:
@@ -160,17 +161,19 @@ def run_sweep(
         )
         return 1
 
-    sweep_flags: List[str] = []
+    # cargo-sweep's CLI makes `--installed` and `--time <DAYS>` mutually exclusive,
+    # so run them as separate passes when both are requested.
+    passes: List[List[str]] = []
     if installed:
-        sweep_flags.append("--installed")
+        passes.append(["--installed"])
     if days is not None:
         if days < 0:
             raise SystemExit("--days must be >= 0")
-        sweep_flags.extend(["--time", str(days)])
-    if not sweep_flags:
-        sweep_flags.extend(["--time", "14"])
+        passes.append(["--time", str(days)])
+    if not passes:
+        passes.append(["--time", "14"])
     if dry_run:
-        sweep_flags.append("--dry-run")
+        passes = [[*p, "--dry-run"] for p in passes]
 
     ran = 0
     for manifest_rel, target_rel in all_cache_pairs():
@@ -182,13 +185,14 @@ def run_sweep(
         manifest_dir = (repo_root / manifest_rel).parent
         env: Dict[str, str] = dict(os.environ)
         env["CARGO_TARGET_DIR"] = str(target_path.resolve())
-        cmd = [exe, "sweep", *sweep_flags]
         print(f"=== sweeping {target_rel} ({manifest_rel}) ===", flush=True)
-        proc = subprocess.run(cmd, cwd=manifest_dir, env=env, check=False)
-        if proc.returncode != 0:
-            raise SystemExit(
-                f"cargo-sweep failed on {target_rel} (exit {proc.returncode})"
-            )
+        for sweep_flags in passes:
+            cmd = [exe, "sweep", *sweep_flags]
+            proc = runner(cmd, cwd=manifest_dir, env=env, check=False)
+            if proc.returncode != 0:
+                raise SystemExit(
+                    f"cargo-sweep failed on {target_rel} (exit {proc.returncode})"
+                )
         ran += 1
 
     if ran == 0:
