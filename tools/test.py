@@ -57,6 +57,7 @@ PARALLEL_OFFLINE_SUITES: Tuple[str, ...] = (
     "tests/offline/native_routing.py",
     "tests/offline/cold_catalog.py",
     "tests/offline/migrate_agent_v3_store_test.py",
+    "tests/offline/version_changelog_test.py",
     "tests/offline/diagnostics.py",
     "tests/offline/autostart_cli.py",
     "tests/offline/http_cancel.py",

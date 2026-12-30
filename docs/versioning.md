@@ -43,7 +43,8 @@ Untagged builds compute SemVer 2.0.0 build metadata at compile time (`crates/mod
 
 - **Core tags:** `vX.Y.Z` (e.g. `v0.1.0`)
 - **Independent plugin tags:** `plugin/<id>/vX.Y.Z` (e.g. `plugin/lmstudio/v0.1.0`, `plugin/opencode/v0.1.0`, `plugin/t3-code/v0.1.0`)
-- Tags are cut only when preparing public/external release packages; `CHANGELOG.md` tracks user-facing changes while `STATUS.md` and `DECISIONS.md` record verification evidence and architecture decisions.
+- Tags are cut only when preparing public/external release packages; user-facing PRs add fragment files under [`docs/changelog.d/`](changelog.d/README.md) (never editing `CHANGELOG.md` directly on feature/fix PRs), while `STATUS.md` records releases, live qualifications, and milestone sign-offs and `DECISIONS.md` records architecture decisions.
+- On every release cut, run `python -B tools/version.py changelog <version>` to roll all fragments into `CHANGELOG.md` and delete the consumed files from `docs/changelog.d/` (`tools/package_release.py` fails closed if unconsumed fragments remain).
 
 ## 5. Tooling & automated drift checks
 
@@ -51,12 +52,16 @@ Untagged builds compute SemVer 2.0.0 build metadata at compile time (`crates/mod
 # Inspect current workspace, SDK, and plugin versions
 python -B tools/version.py show
 
-# Enforce all workspace, plugin manifest, and legacy-identifier invariants (also run by tools/test.py)
+# Enforce all workspace, plugin manifest, legacy-identifier, and docs/changelog.d/ invariants (also run by tools/test.py)
 python -B tools/version.py check
 
 # Bump workspace or an individual plugin cleanly
 python -B tools/version.py set 0.2.0 --target workspace
 python -B tools/version.py set 0.2.0 --target lmstudio
+
+# Preview or roll up docs/changelog.d/ fragments into CHANGELOG.md and delete consumed fragments
+python -B tools/version.py changelog 0.2.0 --dry-run
+python -B tools/version.py changelog 0.2.0
 
 # Verify Windows PE VERSIONINFO & icons across CLI, tray, and first-party plugins (Windows)
 ./tests/offline/windows_resources.ps1

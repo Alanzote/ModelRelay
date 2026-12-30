@@ -15,5 +15,5 @@
 - [ ] No vendor/model/platform hardcoding added to generic core, ops, CLI, or UI crates
 - [ ] No GUI/tray dependencies added to `modelrelay-cli`
 - [ ] No prompts, responses, tool arguments, permits, or credentials written to logs or diagnostics
-- [ ] Relevant living docs under `docs/` and `CHANGELOG.md` updated (if user-visible)
+- [ ] Relevant living docs under `docs/` and a `docs/changelog.d/<slug>.<category>.md` fragment added (if user-visible; do not edit `CHANGELOG.md` directly)
 - [ ] Contributions are submitted under the dual `MIT OR Apache-2.0` license

@@ -28,7 +28,7 @@ When delegating bounded work to subagents:
 
 - Give each agent an objective, exclusions, permitted files, acceptance criteria, required checks, and a concise reporting format. Share only relevant context and keep write scopes disjoint when work overlaps.
 - Keep independent acceptance tests outside the implementer's write scope. Review the integrated diff and independently verify the relevant gates. Preserve user edits.
-- Update [STATUS.md](STATUS.md) when verification evidence changes, [DECISIONS.md](DECISIONS.md) when architectural choices change, and [CHANGELOG.md](CHANGELOG.md) for user-visible changes. Preserve historical reports as dated evidence.
+- For user-visible feature/fix PRs, add a fragment file under `docs/changelog.d/<slug>.<added|changed|fixed|deprecated|removed|security>.md` instead of editing [CHANGELOG.md](CHANGELOG.md) directly, and record routine PR verification in the PR description and CI. Reserve [STATUS.md](STATUS.md) for releases, live hardware/GPU qualifications, and major milestone sign-offs (preserving historical dated evidence), update [DECISIONS.md](DECISIONS.md) when architectural choices change, and roll up + clean `docs/changelog.d/` on every release via `python -B tools/version.py changelog <version>`.
 
 ## Engineering defaults
 

@@ -17,10 +17,13 @@ Examples:
     python -B tools/version.py check
     python -B tools/version.py set 0.2.0 --target workspace
     python -B tools/version.py set 0.2.0 --target lmstudio
+    python -B tools/version.py changelog 0.2.0 --dry-run
+    python -B tools/version.py changelog 0.2.0
 """
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import re
 import subprocess
@@ -29,6 +32,23 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+CHANGELOG_CATEGORIES: Tuple[Tuple[str, str], ...] = (
+    ("added", "Added"),
+    ("changed", "Changed"),
+    ("deprecated", "Deprecated"),
+    ("removed", "Removed"),
+    ("fixed", "Fixed"),
+    ("security", "Security"),
+)
+CHANGELOG_CATEGORY_MAP: Dict[str, str] = dict(CHANGELOG_CATEGORIES)
+CHANGELOG_HEADING_TO_KEY: Dict[str, str] = {
+    heading.lower(): key for key, heading in CHANGELOG_CATEGORIES
+}
+FRAGMENT_NAME_RE = re.compile(
+    r"^[a-z0-9][a-z0-9._-]*\.(added|changed|deprecated|removed|fixed|security)\.md$"
+)
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 SEMVER_RE = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
@@ -149,7 +169,7 @@ def cmd_set(new_version: str, target: str) -> int:
                 print(f"updated:   {rel} -> {new_version}")
         print(
             "Next: refresh Cargo.lock offline with 'cargo check --offline --workspace' "
-            "and update CHANGELOG.md."
+            f"and roll up docs/changelog.d/ with 'python -B tools/version.py changelog {new_version}'."
         )
         return 0
 
@@ -183,10 +203,199 @@ def cmd_set(new_version: str, target: str) -> int:
     return 0
 
 
-def cmd_check() -> int:
+def normalize_fragment_text(raw: str) -> str:
+    text = raw.replace("\r\n", "\n").strip()
+    if not text:
+        return ""
+    lines = text.splitlines()
+    first = lines[0].lstrip()
+    if not (first.startswith("- ") or first.startswith("* ")):
+        lines[0] = f"- {first}"
+    return "\n".join(line.rstrip() for line in lines)
+
+
+def list_changelog_fragments(
+    repo_root: Path = REPO_ROOT,
+) -> Tuple[List[Tuple[Path, str, str]], List[str]]:
+    """Inspect docs/changelog.d/ and return `(valid_fragments, validation_errors)`.
+
+    Each valid fragment is `(path, category_key, normalized_bullet_text)`.
+    `README.md` is the directory anchor and is always ignored.
+    """
+    fragments_dir = repo_root / "docs" / "changelog.d"
+    if not fragments_dir.exists():
+        return [], []
+
+    fragments: List[Tuple[Path, str, str]] = []
     errors: List[str] = []
-    workspace_version = read_cargo_version("Cargo.toml")
-    sdk_version = read_cargo_version("crates/modelrelay-plugin-sdk/Cargo.toml")
+    for entry in sorted(fragments_dir.iterdir(), key=lambda p: p.name.lower()):
+        if entry.name == "README.md":
+            continue
+        rel = entry.relative_to(repo_root).as_posix()
+        if not entry.is_file():
+            errors.append(f"Unexpected non-file entry in docs/changelog.d/: {rel}")
+            continue
+        match = FRAGMENT_NAME_RE.match(entry.name)
+        if not match:
+            errors.append(
+                f"Invalid changelog fragment filename '{rel}': expected "
+                "<slug>.<added|changed|deprecated|removed|fixed|security>.md"
+            )
+            continue
+        try:
+            raw = entry.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            errors.append(f"Changelog fragment '{rel}' is not valid UTF-8")
+            continue
+        normalized = normalize_fragment_text(raw)
+        if not normalized:
+            errors.append(f"Changelog fragment '{rel}' is empty")
+            continue
+        fragments.append((entry, match.group(1), normalized))
+    return fragments, errors
+
+
+def parse_unreleased_bullets(unreleased_body: str) -> Dict[str, List[str]]:
+    grouped: Dict[str, List[str]] = {key: [] for key, _ in CHANGELOG_CATEGORIES}
+    current_key: str | None = None
+    current_bullet: List[str] = []
+
+    def flush() -> None:
+        nonlocal current_bullet
+        if current_key is not None and current_bullet:
+            grouped[current_key].append("\n".join(current_bullet).rstrip())
+        current_bullet = []
+
+    for raw_line in unreleased_body.replace("\r\n", "\n").splitlines():
+        heading_match = re.match(r"^###\s+([A-Za-z]+)\s*$", raw_line)
+        if heading_match:
+            flush()
+            key = CHANGELOG_HEADING_TO_KEY.get(heading_match.group(1).lower())
+            if key is None:
+                raise ValueError(
+                    f"Unsupported subsection '### {heading_match.group(1)}' under ## [Unreleased]"
+                )
+            current_key = key
+            continue
+        if raw_line.startswith("- ") or raw_line.startswith("* "):
+            if current_key is None:
+                raise ValueError(
+                    "Found bullet under ## [Unreleased] before any ### <Category> heading"
+                )
+            flush()
+            current_bullet = [raw_line.rstrip()]
+        elif current_bullet and (raw_line.startswith("  ") or raw_line == ""):
+            if raw_line != "":
+                current_bullet.append(raw_line.rstrip())
+        elif raw_line.strip():
+            raise ValueError(
+                f"Unexpected non-bullet content under ## [Unreleased]: {raw_line.strip()}"
+            )
+    flush()
+    return grouped
+
+
+def cmd_changelog(
+    new_version: str,
+    release_date: str | None = None,
+    summary: str | None = None,
+    dry_run: bool = False,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    assert_semver(new_version, "changelog")
+    date_str = release_date or datetime.date.today().isoformat()
+    if not ISO_DATE_RE.match(date_str):
+        raise ValueError(f"Invalid --date '{date_str}': expected YYYY-MM-DD")
+
+    changelog_path = repo_root / "CHANGELOG.md"
+    if not changelog_path.is_file():
+        print(f"ERROR: Missing {changelog_path}", file=sys.stderr)
+        return 1
+
+    raw = changelog_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    if re.search(rf"(?m)^##\s+\[{re.escape(new_version)}\](?:\s|$)", raw):
+        print(
+            f"ERROR: CHANGELOG.md already contains a '## [{new_version}]' section.",
+            file=sys.stderr,
+        )
+        return 1
+
+    unreleased_match = re.search(
+        r"(?ms)(^##\s+\[Unreleased\]\s*\n)(.*?)(?=^##\s+\[|\Z)",
+        raw,
+    )
+    if not unreleased_match:
+        print("ERROR: CHANGELOG.md is missing a '## [Unreleased]' section.", file=sys.stderr)
+        return 1
+
+    fragments, errors = list_changelog_fragments(repo_root)
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        return 1
+
+    grouped = parse_unreleased_bullets(unreleased_match.group(2))
+    for _, category, bullet in fragments:
+        grouped[category].append(bullet)
+
+    total_bullets = sum(len(items) for items in grouped.values())
+    if total_bullets == 0:
+        print(
+            "ERROR: No changelog fragments found in docs/changelog.d/ and no entries under ## [Unreleased].",
+            file=sys.stderr,
+        )
+        return 1
+
+    section_lines: List[str] = [f"## [{new_version}] — {date_str}"]
+    if summary and summary.strip():
+        section_lines.append("")
+        section_lines.append(summary.strip())
+    for key, heading in CHANGELOG_CATEGORIES:
+        items = grouped[key]
+        if not items:
+            continue
+        section_lines.append("")
+        section_lines.append(f"### {heading}")
+        section_lines.extend(items)
+    rendered_section = "\n".join(section_lines)
+
+    if dry_run:
+        print(rendered_section)
+        if fragments:
+            print("\nFragments to remove on apply:")
+            for frag_path, _, _ in fragments:
+                print(f"  - {frag_path.relative_to(repo_root).as_posix()}")
+        else:
+            print("\nFragments to remove on apply: (none — rolled up existing [Unreleased] entries)")
+        return 0
+
+    replacement = f"## [Unreleased]\n\n{rendered_section}\n\n"
+    updated = (
+        raw[: unreleased_match.start()]
+        + replacement
+        + raw[unreleased_match.end() :].lstrip("\n")
+    )
+    changelog_path.write_bytes(updated.encode("utf-8"))
+
+    for frag_path, _, _ in fragments:
+        frag_path.unlink()
+
+    print(
+        f"Updated CHANGELOG.md with ## [{new_version}] — {date_str} "
+        f"({total_bullets} entry/entries; removed {len(fragments)} fragment file(s) from docs/changelog.d/)."
+    )
+    return 0
+
+
+def cmd_check(repo_root: Path = REPO_ROOT) -> int:
+    errors: List[str] = []
+    workspace_version = read_cargo_version("Cargo.toml") if repo_root == REPO_ROOT else re.search(
+        CARGO_VERSION_RE, (repo_root / "Cargo.toml").read_text(encoding="utf-8")
+    ).group(1)
+    sdk_version = read_cargo_version("crates/modelrelay-plugin-sdk/Cargo.toml") if repo_root == REPO_ROOT else re.search(
+        CARGO_VERSION_RE,
+        (repo_root / "crates/modelrelay-plugin-sdk/Cargo.toml").read_text(encoding="utf-8"),
+    ).group(1)
 
     for val, ctx in (
         (workspace_version, "Cargo.toml"),
@@ -203,7 +412,7 @@ def cmd_check() -> int:
             f"!= root workspace version ({workspace_version})"
         )
 
-    crates_dir = REPO_ROOT / "crates"
+    crates_dir = repo_root / "crates"
     for entry in sorted(crates_dir.iterdir()):
         if not entry.is_dir() or entry.name == "modelrelay-plugin-sdk":
             continue
@@ -213,13 +422,17 @@ def cmd_check() -> int:
             errors.append(f"crates/{entry.name}/Cargo.toml must inherit version.workspace = true")
 
     for plugin_id, (cargo_rel, manifests) in PLUGINS.items():
-        cargo_ver = read_cargo_version(cargo_rel)
+        cargo_match = CARGO_VERSION_RE.search((repo_root / cargo_rel).read_text(encoding="utf-8"))
+        if not cargo_match:
+            errors.append(f"Missing package version in {cargo_rel}")
+            continue
+        cargo_ver = cargo_match.group(1)
         try:
             assert_semver(cargo_ver, cargo_rel)
         except ValueError as exc:
             errors.append(str(exc))
         for m_rel in manifests:
-            m_json = json.loads((REPO_ROOT / m_rel).read_text(encoding="utf-8"))
+            m_json = json.loads((repo_root / m_rel).read_text(encoding="utf-8"))
             ver = m_json.get("version")
             if not ver or not isinstance(ver, str):
                 errors.append(f"{m_rel} is missing required 'version' field")
@@ -232,11 +445,13 @@ def cmd_check() -> int:
                     errors.append(str(exc))
 
     for root_name in ("crates", "plugins"):
-        root_dir = REPO_ROOT / root_name
+        root_dir = repo_root / root_name
+        if not root_dir.exists():
+            continue
         for path in sorted(root_dir.rglob("*")):
             if not path.is_file() or path.suffix not in (".rs", ".md", ".json"):
                 continue
-            rel = path.relative_to(REPO_ROOT)
+            rel = path.relative_to(repo_root)
             if any(part in ("target", "fixtures") for part in rel.parts):
                 continue
             try:
@@ -249,6 +464,9 @@ def cmd_check() -> int:
                         f"Legacy version identifier in {rel.as_posix()}:{lineno}: {line.strip()}"
                     )
 
+    fragments, frag_errors = list_changelog_fragments(repo_root)
+    errors.extend(frag_errors)
+
     if errors:
         for err in errors:
             print(f"ERROR: {err}", file=sys.stderr)
@@ -257,7 +475,8 @@ def cmd_check() -> int:
 
     print(
         f"Version consistency OK: workspace={workspace_version}, sdk={sdk_version}, "
-        f"plugins={len(PLUGINS)} verified, 0 legacy identifiers"
+        f"plugins={len(PLUGINS)} verified, 0 legacy identifiers, "
+        f"changelog_fragments={len(fragments)} verified"
     )
     return 0
 
@@ -268,7 +487,10 @@ def main(argv: List[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("show", help="Display workspace, SDK, and first-party plugin versions (default)")
-    sub.add_parser("check", help="Validate SemVer consistency and zero legacy identifiers")
+    sub.add_parser(
+        "check",
+        help="Validate SemVer consistency, zero legacy identifiers, and docs/changelog.d/ fragments",
+    )
     set_p = sub.add_parser("set", help="Bump workspace or plugin version")
     set_p.add_argument("version", help="New SemVer 2.0.0 version string")
     set_p.add_argument(
@@ -276,6 +498,18 @@ def main(argv: List[str] | None = None) -> int:
         choices=("workspace", "lmstudio", "opencode", "t3-code", "mock-backend"),
         default="workspace",
         help="Version target to update (default: workspace)",
+    )
+    cl_p = sub.add_parser(
+        "changelog",
+        help="Roll docs/changelog.d/ fragments (and [Unreleased] items) into CHANGELOG.md and delete consumed fragments",
+    )
+    cl_p.add_argument("version", help="Release SemVer 2.0.0 version (e.g. 0.1.2)")
+    cl_p.add_argument("--date", help="Release date in YYYY-MM-DD (default: today)")
+    cl_p.add_argument("--summary", help="Optional one-line release summary paragraph")
+    cl_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview the generated CHANGELOG section and fragments to delete without writing",
     )
 
     args = parser.parse_args(argv)
@@ -285,6 +519,13 @@ def main(argv: List[str] | None = None) -> int:
         return cmd_check()
     if args.command == "set":
         return cmd_set(args.version, args.target)
+    if args.command == "changelog":
+        return cmd_changelog(
+            args.version,
+            release_date=args.date,
+            summary=args.summary,
+            dry_run=args.dry_run,
+        )
     return 2
 
 

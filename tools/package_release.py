@@ -91,6 +91,23 @@ def read_workspace_version() -> str:
     return m.group(1)
 
 
+def assert_no_unconsumed_changelog_fragments(
+    version: str, repo_root: Path = REPO_ROOT
+) -> None:
+    fragments_dir = repo_root / "docs" / "changelog.d"
+    if not fragments_dir.exists():
+        return
+    leftover = sorted(
+        p.name for p in fragments_dir.iterdir() if p.name != "README.md"
+    )
+    if leftover:
+        joined = ", ".join(leftover)
+        raise SystemExit(
+            f"docs/changelog.d/ still contains {len(leftover)} unconsumed fragment(s) ({joined}); "
+            f"run 'python -B tools/version.py changelog {version}' to roll them into CHANGELOG.md and clean docs/changelog.d/ before packaging."
+        )
+
+
 def extract_changelog_section(version: str) -> str:
     raw = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     pattern = re.compile(
@@ -188,6 +205,7 @@ def package_release(
             f"Requested --version {version} does not match Cargo.toml workspace version {ws_ver}"
         )
 
+    assert_no_unconsumed_changelog_fragments(version)
     release_notes = extract_changelog_section(version)
 
     if not skip_build:
