@@ -58,6 +58,7 @@ Please preserve these core invariants in every pull request:
 3. Run `python -B tools/test.py` and confirm `git diff --check` is clean.
 4. Update relevant living documentation under `docs/` and add a concise fragment file under [`docs/changelog.d/`](docs/changelog.d/README.md) (`<slug>.<added|changed|fixed|deprecated|removed|security>.md`) for user-visible changes instead of editing [CHANGELOG.md](CHANGELOG.md) directly.
 5. Open a pull request describing the motivation, changes, and exact verification commands you ran (clearly distinguishing directly measured checks from anything not run).
+6. Once merged, same-repository PR branches are automatically deleted by [`.github/workflows/cleanup-merged-branch.yml`](.github/workflows/cleanup-merged-branch.yml) (unless another open PR targets the branch or new commits were pushed after merge); prune your local tracking refs with `git fetch --prune` and remove the merged local branch.
 
 ## Licensing of Contributions
 
