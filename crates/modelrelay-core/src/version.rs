@@ -2,8 +2,9 @@
 //!
 //! - `VERSION`: clean SemVer (`MAJOR.MINOR.PATCH`) from `[workspace.package].version`, used for
 //!   Windows PE resources and deterministic `SKILL.md` / `READY` headers.
-//! - `BUILD_VERSION`: SemVer 2.0.0 string with optional `+g<shortsha>[.dirty]` build metadata on
-//!   untagged commits, surfaced in CLI `--version`, Tray UI, status endpoints, logs, and diagnostics.
+//! - `BUILD_VERSION`: SemVer 2.0.0 string with `+dev` in debug builds (or `+g<shortsha>[.dirty]`
+//!   on untagged release builds / `MODELRELAY_BUILD_METADATA=git`), surfaced in CLI `--version`,
+//!   Tray UI, status endpoints, logs, and diagnostics.
 use serde::{Deserialize, Serialize};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

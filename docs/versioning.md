@@ -24,8 +24,9 @@ ModelRelay uses [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html)
 
 Untagged builds compute SemVer 2.0.0 build metadata at compile time (`crates/modelrelay-core/build.rs` and `crates/modelrelay-mcp/build.rs`):
 
-- Exact matching Git tag (`vX.Y.Z`) with a clean working tree -> **`X.Y.Z`**
-- Untagged commit or dirty tree -> **`X.Y.Z+g<shortsha>`** or **`X.Y.Z+g<shortsha>.dirty`**
+- Debug builds (`PROFILE=debug`, unless `MODELRELAY_BUILD_METADATA=git` is set) -> **`X.Y.Z+dev`** (avoids watching `.git/*` so routine commits and staging do not invalidate `modelrelay-core` and balloon `target/debug/`)
+- Release build on exact matching Git tag (`vX.Y.Z`) with a clean working tree -> **`X.Y.Z`**
+- Untagged release build or dirty tree (or debug with `MODELRELAY_BUILD_METADATA=git`) -> **`X.Y.Z+g<shortsha>`** or **`X.Y.Z+g<shortsha>.dirty`**
 - Outside a Git checkout or with `MODELRELAY_BUILD_METADATA=none` -> **`X.Y.Z`**
 
 | Surface | Format |
