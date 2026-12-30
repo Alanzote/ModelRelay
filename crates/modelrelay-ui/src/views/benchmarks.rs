@@ -209,7 +209,9 @@ pub fn render_benchmarks(
                 });
         });
 
-    // Centered viewport-responsive Promote modal (matches Settings / Projects modal pattern).
+    // Centered viewport-responsive modals (Plan Preview, Run Detail, and Promote).
+    render_plan_preview_modal(ctx, state, pal, actions);
+    render_run_detail_modal(ctx, state, pal, actions);
     render_promote_modal(ctx, state, pal, actions);
 }
 
@@ -253,7 +255,8 @@ fn render_benchmarks_footer(
                         )
                     } else {
                         (
-                            "Preflight blocked — review checklist above before starting.".into(),
+                            "Preflight blocked — review preflight checklist before starting."
+                                .into(),
                             pal.error,
                         )
                     }
@@ -314,8 +317,10 @@ fn render_benchmarks_footer(
                         .clicked()
                             && let Some(prev) = &state.benchmarks.preview
                         {
+                            let spec = prev.spec.clone();
+                            state.benchmarks.plan_modal_open = false;
                             actions.push(UiAction::Enqueue(WorkerCommand::StartBenchmark {
-                                spec: prev.spec.clone(),
+                                spec,
                                 goal: state.benchmarks.rank_goal,
                             }));
                         }
@@ -732,6 +737,7 @@ fn render_run_sweep(ui: &mut Ui, state: &mut AppState, pal: &Palette) {
                         state.benchmarks.engine = EngineMode::BackendLifecycle;
                     }
                     state.benchmarks.preview = None;
+                    state.benchmarks.plan_modal_open = false;
                 }
             }
         });
@@ -751,6 +757,7 @@ fn render_run_sweep(ui: &mut Ui, state: &mut AppState, pal: &Palette) {
                     {
                         state.benchmarks.engine = EngineMode::BackendLifecycle;
                         state.benchmarks.preview = None;
+                        state.benchmarks.plan_modal_open = false;
                     }
                     ui.add_enabled_ui(raw_available, |ui| {
                         if widgets::chip_tab(
@@ -763,6 +770,7 @@ fn render_run_sweep(ui: &mut Ui, state: &mut AppState, pal: &Palette) {
                         {
                             state.benchmarks.engine = EngineMode::RawEngine;
                             state.benchmarks.preview = None;
+                            state.benchmarks.plan_modal_open = false;
                         }
                     });
                 });
@@ -779,6 +787,7 @@ fn render_run_sweep(ui: &mut Ui, state: &mut AppState, pal: &Palette) {
                         if widgets::chip_tab(ui, lbl, state.benchmarks.suite == s, pal).clicked() {
                             state.benchmarks.suite = s;
                             state.benchmarks.preview = None;
+                            state.benchmarks.plan_modal_open = false;
                         }
                     }
                 });
@@ -812,11 +821,13 @@ fn render_run_sweep(ui: &mut Ui, state: &mut AppState, pal: &Palette) {
                                 if ui.selectable_label(false, "(all profiles)").clicked() {
                                     state.benchmarks.profiles_text.clear();
                                     state.benchmarks.preview = None;
+                                    state.benchmarks.plan_modal_open = false;
                                 }
                                 for p in &configured_profiles {
                                     if ui.selectable_label(false, p).clicked() {
                                         state.benchmarks.profiles_text = p.clone();
                                         state.benchmarks.preview = None;
+                                        state.benchmarks.plan_modal_open = false;
                                     }
                                 }
                             });
@@ -958,127 +969,6 @@ fn render_run_sweep(ui: &mut Ui, state: &mut AppState, pal: &Palette) {
             }
         }
     });
-
-    // 4. Plan Preview & Preflight Checklist Card.
-    if let Some(prev) = &state.benchmarks.preview {
-        ui.add_space(12.0);
-        widgets::card(ui, pal, |ui| {
-            widgets::header_row(ui, |ui| {
-                ui.label(
-                    RichText::new("Plan Preview & Preflight Checklist")
-                        .color(pal.text_primary)
-                        .strong()
-                        .size(14.5),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (lbl, col) = if prev.preflight.ok {
-                        ("Preflight OK", pal.running)
-                    } else {
-                        ("Blocked", pal.error)
-                    };
-                    widgets::status_pill(ui, lbl, col, false, pal);
-                });
-            });
-            ui.label(
-                RichText::new(format!(
-                    "{} candidate(s) · {} estimated trial(s) · plan digest {}",
-                    prev.plan.candidates.len(),
-                    prev.plan.estimated_trials,
-                    &prev.plan.plan_sha256[..16.min(prev.plan.plan_sha256.len())]
-                ))
-                .monospace()
-                .color(pal.text_muted)
-                .size(11.5),
-            );
-            ui.add_space(8.0);
-            for chk in &prev.preflight.checks {
-                ui.horizontal(|ui| {
-                    widgets::status_pill(
-                        ui,
-                        if chk.ok { "OK" } else { "FAIL" },
-                        if chk.ok { pal.running } else { pal.error },
-                        false,
-                        pal,
-                    );
-                    ui.label(
-                        RichText::new(&chk.detail)
-                            .color(if chk.ok {
-                                pal.text_secondary
-                            } else {
-                                pal.error
-                            })
-                            .size(12.0),
-                    );
-                });
-                ui.add_space(3.0);
-            }
-
-            ui.add_space(8.0);
-            widgets::table_frame(ui, pal, |ui, full_w| {
-                let weights = [0.12, 0.44, 0.16, 0.10, 0.18];
-                widgets::table_row_frame(ui, full_w, true, false, pal, |ui, inner_w| {
-                    let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
-                    for (idx, h) in ["ID", "Candidate", "Context", "Slots", "Runtime"]
-                        .iter()
-                        .enumerate()
-                    {
-                        widgets::table_cell(ui, cols[idx], |ui| {
-                            ui.label(RichText::new(*h).color(pal.text_muted).strong().size(11.5));
-                        });
-                    }
-                });
-                for (i, c) in prev.plan.candidates.iter().take(12).enumerate() {
-                    widgets::table_row_frame(ui, full_w, false, i % 2 == 1, pal, |ui, inner_w| {
-                        let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
-                        widgets::table_cell_center(ui, cols[0], |ui| {
-                            ui.label(
-                                RichText::new(&c.id)
-                                    .monospace()
-                                    .color(pal.text_muted)
-                                    .size(11.5),
-                            );
-                        });
-                        widgets::table_cell_center(ui, cols[1], |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&c.label)
-                                        .monospace()
-                                        .color(pal.text_primary)
-                                        .size(11.5),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&c.label);
-                        });
-                        widgets::table_cell_center(ui, cols[2], |ui| {
-                            ui.label(
-                                RichText::new(c.context.to_string())
-                                    .monospace()
-                                    .color(pal.text_secondary)
-                                    .size(11.5),
-                            );
-                        });
-                        widgets::table_cell_center(ui, cols[3], |ui| {
-                            ui.label(
-                                RichText::new(c.max_parallel.to_string())
-                                    .monospace()
-                                    .color(pal.text_secondary)
-                                    .size(11.5),
-                            );
-                        });
-                        widgets::table_cell_center(ui, cols[4], |ui| {
-                            ui.label(
-                                RichText::new(c.runtime_id.as_deref().unwrap_or("lifecycle"))
-                                    .monospace()
-                                    .color(pal.text_muted)
-                                    .size(11.5),
-                            );
-                        });
-                    });
-                }
-            });
-        });
-    }
 }
 
 fn render_history_compare(
@@ -1141,7 +1031,7 @@ fn render_history_compare(
                         i % 2 == 1 || selected,
                         pal,
                         |ui, inner_w| {
-                            let cols = widgets::table_column_widths(inner_w, 10.0, &weights);
+                            let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
                             widgets::table_cell_center(ui, cols[0], |ui| {
                                 let label = if run.baseline_names.is_empty() {
                                     run.run_id.clone()
@@ -1228,6 +1118,15 @@ fn render_history_compare(
                                 .clicked()
                                 {
                                     state.benchmarks.selected_run_id = Some(run.run_id.clone());
+                                    if state
+                                        .benchmarks
+                                        .selected_summary
+                                        .as_ref()
+                                        .is_some_and(|s| s.run_id == run.run_id)
+                                    {
+                                        state.benchmarks.detail_modal_open = true;
+                                        state.benchmarks.promote_preview = None;
+                                    }
                                     actions.push(UiAction::Enqueue(
                                         WorkerCommand::LoadBenchmarkSummary {
                                             path: run.path.clone(),
@@ -1242,264 +1141,7 @@ fn render_history_compare(
         }
     });
 
-    // 2. Selected Run Detail & Ranked Candidates Table
-    if let Some(mut summary) = state.benchmarks.selected_summary.clone() {
-        classify_and_rank(
-            &mut summary.candidates,
-            &SpillPolicy::default(),
-            state.benchmarks.rank_goal,
-        );
-        ui.add_space(12.0);
-        widgets::card(ui, pal, |ui| {
-            widgets::header_row(ui, |ui| {
-                ui.label(
-                    RichText::new(format!("Run {}", summary.run_id))
-                        .color(pal.text_primary)
-                        .strong()
-                        .size(14.5),
-                );
-                ui.add_space(6.0);
-                widgets::status_pill(
-                    ui,
-                    &format!("{:?} · {:.1}s", summary.mode, summary.duration_s),
-                    pal.accent,
-                    false,
-                    pal,
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::action_button_sized(
-                        ui,
-                        Icon::Plus,
-                        "Tag Baseline",
-                        ButtonTone::Default,
-                        !state.benchmarks.baseline_name_input.trim().is_empty(),
-                        None,
-                        26.0,
-                        pal,
-                    )
-                    .clicked()
-                    {
-                        actions.push(UiAction::Enqueue(WorkerCommand::SetBenchmarkBaseline {
-                            name: state.benchmarks.baseline_name_input.trim().to_owned(),
-                            run_ref: summary.run_id.clone(),
-                        }));
-                    }
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.benchmarks.baseline_name_input)
-                            .desired_width(130.0)
-                            .hint_text("baseline-name"),
-                    );
-                });
-            });
-
-            if !summary.candidates.is_empty() {
-                ui.add_space(8.0);
-                widgets::field_label(ui, "RANKING OBJECTIVE", pal);
-                ui.horizontal_wrapped(|ui| {
-                    for (g, lbl) in [
-                        (RankGoal::Balanced, "Balanced"),
-                        (RankGoal::WallThroughput, "Wall Throughput"),
-                        (RankGoal::Decode, "Decode"),
-                        (RankGoal::Prefill, "Prefill"),
-                        (RankGoal::LoadTime, "Load Time"),
-                    ] {
-                        if widgets::chip_tab(ui, lbl, state.benchmarks.rank_goal == g, pal)
-                            .clicked()
-                        {
-                            state.benchmarks.rank_goal = g;
-                        }
-                    }
-                });
-                ui.add_space(8.0);
-
-                widgets::table_frame(ui, pal, |ui, full_w| {
-                    let weights = [0.24, 0.13, 0.08, 0.09, 0.09, 0.09, 0.10, 0.18];
-                    widgets::table_row_frame(ui, full_w, true, false, pal, |ui, inner_w| {
-                        let cols = widgets::table_column_widths(inner_w, 8.0, &weights);
-                        for (idx, (h, tip)) in [
-                            ("Candidate", "Candidate configuration label"),
-                            ("Status", "Spill & stability classification"),
-                            ("Load", "Model load time in seconds"),
-                            ("Prefill", "Median prompt prefill tokens/s"),
-                            ("Decode", "Median decode tokens/s"),
-                            ("Wall", "Median output tokens per wall second"),
-                            ("Free", "Minimum free VRAM in MiB"),
-                            ("Action", "Preview & promote winning candidate"),
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
-                            widgets::table_cell(ui, cols[idx], |ui| {
-                                ui.label(
-                                    RichText::new(*h).color(pal.text_muted).strong().size(11.5),
-                                )
-                                .on_hover_text(*tip);
-                            });
-                        }
-                    });
-                    for (i, c) in summary.candidates.iter().enumerate() {
-                        widgets::table_row_frame(
-                            ui,
-                            full_w,
-                            false,
-                            i % 2 == 1,
-                            pal,
-                            |ui, inner_w| {
-                                let cols = widgets::table_column_widths(inner_w, 8.0, &weights);
-                                let fmt = |v: Option<f64>| {
-                                    v.map(|n| format!("{n:.1}")).unwrap_or_else(|| "—".into())
-                                };
-                                widgets::table_cell_center(ui, cols[0], |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&c.label)
-                                                .monospace()
-                                                .color(pal.text_primary)
-                                                .size(11.0),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(
-                                        if c.status_reasons.is_empty() {
-                                            c.label.clone()
-                                        } else {
-                                            format!("{}\n{}", c.label, c.status_reasons.join("; "))
-                                        },
-                                    );
-                                });
-                                widgets::table_cell_center(ui, cols[1], |ui| {
-                                    let (st_lbl, st_col) = match c.status {
-                                        CandidateStatus::Pass => ("Pass", pal.running),
-                                        CandidateStatus::SpillRisk => ("Spill Risk", pal.busy),
-                                        CandidateStatus::Failed => ("Failed", pal.error),
-                                    };
-                                    widgets::status_pill(ui, st_lbl, st_col, false, pal);
-                                });
-                                widgets::table_cell_center(ui, cols[2], |ui| {
-                                    ui.label(
-                                        RichText::new(fmt(c.load_ms.map(|m| m as f64 / 1000.0)))
-                                            .monospace()
-                                            .color(pal.text_secondary)
-                                            .size(11.5),
-                                    );
-                                });
-                                widgets::table_cell_center(ui, cols[3], |ui| {
-                                    ui.label(
-                                        RichText::new(fmt(c.median_prefill_tps))
-                                            .monospace()
-                                            .color(pal.text_secondary)
-                                            .size(11.5),
-                                    );
-                                });
-                                widgets::table_cell_center(ui, cols[4], |ui| {
-                                    ui.label(
-                                        RichText::new(fmt(c.median_decode_tps))
-                                            .monospace()
-                                            .color(pal.text_primary)
-                                            .size(11.5),
-                                    );
-                                });
-                                widgets::table_cell_center(ui, cols[5], |ui| {
-                                    ui.label(
-                                        RichText::new(fmt(c.median_output_per_wall_s))
-                                            .monospace()
-                                            .color(pal.text_secondary)
-                                            .size(11.5),
-                                    );
-                                });
-                                widgets::table_cell_center(ui, cols[6], |ui| {
-                                    ui.label(
-                                        RichText::new(fmt(c.hardware.min_free_vram_mib))
-                                            .monospace()
-                                            .color(pal.text_secondary)
-                                            .size(11.5),
-                                    );
-                                });
-                                widgets::table_cell_right(ui, cols[7], |ui| {
-                                    let promotable = c.status == CandidateStatus::Pass;
-                                    if widgets::action_button_sized(
-                                        ui,
-                                        Icon::Update,
-                                        "Promote",
-                                        if promotable {
-                                            ButtonTone::Primary
-                                        } else {
-                                            ButtonTone::Default
-                                        },
-                                        promotable,
-                                        None,
-                                        24.0,
-                                        pal,
-                                    )
-                                    .clicked()
-                                    {
-                                        let target = c.base_profile.clone().unwrap_or_else(|| {
-                                            state.benchmarks.promote_target_profile.clone()
-                                        });
-                                        state.benchmarks.promote_target_profile = target.clone();
-                                        state.benchmarks.promote_candidate_id = Some(c.id.clone());
-                                        actions.push(UiAction::Enqueue(
-                                            WorkerCommand::PlanBenchmarkPromote {
-                                                run_ref: summary.run_id.clone(),
-                                                options: PromoteOptions {
-                                                    target_profile: target,
-                                                    candidate_id: Some(c.id.clone()),
-                                                    goal: state.benchmarks.rank_goal,
-                                                    route_input_limit: parse_opt_u32(
-                                                        &state.benchmarks.promote_input_limit,
-                                                    ),
-                                                    route_output_cap: parse_opt_u32(
-                                                        &state.benchmarks.promote_output_cap,
-                                                    ),
-                                                    allow_spill_risk: false,
-                                                },
-                                            },
-                                        ));
-                                    }
-                                });
-                            },
-                        );
-                    }
-                });
-            }
-
-            if let Some(ag) = &summary.agentic {
-                ui.add_space(10.0);
-                ui.columns(4, |cols| {
-                    widgets::kpi_tile(
-                        &mut cols[0],
-                        "Result",
-                        if ag.passed { "PASS" } else { "FAIL" },
-                        if ag.passed { pal.running } else { pal.error },
-                        pal,
-                    );
-                    widgets::kpi_tile(
-                        &mut cols[1],
-                        "Duration",
-                        &format!("{:.1}s", ag.duration_s),
-                        pal.text_primary,
-                        pal,
-                    );
-                    widgets::kpi_tile(
-                        &mut cols[2],
-                        "Commits",
-                        &format!("+{}", ag.commits_added),
-                        pal.accent,
-                        pal,
-                    );
-                    widgets::kpi_tile(
-                        &mut cols[3],
-                        "Batch",
-                        ag.batch_state.as_deref().unwrap_or("—"),
-                        pal.text_secondary,
-                        pal,
-                    );
-                });
-            }
-        });
-    }
-
-    // 3. Side-by-Side A/B Comparison Card
+    // 2. Side-by-Side A/B Comparison Card
     ui.add_space(12.0);
     widgets::card(ui, pal, |ui| {
         ui.label(
@@ -1596,7 +1238,7 @@ fn render_history_compare(
                             i % 2 == 1,
                             pal,
                             |ui, inner_w| {
-                                let cols = widgets::table_column_widths(inner_w, 10.0, &weights);
+                                let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
                                 widgets::table_cell_center(ui, cols[0], |ui| {
                                     ui.add(
                                         egui::Label::new(
@@ -1785,6 +1427,545 @@ fn render_agentic(ui: &mut Ui, state: &mut AppState, pal: &Palette, picker: &dyn
     }
 }
 
+fn render_plan_preview_modal(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    pal: &Palette,
+    actions: &mut Vec<UiAction>,
+) {
+    if !state.benchmarks.plan_modal_open {
+        return;
+    }
+    let Some(prev) = state.benchmarks.preview.clone() else {
+        state.benchmarks.plan_modal_open = false;
+        return;
+    };
+    let tone = if prev.preflight.ok {
+        ModalTone::Accent
+    } else {
+        ModalTone::Danger
+    };
+    let closed = widgets::modal_dialog(
+        ctx,
+        "mr_bench_plan_modal",
+        ModalSize::Wide,
+        tone,
+        pal,
+        |ui, layout, close| {
+            widgets::modal_header(
+                ui,
+                "Plan Preview & Preflight Checklist",
+                tone,
+                pal,
+                close,
+                |ui| {
+                    ui.add_space(6.0);
+                    let (lbl, col) = if prev.preflight.ok {
+                        ("Preflight OK", pal.running)
+                    } else {
+                        ("Blocked", pal.error)
+                    };
+                    widgets::status_pill(ui, lbl, col, false, pal);
+                },
+            );
+            ui.label(
+                RichText::new(format!(
+                    "{} candidate(s) · {} estimated trial(s) · plan digest {}",
+                    prev.plan.candidates.len(),
+                    prev.plan.estimated_trials,
+                    &prev.plan.plan_sha256[..16.min(prev.plan.plan_sha256.len())]
+                ))
+                .monospace()
+                .color(pal.text_muted)
+                .size(11.5),
+            );
+            ui.add_space(10.0);
+
+            let max_h = layout.scroll_height(240.0, 180.0, 620.0);
+            widgets::modal_scroll_body(ui, "mr_bench_plan_scroll", max_h, |ui| {
+                for chk in &prev.preflight.checks {
+                    ui.horizontal(|ui| {
+                        widgets::status_pill(
+                            ui,
+                            if chk.ok { "OK" } else { "FAIL" },
+                            if chk.ok { pal.running } else { pal.error },
+                            false,
+                            pal,
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&chk.detail)
+                                    .color(if chk.ok {
+                                        pal.text_secondary
+                                    } else {
+                                        pal.error
+                                    })
+                                    .size(12.0),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    ui.add_space(3.0);
+                }
+
+                ui.add_space(8.0);
+                const MAX_VISIBLE_CANDIDATES: usize = 50;
+                widgets::table_frame(ui, pal, |ui, full_w| {
+                    let weights = [0.12, 0.44, 0.16, 0.10, 0.18];
+                    widgets::table_row_frame(ui, full_w, true, false, pal, |ui, inner_w| {
+                        let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
+                        for (idx, h) in ["ID", "Candidate", "Context", "Slots", "Runtime"]
+                            .iter()
+                            .enumerate()
+                        {
+                            widgets::table_cell(ui, cols[idx], |ui| {
+                                ui.label(
+                                    RichText::new(*h).color(pal.text_muted).strong().size(11.5),
+                                );
+                            });
+                        }
+                    });
+                    for (i, c) in prev
+                        .plan
+                        .candidates
+                        .iter()
+                        .take(MAX_VISIBLE_CANDIDATES)
+                        .enumerate()
+                    {
+                        widgets::table_row_frame(
+                            ui,
+                            full_w,
+                            false,
+                            i % 2 == 1,
+                            pal,
+                            |ui, inner_w| {
+                                let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
+                                widgets::table_cell_center(ui, cols[0], |ui| {
+                                    ui.label(
+                                        RichText::new(&c.id)
+                                            .monospace()
+                                            .color(pal.text_muted)
+                                            .size(11.5),
+                                    );
+                                });
+                                widgets::table_cell(ui, cols[1], |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&c.label)
+                                                .monospace()
+                                                .color(pal.text_primary)
+                                                .size(11.5),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                                widgets::table_cell_center(ui, cols[2], |ui| {
+                                    ui.label(
+                                        RichText::new(c.context.to_string())
+                                            .monospace()
+                                            .color(pal.text_secondary)
+                                            .size(11.5),
+                                    );
+                                });
+                                widgets::table_cell_center(ui, cols[3], |ui| {
+                                    ui.label(
+                                        RichText::new(c.max_parallel.to_string())
+                                            .monospace()
+                                            .color(pal.text_secondary)
+                                            .size(11.5),
+                                    );
+                                });
+                                widgets::table_cell(ui, cols[4], |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(
+                                                c.runtime_id.as_deref().unwrap_or("lifecycle"),
+                                            )
+                                            .monospace()
+                                            .color(pal.text_muted)
+                                            .size(11.5),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            },
+                        );
+                    }
+                });
+                if prev.plan.candidates.len() > MAX_VISIBLE_CANDIDATES {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Showing first {MAX_VISIBLE_CANDIDATES} of {} candidates.",
+                            prev.plan.candidates.len()
+                        ))
+                        .color(pal.text_muted)
+                        .size(11.5),
+                    );
+                }
+            });
+
+            widgets::modal_footer(
+                ui,
+                |ui| {
+                    let (msg, col) = if prev.preflight.ok {
+                        ("Preflight passed — ready to start.", pal.running)
+                    } else {
+                        ("Resolve preflight blockers before starting.", pal.error)
+                    };
+                    ui.label(RichText::new(msg).color(col).size(12.0));
+                },
+                |ui| {
+                    let can_start = prev.preflight.ok && !state.benchmarks.running;
+                    if widgets::action_button(
+                        ui,
+                        Icon::Play,
+                        "Start Benchmark",
+                        ButtonTone::Primary,
+                        can_start,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        *close = true;
+                        actions.push(UiAction::Enqueue(WorkerCommand::StartBenchmark {
+                            spec: prev.spec.clone(),
+                            goal: state.benchmarks.rank_goal,
+                        }));
+                    }
+                    if widgets::action_button(
+                        ui,
+                        Icon::Close,
+                        "Close",
+                        ButtonTone::Default,
+                        true,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        *close = true;
+                    }
+                },
+            );
+        },
+    );
+    if closed {
+        state.benchmarks.plan_modal_open = false;
+    }
+}
+
+fn render_run_detail_modal(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    pal: &Palette,
+    actions: &mut Vec<UiAction>,
+) {
+    if !state.benchmarks.detail_modal_open || state.benchmarks.promote_preview.is_some() {
+        return;
+    }
+    let Some(mut summary) = state.benchmarks.selected_summary.clone() else {
+        state.benchmarks.detail_modal_open = false;
+        return;
+    };
+    classify_and_rank(
+        &mut summary.candidates,
+        &SpillPolicy::default(),
+        state.benchmarks.rank_goal,
+    );
+
+    let closed = widgets::modal_dialog(
+        ctx,
+        "mr_bench_run_detail_modal",
+        ModalSize::Wide,
+        ModalTone::Default,
+        pal,
+        |ui, layout, close| {
+            widgets::modal_header(
+                ui,
+                &format!("Run {}", summary.run_id),
+                ModalTone::Default,
+                pal,
+                close,
+                |ui| {
+                    ui.add_space(6.0);
+                    widgets::status_pill(
+                        ui,
+                        &format!("{:?} · {:.1}s", summary.mode, summary.duration_s),
+                        pal.accent,
+                        false,
+                        pal,
+                    );
+                },
+            );
+            ui.add_space(8.0);
+
+            let max_h = layout.scroll_height(240.0, 180.0, 620.0);
+            widgets::modal_scroll_body(ui, "mr_bench_run_detail_scroll", max_h, |ui| {
+                if !summary.candidates.is_empty() {
+                    widgets::field_label(ui, "RANKING OBJECTIVE", pal);
+                    ui.horizontal_wrapped(|ui| {
+                        for (g, lbl) in [
+                            (RankGoal::Balanced, "Balanced"),
+                            (RankGoal::WallThroughput, "Wall Throughput"),
+                            (RankGoal::Decode, "Decode"),
+                            (RankGoal::Prefill, "Prefill"),
+                            (RankGoal::LoadTime, "Load Time"),
+                        ] {
+                            if widgets::chip_tab(ui, lbl, state.benchmarks.rank_goal == g, pal)
+                                .clicked()
+                            {
+                                state.benchmarks.rank_goal = g;
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+
+                    widgets::table_frame(ui, pal, |ui, full_w| {
+                        let weights = [0.24, 0.13, 0.08, 0.09, 0.09, 0.09, 0.10, 0.18];
+                        widgets::table_row_frame(ui, full_w, true, false, pal, |ui, inner_w| {
+                            let cols = widgets::table_column_widths(inner_w, 12.0, &weights);
+                            for (idx, (h, tip)) in [
+                                ("Candidate", "Candidate configuration label"),
+                                ("Status", "Spill & stability classification"),
+                                ("Load", "Model load time in seconds"),
+                                ("Prefill", "Median prompt prefill tokens/s"),
+                                ("Decode", "Median decode tokens/s"),
+                                ("Wall", "Median output tokens per wall second"),
+                                ("Free", "Minimum free VRAM in MiB"),
+                                ("Action", "Preview & promote winning candidate"),
+                            ]
+                            .iter()
+                            .enumerate()
+                            {
+                                widgets::table_cell(ui, cols[idx], |ui| {
+                                    ui.label(
+                                        RichText::new(*h).color(pal.text_muted).strong().size(11.5),
+                                    )
+                                    .on_hover_text(*tip);
+                                });
+                            }
+                        });
+                        for (i, c) in summary.candidates.iter().enumerate() {
+                            widgets::table_row_frame(
+                                ui,
+                                full_w,
+                                false,
+                                i % 2 == 1,
+                                pal,
+                                |ui, inner_w| {
+                                    let cols =
+                                        widgets::table_column_widths(inner_w, 12.0, &weights);
+                                    let fmt = |v: Option<f64>| {
+                                        v.map(|n| format!("{n:.1}")).unwrap_or_else(|| "—".into())
+                                    };
+                                    widgets::table_cell_center(ui, cols[0], |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&c.label)
+                                                    .monospace()
+                                                    .color(pal.text_primary)
+                                                    .size(11.0),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(
+                                            if c.status_reasons.is_empty() {
+                                                c.label.clone()
+                                            } else {
+                                                format!(
+                                                    "{}\n{}",
+                                                    c.label,
+                                                    c.status_reasons.join("; ")
+                                                )
+                                            },
+                                        );
+                                    });
+                                    widgets::table_cell_center(ui, cols[1], |ui| {
+                                        let (st_lbl, st_col) = match c.status {
+                                            CandidateStatus::Pass => ("Pass", pal.running),
+                                            CandidateStatus::SpillRisk => ("Spill Risk", pal.busy),
+                                            CandidateStatus::Failed => ("Failed", pal.error),
+                                        };
+                                        widgets::status_pill(ui, st_lbl, st_col, false, pal);
+                                    });
+                                    widgets::table_cell_center(ui, cols[2], |ui| {
+                                        ui.label(
+                                            RichText::new(fmt(c
+                                                .load_ms
+                                                .map(|m| m as f64 / 1000.0)))
+                                            .monospace()
+                                            .color(pal.text_secondary)
+                                            .size(11.5),
+                                        );
+                                    });
+                                    widgets::table_cell_center(ui, cols[3], |ui| {
+                                        ui.label(
+                                            RichText::new(fmt(c.median_prefill_tps))
+                                                .monospace()
+                                                .color(pal.text_secondary)
+                                                .size(11.5),
+                                        );
+                                    });
+                                    widgets::table_cell_center(ui, cols[4], |ui| {
+                                        ui.label(
+                                            RichText::new(fmt(c.median_decode_tps))
+                                                .monospace()
+                                                .color(pal.text_primary)
+                                                .size(11.5),
+                                        );
+                                    });
+                                    widgets::table_cell_center(ui, cols[5], |ui| {
+                                        ui.label(
+                                            RichText::new(fmt(c.median_output_per_wall_s))
+                                                .monospace()
+                                                .color(pal.text_secondary)
+                                                .size(11.5),
+                                        );
+                                    });
+                                    widgets::table_cell_center(ui, cols[6], |ui| {
+                                        ui.label(
+                                            RichText::new(fmt(c.hardware.min_free_vram_mib))
+                                                .monospace()
+                                                .color(pal.text_secondary)
+                                                .size(11.5),
+                                        );
+                                    });
+                                    widgets::table_cell_right(ui, cols[7], |ui| {
+                                        let promotable = c.status == CandidateStatus::Pass;
+                                        if widgets::action_button_sized(
+                                            ui,
+                                            Icon::Update,
+                                            "Promote",
+                                            if promotable {
+                                                ButtonTone::Primary
+                                            } else {
+                                                ButtonTone::Default
+                                            },
+                                            promotable,
+                                            None,
+                                            24.0,
+                                            pal,
+                                        )
+                                        .clicked()
+                                        {
+                                            let target =
+                                                c.base_profile.clone().unwrap_or_else(|| {
+                                                    state.benchmarks.promote_target_profile.clone()
+                                                });
+                                            state.benchmarks.promote_target_profile =
+                                                target.clone();
+                                            state.benchmarks.promote_candidate_id =
+                                                Some(c.id.clone());
+                                            actions.push(UiAction::Enqueue(
+                                                WorkerCommand::PlanBenchmarkPromote {
+                                                    run_ref: summary.run_id.clone(),
+                                                    options: PromoteOptions {
+                                                        target_profile: target,
+                                                        candidate_id: Some(c.id.clone()),
+                                                        goal: state.benchmarks.rank_goal,
+                                                        route_input_limit: parse_opt_u32(
+                                                            &state.benchmarks.promote_input_limit,
+                                                        ),
+                                                        route_output_cap: parse_opt_u32(
+                                                            &state.benchmarks.promote_output_cap,
+                                                        ),
+                                                        allow_spill_risk: false,
+                                                    },
+                                                },
+                                            ));
+                                        }
+                                    });
+                                },
+                            );
+                        }
+                    });
+                }
+
+                if let Some(ag) = &summary.agentic {
+                    if !summary.candidates.is_empty() {
+                        ui.add_space(10.0);
+                    }
+                    ui.columns(4, |cols| {
+                        widgets::kpi_tile(
+                            &mut cols[0],
+                            "Result",
+                            if ag.passed { "PASS" } else { "FAIL" },
+                            if ag.passed { pal.running } else { pal.error },
+                            pal,
+                        );
+                        widgets::kpi_tile(
+                            &mut cols[1],
+                            "Duration",
+                            &format!("{:.1}s", ag.duration_s),
+                            pal.text_primary,
+                            pal,
+                        );
+                        widgets::kpi_tile(
+                            &mut cols[2],
+                            "Commits",
+                            &format!("+{}", ag.commits_added),
+                            pal.accent,
+                            pal,
+                        );
+                        widgets::kpi_tile(
+                            &mut cols[3],
+                            "Batch",
+                            ag.batch_state.as_deref().unwrap_or("—"),
+                            pal.text_secondary,
+                            pal,
+                        );
+                    });
+                }
+            });
+
+            widgets::modal_footer(
+                ui,
+                |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.benchmarks.baseline_name_input)
+                            .desired_width(150.0)
+                            .hint_text("baseline-name"),
+                    );
+                    if widgets::action_button_sized(
+                        ui,
+                        Icon::Plus,
+                        "Tag Baseline",
+                        ButtonTone::Default,
+                        !state.benchmarks.baseline_name_input.trim().is_empty(),
+                        None,
+                        28.0,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        actions.push(UiAction::Enqueue(WorkerCommand::SetBenchmarkBaseline {
+                            name: state.benchmarks.baseline_name_input.trim().to_owned(),
+                            run_ref: summary.run_id.clone(),
+                        }));
+                    }
+                },
+                |ui| {
+                    if widgets::action_button(
+                        ui,
+                        Icon::Close,
+                        "Close",
+                        ButtonTone::Default,
+                        true,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        *close = true;
+                    }
+                },
+            );
+        },
+    );
+    if closed {
+        state.benchmarks.detail_modal_open = false;
+    }
+}
+
 fn render_promote_modal(
     ctx: &egui::Context,
     state: &mut AppState,
@@ -1845,7 +2026,7 @@ fn render_promote_modal(
             );
             ui.add_space(8.0);
 
-            let max_h = layout.scroll_height(260.0, 140.0, 420.0);
+            let max_h = layout.scroll_height(240.0, 180.0, 560.0);
             widgets::modal_scroll_body(ui, "mr_bench_promote_scroll", max_h, |ui| {
                 // Optional target profile & linked route limit overrides with Re-Preview.
                 ui.columns(3, |cols| {

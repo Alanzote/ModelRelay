@@ -132,9 +132,11 @@ pub struct BenchmarksState {
     pub rounds: u32,
     pub output_tokens: u32,
     pub preview: Option<BenchmarkPreviewState>,
+    pub plan_modal_open: bool,
     pub live_progress: Option<RunProgress>,
     pub selected_run_id: Option<String>,
     pub selected_summary: Option<RunSummary>,
+    pub detail_modal_open: bool,
     pub baseline_name_input: String,
     pub compare_baseline: String,
     pub compare_candidate: String,
@@ -172,9 +174,11 @@ impl Default for BenchmarksState {
             rounds: 1,
             output_tokens: 256,
             preview: None,
+            plan_modal_open: false,
             live_progress: None,
             selected_run_id: None,
             selected_summary: None,
+            detail_modal_open: false,
             baseline_name_input: String::new(),
             compare_baseline: String::new(),
             compare_candidate: String::new(),
@@ -513,7 +517,9 @@ impl ProjectSettingsEditorState {
 pub struct ProjectsState {
     pub projects: Vec<ManagedProjectSummary>,
     pub loading: bool,
-    pub add_drawer_open: Option<bool>,
+    pub add_modal_open: bool,
+    pub add_busy: bool,
+    pub add_error: Option<String>,
     pub selected_preview: Option<SkillsPreview>,
     pub pending_confirm: Option<PendingSkillConfirm>,
     pub pending_forget: Option<ManagedProjectSummary>,
@@ -523,12 +529,6 @@ pub struct ProjectsState {
     pub add_provider: String,
     pub switch_binding_input: String,
     pub status_msg: Option<(bool, String)>,
-}
-
-impl ProjectsState {
-    pub fn is_add_drawer_open(&self) -> bool {
-        self.add_drawer_open.unwrap_or(self.projects.is_empty())
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -2297,32 +2297,43 @@ impl AppState {
                 options,
                 for_confirm,
                 result,
-            } => match result {
-                Ok(preview) => {
-                    if for_confirm {
-                        self.projects.pending_confirm = Some(PendingSkillConfirm {
-                            action,
-                            options,
-                            preview,
-                        });
-                        self.projects.selected_preview = None;
-                    } else {
-                        self.projects.pending_confirm = None;
-                        self.projects.selected_preview = Some(preview);
+            } => {
+                self.projects.add_busy = false;
+                match result {
+                    Ok(preview) => {
+                        self.projects.add_modal_open = false;
+                        self.projects.add_error = None;
+                        if for_confirm {
+                            self.projects.pending_confirm = Some(PendingSkillConfirm {
+                                action,
+                                options,
+                                preview,
+                            });
+                            self.projects.selected_preview = None;
+                        } else {
+                            self.projects.pending_confirm = None;
+                            self.projects.selected_preview = Some(preview);
+                        }
+                        self.projects.status_msg = None;
                     }
-                    self.projects.status_msg = None;
+                    Err(e) => {
+                        self.projects.pending_confirm = None;
+                        if self.projects.add_modal_open {
+                            self.projects.add_error = Some(e);
+                        } else {
+                            self.projects.status_msg = Some((false, e));
+                        }
+                    }
                 }
-                Err(e) => {
-                    self.projects.pending_confirm = None;
-                    self.projects.status_msg = Some((false, e));
-                }
-            },
+            }
             WorkerEvent::SkillsCommitted(res) => {
                 self.projects.pending_confirm = None;
                 match res {
                     Ok(msg) => {
                         self.projects.status_msg = Some((true, msg));
                         self.projects.selected_preview = None;
+                        self.projects.add_project_path.clear();
+                        self.projects.add_error = None;
                         followup.push(WorkerCommand::LoadProjects);
                         followup.push(WorkerCommand::RefreshProjectsBadge);
                     }
@@ -2992,19 +3003,23 @@ impl AppState {
             WorkerEvent::BenchmarkPlanned(res) => match res {
                 Ok(prev) => {
                     self.benchmarks.preview = Some(prev);
+                    self.benchmarks.plan_modal_open = true;
                     self.benchmarks.notice = None;
                 }
                 Err(e) => {
                     self.benchmarks.preview = None;
+                    self.benchmarks.plan_modal_open = false;
                     self.benchmarks.notice = Some((false, e));
                 }
             },
             WorkerEvent::BenchmarkProgress(prog) => {
                 self.benchmarks.running = true;
+                self.benchmarks.plan_modal_open = false;
                 self.benchmarks.live_progress = Some(prog);
             }
             WorkerEvent::BenchmarkFinished(res) => {
                 self.benchmarks.running = false;
+                self.benchmarks.plan_modal_open = false;
                 self.benchmarks.live_progress = None;
                 match res {
                     Ok((dir, summary)) => {
@@ -3024,6 +3039,8 @@ impl AppState {
                         };
                         self.benchmarks.selected_run_id = Some(summary.run_id.clone());
                         self.benchmarks.selected_summary = Some(summary);
+                        self.benchmarks.detail_modal_open = true;
+                        self.benchmarks.promote_preview = None;
                         self.benchmarks.notice = Some((true, msg));
                         self.benchmarks.section = BenchmarksSectionTab::HistoryCompare;
                         followup.push(WorkerCommand::LoadBenchmarksData);
@@ -3036,6 +3053,7 @@ impl AppState {
             WorkerEvent::BenchmarkSummaryLoaded(res) => match res {
                 Ok(summary) => {
                     self.benchmarks.selected_summary = Some(summary);
+                    self.benchmarks.detail_modal_open = true;
                     self.benchmarks.promote_preview = None;
                 }
                 Err(e) => {
@@ -3065,6 +3083,7 @@ impl AppState {
             WorkerEvent::BenchmarkPromotePlanned(res) => match res {
                 Ok(prev) => {
                     self.benchmarks.promote_preview = Some(prev);
+                    self.benchmarks.detail_modal_open = false;
                     self.benchmarks.notice = None;
                 }
                 Err(e) => {

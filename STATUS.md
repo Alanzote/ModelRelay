@@ -1,5 +1,18 @@
 # ModelRelay status
 
+## Companion UI Modal Consistency, Sizing & Project Settings Table Alignment | 2026-12-30
+
+- **Projects, Benchmarks & Updates modals ([`crates/modelrelay-ui/src/{widgets,state,views/{projects,benchmarks,updates}}.rs`](crates/modelrelay-ui/src/), [`crates/modelrelay-ui/tests/headless_ui.rs`](crates/modelrelay-ui/tests/headless_ui.rs)):**
+  - Converted **Projects → Add a Project** from an inline collapsible drawer (`add_drawer_open`) into a centered `ModalSize::Medium` modal (`projects_add_modal`) using `modal_header`, `modal_scroll_body`, `modal_footer`, inline busy/error handling (`add_busy`, `add_error`), and clean handoff into `projects_skills_modal` on `SkillsPrepared(Ok)` (preserving the inline *Discover Models* box in Settings unchanged).
+  - Expanded responsive `ModalSize::Medium` (`460..=720 px`) and `ModalSize::Wide` (`480..=920 px`) width caps (still clamping to `760 px` at `840 × 600`) and raised Projects/Benchmarks/Updates modal scroll budgets (`auto_shrink([false, true])`) so 3–6 item tables no longer scroll prematurely on desktop windows.
+  - Fixed variable-width row backgrounds in **Project Settings → Review & Save** (and prevented horizontal overflow in Edit-mode Protected Paths, Default Workspaces, and Uncovered Ignored Folders tables) by tightening `table_row_frame` max width bounds, rebalancing Review column weights (`[0.12, 0.14, 0.74]`), and switching variable-length text cells from non-wrapping `table_cell_center` to wrapping `table_cell`.
+  - Converted **Benchmarks → Run & Sweep → Plan Preview & Preflight Checklist** (`mr_bench_plan_modal`) and **Benchmarks → History & Compare → Inspect Run Detail** (`mr_bench_run_detail_modal`, fixing the 8-column `8 px` vs `12 px` gap mismatch and handing off cleanly to `mr_bench_promote_modal`) into centered modals, and aligned `mr_update_modal` and `mr_update_rollback_modal` onto `widgets::modal_header`, `widgets::modal_scroll_body`, and `widgets::modal_footer`.
+- **Directly measured verification (`2026-12-30`):**
+  - `cargo fmt --all -- --check`, strict `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` (0 warnings across all 5 Cargo manifests), all workspace & plugin Rust tests including `modelrelay-ui` (`13/13` unit + `10/10` `headless_ui`, adding `project_settings_review_table_rows_match_header_width_without_overflow`), zero-GUI `modelrelay-cli` dep check, `python -B tools/version.py check` (`workspace=0.1.1, sdk=0.1.1, plugins=4 verified`), `tests/offline/windows_resources.ps1`, `13/13` parallel offline Python suites, and `git diff --check`: **PASS**.
+- **NOT RUN / deferred due to active production relay & desktop session:**
+  - `tests/offline/benchmark_cli.py` and `tests/offline/update_cli.py` (blocked fail-closed on preflight by the workstation's running live relay `28272-01dd985957b154cf`; untouched per fail-closed rules).
+  - Live interactive desktop/tray run (`--desktop --tray` / manual visual review of updated `modelrelay-tray.exe`).
+
 ## Release `v0.1.1` Cut & Dynamic Version Test Hardening | 2026-12-29
 
 - **Version bump & changelog ([`Cargo.toml`](Cargo.toml), [`crates/modelrelay-plugin-sdk/Cargo.toml`](crates/modelrelay-plugin-sdk/Cargo.toml), [`CHANGELOG.md`](CHANGELOG.md)):**

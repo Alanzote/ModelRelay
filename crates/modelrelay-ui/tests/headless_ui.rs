@@ -483,6 +483,65 @@ fn all_modals_render_cleanly_across_min_large_and_constrained_viewports() {
 
     let viewports = [(840.0, 600.0), (1440.0, 900.0), (500.0, 400.0)];
 
+    // 0. Add a Project modal — open, inline error retention, and clean handoff on Ok.
+    state.projects.add_modal_open = true;
+    state.projects.add_project_path = r"C:\Projects\NewRepo".into();
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+    state.apply_worker_event(WorkerEvent::SkillsPrepared {
+        action: SkillsAction::Plan,
+        options: SkillsOptions {
+            project: PathBuf::from(r"C:\Projects\NewRepo"),
+            binding: None,
+            provider: None,
+            plugins_dir: None,
+            installation_dir: None,
+        },
+        for_confirm: false,
+        result: Err("Not a Git repository.".into()),
+    });
+    assert!(state.projects.add_modal_open);
+    assert!(!state.projects.add_busy);
+    assert_eq!(
+        state.projects.add_error.as_deref(),
+        Some("Not a Git repository.")
+    );
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+    state.apply_worker_event(WorkerEvent::SkillsPrepared {
+        action: SkillsAction::Plan,
+        options: SkillsOptions {
+            project: PathBuf::from(r"C:\Projects\NewRepo"),
+            binding: None,
+            provider: None,
+            plugins_dir: None,
+            installation_dir: None,
+        },
+        for_confirm: false,
+        result: Ok(SkillsPreview {
+            project: PathBuf::from(r"C:\Projects\NewRepo"),
+            skills_dir_rel: ".agent/skills".into(),
+            skills_dir_path: PathBuf::from(r"C:\Projects\NewRepo\.agent\skills"),
+            available_version: "0.1.0",
+            available_binding: Some("host-platform".into()),
+            available_manifest: Some("b".repeat(64)),
+            installed_version: None,
+            installed_binding: None,
+            installed_manifest: None,
+            transaction: 0,
+            reversible: false,
+            targets: vec![],
+            batch_guard: BatchGuard::None,
+            is_noop: false,
+        }),
+    });
+    assert!(!state.projects.add_modal_open);
+    assert!(state.projects.add_error.is_none());
+    assert!(state.projects.selected_preview.is_some());
+    state.projects.selected_preview = None;
+
     // 1. Project Settings modal — edit mode & review mode.
     state.apply_worker_event(WorkerEvent::ProjectSettingsLoaded {
         preferred_scope: Some(SettingsScope::Repo),
@@ -1063,42 +1122,49 @@ fn benchmarks_tab_renders_all_subtabs_live_progress_and_promote_preview() {
     state.benchmarks.mode = BenchMode::Sweep;
     state.benchmarks.engine = EngineMode::RawEngine;
     state.benchmarks.notice = Some((true, "Baseline 'default' saved.".into()));
-    state.benchmarks.preview = Some(modelrelay_ui::state::BenchmarkPreviewState {
-        spec: BenchSpec::default(),
-        plan: BenchPlan {
-            schema: 1,
-            plan_sha256: "a".repeat(64),
-            mode: BenchMode::Sweep,
-            engine: EngineMode::RawEngine,
-            suite: WorkloadSuite::Quick,
-            rounds: 1,
-            output_tokens: 256,
-            prefill_sizes: vec![4096, 16384],
-            spill_policy: SpillPolicy::default(),
-            candidates: vec![PlannedCandidate {
-                id: "c1".into(),
-                label: "developer-ctx131072-p2".into(),
-                base_profile: Some("developer".into()),
-                backend_id: "local".into(),
-                runtime_id: Some("rt-1".into()),
-                model: "local-model-a".into(),
-                context: 131_072,
-                max_parallel: 2,
-                unified_kv_cache: true,
-                settings: serde_json::json!({}),
-                overrides: BTreeMap::new(),
-            }],
-            estimated_trials: 4,
-        },
-        preflight: PreflightReport {
-            ok: true,
-            checks: vec![PreflightCheck {
-                name: "relay_stopped".into(),
+    state.apply_worker_event(WorkerEvent::BenchmarkPlanned(Ok(
+        modelrelay_ui::state::BenchmarkPreviewState {
+            spec: BenchSpec::default(),
+            plan: BenchPlan {
+                schema: 1,
+                plan_sha256: "a".repeat(64),
+                mode: BenchMode::Sweep,
+                engine: EngineMode::RawEngine,
+                suite: WorkloadSuite::Quick,
+                rounds: 1,
+                output_tokens: 256,
+                prefill_sizes: vec![4096, 16384],
+                spill_policy: SpillPolicy::default(),
+                candidates: vec![PlannedCandidate {
+                    id: "c1".into(),
+                    label: "developer-ctx131072-p2".into(),
+                    base_profile: Some("developer".into()),
+                    backend_id: "local".into(),
+                    runtime_id: Some("rt-1".into()),
+                    model: "local-model-a".into(),
+                    context: 131_072,
+                    max_parallel: 2,
+                    unified_kv_cache: true,
+                    settings: serde_json::json!({}),
+                    overrides: BTreeMap::new(),
+                }],
+                estimated_trials: 4,
+            },
+            preflight: PreflightReport {
                 ok: true,
-                detail: "Relay is stopped and exclusive hardware access is verified.".into(),
-            }],
+                checks: vec![PreflightCheck {
+                    name: "relay_stopped".into(),
+                    ok: true,
+                    detail: "Relay is stopped and exclusive hardware access is verified.".into(),
+                }],
+            },
         },
-    });
+    )));
+    assert!(state.benchmarks.plan_modal_open);
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
+
     state.apply_worker_event(WorkerEvent::BenchmarkProgress(RunProgress {
         run_id: "sweep-1".into(),
         stage: "quick_16k".into(),
@@ -1113,15 +1179,16 @@ fn benchmarks_tab_renders_all_subtabs_live_progress_and_promote_preview() {
         gpu_pct: Some(98),
     }));
     assert!(state.benchmarks.running);
+    assert!(!state.benchmarks.plan_modal_open);
     for (w, h) in viewports {
         run_at_viewport(&mut state, w, h);
     }
 
-    // History & Compare with selected summary, A/B comparison, and centered Promote modal.
+    // History & Compare with Run Detail modal, A/B comparison, and handoff to Promote modal.
     state.benchmarks.running = false;
     state.benchmarks.section = modelrelay_ui::state::BenchmarksSectionTab::HistoryCompare;
     state.benchmarks.selected_run_id = Some("20261228T120000Z-sweep-a".into());
-    state.benchmarks.selected_summary = Some(RunSummary {
+    state.apply_worker_event(WorkerEvent::BenchmarkSummaryLoaded(Ok(RunSummary {
         schema: 1,
         run_id: "20261228T120000Z-sweep-a".into(),
         relay_version: "0.1.0".into(),
@@ -1170,7 +1237,8 @@ fn benchmarks_tab_renders_all_subtabs_live_progress_and_promote_preview() {
             rank_score: Some(0.95),
         }],
         agentic: None,
-    });
+    })));
+    assert!(state.benchmarks.detail_modal_open);
     state.benchmarks.compare_baseline = "20261228T120000Z-sweep-a".into();
     state.benchmarks.compare_candidate = "20261228T130000Z-sweep-b".into();
     let delta = |b: f64, c: f64, pct: f64| MetricDelta {
@@ -1198,6 +1266,9 @@ fn benchmarks_tab_renders_all_subtabs_live_progress_and_promote_preview() {
             regressions: Vec::new(),
         }],
     });
+    for (w, h) in viewports {
+        run_at_viewport(&mut state, w, h);
+    }
     state.apply_worker_event(WorkerEvent::BenchmarkPromotePlanned(Ok(
         modelrelay_ui::state::BenchmarkPromotePreviewState {
             run_id: "20261228T120000Z-sweep-a".into(),
@@ -1214,6 +1285,8 @@ fn benchmarks_tab_renders_all_subtabs_live_progress_and_promote_preview() {
             },
         },
     )));
+    assert!(!state.benchmarks.detail_modal_open);
+    assert!(state.benchmarks.promote_preview.is_some());
     for (w, h) in viewports {
         run_at_viewport(&mut state, w, h);
     }
@@ -1694,4 +1767,176 @@ fn headless_update_surfaces_and_modals_render_cleanly() {
         relaunch_tray: true,
     })));
     assert!(state.quit_requested);
+}
+
+#[test]
+fn project_settings_review_table_rows_match_header_width_without_overflow() {
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(PathBuf::from("."), None, UiPrefs::default(), true);
+    state.snapshot = RelaySnapshot::Running(Box::new(sample_running_status(false)));
+    state.pending = None;
+    state.active_tab = Tab::Projects;
+
+    let project_path = PathBuf::from(r"C:\Projects\DemoRepo");
+    let loaded = LoadedProjectSettings {
+        project: project_path.clone(),
+        repo_file: project_path.join(".modelrelay/project.json"),
+        repo_present: false,
+        repo_sha256: None,
+        repo: ProjectSettings::default(),
+        local_file: Some(PathBuf::from(r"C:\Install\project-state\demo\local.json")),
+        local_present: false,
+        local_sha256: None,
+        local: ProjectSettings::default(),
+        effective: ProjectSettings::default(),
+        detected_ignored_dirs: vec![],
+        batch_guard: BatchGuard::None,
+    };
+    let plan = ProjectSettingsPlan {
+        scope: SettingsScope::Repo,
+        target_path: project_path.join(".modelrelay/project.json"),
+        target_display: ".modelrelay/project.json".into(),
+        current_exists: false,
+        current_sha256: None,
+        proposed_sha256: "b".repeat(64),
+        proposal_hash: "6041e7949951".repeat(6)[..64].to_owned(),
+        changed: true,
+        diff: SettingsDiff {
+            added_protected: vec!["original".into()],
+            added_workspaces: vec![
+                WorkspaceRule {
+                    path: "build".into(),
+                    kind: "generated".into(),
+                    ops: vec!["create".into(), "delete".into(), "modify".into()],
+                    roles: vec!["developer".into()],
+                },
+                WorkspaceRule {
+                    path: "build-windows".into(),
+                    kind: "generated".into(),
+                    ops: vec!["create".into(), "delete".into(), "modify".into()],
+                    roles: vec!["developer".into()],
+                },
+                WorkspaceRule {
+                    path: "cmake-build-debug-very-long-target-name".into(),
+                    kind: "generated".into(),
+                    ops: vec!["create".into(), "delete".into(), "modify".into()],
+                    roles: vec!["developer".into(), "research".into()],
+                },
+                WorkspaceRule {
+                    path: "research-artifacts".into(),
+                    kind: "research".into(),
+                    ops: vec!["create".into(), "modify".into()],
+                    roles: vec!["developer".into(), "research".into()],
+                },
+            ],
+            ..SettingsDiff::default()
+        },
+        proposed: ProjectSettings::default(),
+        effective: ProjectSettings::default(),
+        proposed_json: "{}".into(),
+        batch_guard: BatchGuard::None,
+        warnings: vec!["Repository settings are stored in .modelrelay/project.json.".into()],
+    };
+
+    state.apply_worker_event(WorkerEvent::ProjectSettingsLoaded {
+        preferred_scope: Some(SettingsScope::Repo),
+        result: Ok(loaded),
+    });
+    if let Some(ref mut ed) = state.projects.settings_editor {
+        ed.reviewing = true;
+        ed.pending_plan = Some(plan);
+    }
+
+    let pal = theme::palette(true);
+    for (w, h) in [(840.0_f32, 600.0_f32), (960.0, 680.0), (1280.0, 860.0)] {
+        let dark = theme::apply_theme(&ctx, state.prefs.theme, state.os_dark);
+        let make_input = |time: f64| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w, h),
+            )),
+            time: Some(time),
+            ..egui::RawInput::default()
+        };
+        // Run two passes advancing time so egui settles modal layout widths and fade-in opacity.
+        let _ = ctx.run(make_input(0.0), |c| {
+            let _ = render_main_window(c, &mut state, dark, &MockPicker);
+        });
+        let out = ctx.run(make_input(1.0), |c| {
+            let _ = render_main_window(c, &mut state, dark, &MockPicker);
+        });
+
+        let expected_modal_w = modelrelay_ui::widgets::ModalLayout::for_viewport(
+            egui::vec2(w, h),
+            modelrelay_ui::widgets::ModalSize::Wide,
+        )
+        .width;
+        let mut header_widths = Vec::new();
+        let mut stripe_widths = Vec::new();
+        fn collect_rects(
+            shape: &egui::epaint::Shape,
+            pal: &theme::Palette,
+            modal_max_w: f32,
+            header_widths: &mut Vec<f32>,
+            stripe_widths: &mut Vec<f32>,
+        ) {
+            match shape {
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        collect_rects(s, pal, modal_max_w, header_widths, stripe_widths);
+                    }
+                }
+                egui::epaint::Shape::Rect(rs) => {
+                    let rw = rs.rect.width();
+                    let rh = rs.rect.height();
+                    if rs.fill == pal.bg_chrome
+                        && (20.0..=50.0).contains(&rh)
+                        && rw > 300.0
+                        && rw < modal_max_w
+                    {
+                        header_widths.push(rw);
+                    } else if rs.fill == pal.bg_card
+                        && rs.stroke.width == 0.0
+                        && (28.0..=120.0).contains(&rh)
+                        && rw > 300.0
+                    {
+                        stripe_widths.push(rw);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for clipped in &out.shapes {
+            collect_rects(
+                &clipped.shape,
+                &pal,
+                expected_modal_w,
+                &mut header_widths,
+                &mut stripe_widths,
+            );
+        }
+
+        assert_eq!(
+            header_widths.len(),
+            1,
+            "expected exactly 1 review table header rect at {w}x{h}, found {header_widths:?}"
+        );
+        assert!(
+            stripe_widths.len() >= 2,
+            "expected at least 2 striped review rows at {w}x{h}, found {}",
+            stripe_widths.len()
+        );
+        let hdr_w = header_widths[0];
+        for rw in &stripe_widths {
+            assert!(
+                (*rw - hdr_w).abs() <= 1.0,
+                "striped row width {rw} diverged from header width {hdr_w} at {w}x{h}"
+            );
+            assert!(
+                *rw <= expected_modal_w,
+                "striped row width {rw} exceeded modal width {expected_modal_w} at {w}x{h}"
+            );
+        }
+    }
 }

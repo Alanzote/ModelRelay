@@ -1,4 +1,4 @@
-//! Tab 2 — `Projects`: managed project skills, collapsible Add Project drawer,
+//! Tab 2 — `Projects`: managed project skills, centered Add a Project modal,
 //! active-batch safety locks, read-only plan preview, and 2-click confirmation.
 use crate::{
     icons::Icon,
@@ -27,7 +27,6 @@ pub fn render_projects(
     picker: &dyn FilePicker,
     actions: &mut Vec<UiAction>,
 ) {
-    let drawer_open = state.projects.is_add_drawer_open();
     let binding_plugins: Vec<_> = state
         .settings
         .discovered_plugins
@@ -85,20 +84,17 @@ pub fn render_projects(
                         actions.push(UiAction::Enqueue(WorkerCommand::LoadProjects));
                         actions.push(UiAction::Enqueue(WorkerCommand::RefreshProjectsBadge));
                     }
-                    let add_lbl = if drawer_open {
-                        "Close Add"
-                    } else {
-                        "Add Project"
-                    };
-                    let add_icon = if drawer_open { Icon::Close } else { Icon::Plus };
-                    let add_tone = if drawer_open {
-                        ButtonTone::Default
-                    } else {
-                        ButtonTone::Primary
-                    };
-                    if widgets::action_button(ui, add_icon, add_lbl, add_tone, true, pal).clicked()
+                    if widgets::action_button(
+                        ui,
+                        Icon::Plus,
+                        "Add Project",
+                        ButtonTone::Primary,
+                        true,
+                        pal,
+                    )
+                    .clicked()
                     {
-                        state.projects.add_drawer_open = Some(!drawer_open);
+                        open_add_project_modal(state);
                     }
                 });
             });
@@ -133,188 +129,43 @@ pub fn render_projects(
                             bottom: 16,
                         })
                         .show(ui, |ui| {
-                            render_projects_body(
-                                ui,
-                                state,
-                                pal,
-                                picker,
-                                actions,
-                                drawer_open,
-                                &binding_plugins,
-                                &layout_plugins,
-                            );
+                            render_projects_body(ui, state, pal, actions, &binding_plugins);
                         });
                 });
         });
 
-    // Centered modal popups: Project Settings, Remove from list, or Skills Plan/Confirm.
+    // Centered modal popups: Add Project, Project Settings, Remove from list, or Skills Plan/Confirm.
+    render_add_project_modal(
+        ctx,
+        state,
+        pal,
+        picker,
+        &binding_plugins,
+        &layout_plugins,
+        actions,
+    );
     render_project_settings_modal(ctx, state, pal, actions);
     render_forget_modal(ctx, state, pal, actions);
     render_skills_modal(ctx, state, pal, actions);
 }
 
-#[allow(clippy::too_many_arguments)]
+fn open_add_project_modal(state: &mut AppState) {
+    state.projects.pending_confirm = None;
+    state.projects.selected_preview = None;
+    state.projects.pending_forget = None;
+    state.projects.settings_editor = None;
+    state.projects.add_error = None;
+    state.projects.add_busy = false;
+    state.projects.add_modal_open = true;
+}
+
 fn render_projects_body(
     ui: &mut Ui,
     state: &mut AppState,
     pal: &Palette,
-    picker: &dyn FilePicker,
     actions: &mut Vec<UiAction>,
-    drawer_open: bool,
     binding_plugins: &[modelrelay_ops::plugins::DiscoveredPlugin],
-    layout_plugins: &[modelrelay_ops::plugins::DiscoveredPlugin],
 ) {
-    // Collapsible Add Project drawer
-    if drawer_open {
-        if state.projects.add_binding.is_empty()
-            && let Some(first) = binding_plugins.first()
-        {
-            state.projects.add_binding = first.id.clone();
-        }
-        if state.projects.add_provider.is_empty()
-            && let Some(first) = layout_plugins.first()
-        {
-            state.projects.add_provider = first.id.clone();
-        }
-
-        widgets::card(ui, pal, |ui| {
-            ui.label(
-                RichText::new("Add a Project")
-                    .color(pal.text_primary)
-                    .strong()
-                    .size(14.0),
-            );
-            ui.label(
-                RichText::new(
-                    "Choose a local Git repository to preview or install ModelRelay skills.",
-                )
-                .color(pal.text_muted)
-                .size(12.0),
-            );
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Folder:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.projects.add_project_path)
-                        .desired_width(340.0)
-                        .hint_text("Select a local Git repository folder"),
-                );
-                if widgets::action_button(
-                    ui,
-                    Icon::Folder,
-                    "Browse…",
-                    ButtonTone::Default,
-                    true,
-                    pal,
-                )
-                .clicked()
-                    && let Some(folder) = picker.pick_folder("Select project directory")
-                {
-                    state.projects.add_project_path = folder.display().to_string();
-                }
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let binding_label = if state.projects.add_binding.is_empty() {
-                    "(auto)".to_owned()
-                } else {
-                    binding_plugins
-                        .iter()
-                        .find(|p| p.id == state.projects.add_binding)
-                        .map(|p| p.display_label_with_id())
-                        .unwrap_or_else(|| state.projects.add_binding.clone())
-                };
-                ui.label("Skill binding:");
-                egui::ComboBox::from_id_salt("projects_add_binding")
-                    .selected_text(binding_label)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut state.projects.add_binding,
-                            String::new(),
-                            "(auto)",
-                        );
-                        for p in binding_plugins {
-                            ui.selectable_value(
-                                &mut state.projects.add_binding,
-                                p.id.clone(),
-                                p.display_label_with_id(),
-                            );
-                        }
-                    });
-                ui.add_space(8.0);
-                let layout_label = if state.projects.add_provider.is_empty() {
-                    "(auto)".to_owned()
-                } else {
-                    layout_plugins
-                        .iter()
-                        .find(|p| p.id == state.projects.add_provider)
-                        .map(|p| p.display_label_with_id())
-                        .unwrap_or_else(|| state.projects.add_provider.clone())
-                };
-                ui.label("Layout:");
-                egui::ComboBox::from_id_salt("projects_add_provider")
-                    .selected_text(layout_label)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut state.projects.add_provider,
-                            String::new(),
-                            "(auto)",
-                        );
-                        for p in layout_plugins {
-                            ui.selectable_value(
-                                &mut state.projects.add_provider,
-                                p.id.clone(),
-                                p.display_label_with_id(),
-                            );
-                        }
-                    });
-                ui.add_space(8.0);
-                let path_ready = !state.projects.add_project_path.trim().is_empty();
-                if widgets::action_button(
-                    ui,
-                    Icon::Eye,
-                    "Plan",
-                    ButtonTone::Default,
-                    path_ready,
-                    pal,
-                )
-                .clicked()
-                {
-                    actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
-                        action: SkillsAction::Plan,
-                        options: build_skill_opts(
-                            PathBuf::from(state.projects.add_project_path.trim()),
-                            &state.projects.add_binding,
-                            &state.projects.add_provider,
-                        ),
-                        for_confirm: false,
-                    }));
-                }
-                if widgets::action_button(
-                    ui,
-                    Icon::Update,
-                    "Install…",
-                    ButtonTone::Primary,
-                    path_ready,
-                    pal,
-                )
-                .clicked()
-                {
-                    actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
-                        action: SkillsAction::Install,
-                        options: build_skill_opts(
-                            PathBuf::from(state.projects.add_project_path.trim()),
-                            &state.projects.add_binding,
-                            &state.projects.add_provider,
-                        ),
-                        for_confirm: true,
-                    }));
-                }
-            });
-        });
-        ui.add_space(10.0);
-    }
-
     if let Some((ok, ref msg)) = state.projects.status_msg {
         ui.label(RichText::new(msg).color(if ok { pal.running } else { pal.error }));
         ui.add_space(8.0);
@@ -329,10 +180,25 @@ fn render_projects_body(
                     .size(13.5),
             );
             ui.label(
-                RichText::new("Use Add Project above to install ModelRelay skills into a local Git repository.")
-                    .color(pal.text_muted)
-                    .size(12.5),
+                RichText::new(
+                    "Add a local Git repository to preview and install ModelRelay skills.",
+                )
+                .color(pal.text_muted)
+                .size(12.5),
             );
+            ui.add_space(10.0);
+            if widgets::action_button(
+                ui,
+                Icon::Plus,
+                "Add Project",
+                ButtonTone::Primary,
+                true,
+                pal,
+            )
+            .clicked()
+            {
+                open_add_project_modal(state);
+            }
         });
     } else {
         let cards = state.projects.projects.clone();
@@ -598,6 +464,242 @@ fn render_projects_body(
     }
 }
 
+fn render_add_project_modal(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    pal: &Palette,
+    picker: &dyn FilePicker,
+    binding_plugins: &[modelrelay_ops::plugins::DiscoveredPlugin],
+    layout_plugins: &[modelrelay_ops::plugins::DiscoveredPlugin],
+    actions: &mut Vec<UiAction>,
+) {
+    if !state.projects.add_modal_open {
+        return;
+    }
+    if state.projects.add_binding.is_empty()
+        && let Some(first) = binding_plugins.first()
+    {
+        state.projects.add_binding = first.id.clone();
+    }
+    if state.projects.add_provider.is_empty()
+        && let Some(first) = layout_plugins.first()
+    {
+        state.projects.add_provider = first.id.clone();
+    }
+
+    let should_close = widgets::modal_dialog(
+        ctx,
+        "projects_add_modal",
+        ModalSize::Medium,
+        ModalTone::Default,
+        pal,
+        |ui, layout, close| {
+            let busy = state.projects.add_busy;
+            widgets::modal_header(ui, "Add a Project", ModalTone::Default, pal, close, |_| {});
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Choose a local Git repository to preview or install ModelRelay skills.",
+                    )
+                    .color(pal.text_muted)
+                    .size(12.0),
+                )
+                .wrap(),
+            );
+            ui.add_space(10.0);
+
+            let body_h = layout.scroll_height(210.0, 140.0, 420.0);
+            widgets::modal_scroll_body(ui, "projects_add_modal_scroll", body_h, |ui| {
+                widgets::card(ui, pal, |ui| {
+                    widgets::field_label(ui, "REPOSITORY FOLDER", pal);
+                    ui.horizontal(|ui| {
+                        let input_w = layout.input_width(ui, 108.0, 160.0, 560.0);
+                        ui.add_enabled(
+                            !busy,
+                            egui::TextEdit::singleline(&mut state.projects.add_project_path)
+                                .desired_width(input_w)
+                                .hint_text("Select a local Git repository folder"),
+                        );
+                        if widgets::action_button(
+                            ui,
+                            Icon::Folder,
+                            "Browse…",
+                            ButtonTone::Default,
+                            !busy,
+                            pal,
+                        )
+                        .clicked()
+                            && let Some(folder) = picker.pick_folder("Select project directory")
+                        {
+                            state.projects.add_project_path = folder.display().to_string();
+                            state.projects.add_error = None;
+                        }
+                    });
+
+                    ui.add_space(12.0);
+                    ui.columns(2, |cols| {
+                        cols[0].vertical(|ui| {
+                            widgets::field_label(ui, "SKILL BINDING", pal);
+                            let binding_label = if state.projects.add_binding.is_empty() {
+                                "(auto)".to_owned()
+                            } else {
+                                binding_plugins
+                                    .iter()
+                                    .find(|p| p.id == state.projects.add_binding)
+                                    .map(|p| p.display_label_with_id())
+                                    .unwrap_or_else(|| state.projects.add_binding.clone())
+                            };
+                            ui.add_enabled_ui(!busy, |ui| {
+                                egui::ComboBox::from_id_salt("projects_add_binding")
+                                    .width(ui.available_width())
+                                    .selected_text(binding_label)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut state.projects.add_binding,
+                                            String::new(),
+                                            "(auto)",
+                                        );
+                                        for p in binding_plugins {
+                                            ui.selectable_value(
+                                                &mut state.projects.add_binding,
+                                                p.id.clone(),
+                                                p.display_label_with_id(),
+                                            );
+                                        }
+                                    });
+                            });
+                        });
+                        cols[1].vertical(|ui| {
+                            widgets::field_label(ui, "SKILLS LAYOUT", pal);
+                            let layout_label = if state.projects.add_provider.is_empty() {
+                                "(auto)".to_owned()
+                            } else {
+                                layout_plugins
+                                    .iter()
+                                    .find(|p| p.id == state.projects.add_provider)
+                                    .map(|p| p.display_label_with_id())
+                                    .unwrap_or_else(|| state.projects.add_provider.clone())
+                            };
+                            ui.add_enabled_ui(!busy, |ui| {
+                                egui::ComboBox::from_id_salt("projects_add_provider")
+                                    .width(ui.available_width())
+                                    .selected_text(layout_label)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut state.projects.add_provider,
+                                            String::new(),
+                                            "(auto)",
+                                        );
+                                        for p in layout_plugins {
+                                            ui.selectable_value(
+                                                &mut state.projects.add_provider,
+                                                p.id.clone(),
+                                                p.display_label_with_id(),
+                                            );
+                                        }
+                                    });
+                            });
+                        });
+                    });
+                });
+
+                if let Some(ref err) = state.projects.add_error {
+                    ui.add_space(10.0);
+                    Frame::new()
+                        .fill(pal.tint(pal.error, 14))
+                        .stroke(Stroke::new(1.0_f32, pal.error))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(RichText::new(err).color(pal.error).size(12.0))
+                                    .wrap(),
+                            );
+                        });
+                }
+            });
+
+            let path_ready = !state.projects.add_project_path.trim().is_empty();
+            widgets::modal_footer(
+                ui,
+                |ui| {
+                    if busy {
+                        ui.label(
+                            RichText::new("Preparing preview…")
+                                .color(pal.text_muted)
+                                .size(12.0),
+                        );
+                    }
+                },
+                |ui| {
+                    if widgets::action_button(
+                        ui,
+                        Icon::Update,
+                        "Install…",
+                        ButtonTone::Primary,
+                        path_ready && !busy,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        state.projects.add_busy = true;
+                        state.projects.add_error = None;
+                        actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
+                            action: SkillsAction::Install,
+                            options: build_skill_opts(
+                                PathBuf::from(state.projects.add_project_path.trim()),
+                                &state.projects.add_binding,
+                                &state.projects.add_provider,
+                            ),
+                            for_confirm: true,
+                        }));
+                    }
+                    if widgets::action_button(
+                        ui,
+                        Icon::Eye,
+                        "Plan",
+                        ButtonTone::Default,
+                        path_ready && !busy,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        state.projects.add_busy = true;
+                        state.projects.add_error = None;
+                        actions.push(UiAction::Enqueue(WorkerCommand::PrepareSkills {
+                            action: SkillsAction::Plan,
+                            options: build_skill_opts(
+                                PathBuf::from(state.projects.add_project_path.trim()),
+                                &state.projects.add_binding,
+                                &state.projects.add_provider,
+                            ),
+                            for_confirm: false,
+                        }));
+                    }
+                    if widgets::action_button(
+                        ui,
+                        Icon::Close,
+                        "Cancel",
+                        ButtonTone::Default,
+                        !busy,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        *close = true;
+                    }
+                },
+            );
+        },
+    );
+
+    if should_close && !state.projects.add_busy {
+        state.projects.add_modal_open = false;
+        state.projects.add_error = None;
+    }
+}
+
 fn render_project_settings_modal(
     ctx: &egui::Context,
     state: &mut AppState,
@@ -632,8 +734,8 @@ fn render_project_settings_modal(
             let is_dirty = ed.is_dirty();
             let reviewing = ed.reviewing;
 
-            let edit_scroll_h = layout.scroll_height(270.0, 160.0, 440.0);
-            let review_scroll_h = layout.scroll_height(320.0, 140.0, 300.0);
+            let edit_scroll_h = layout.scroll_height(235.0, 200.0, 720.0);
+            let review_scroll_h = layout.scroll_height(295.0, 180.0, 620.0);
 
             // ── Pinned Header ─────────────────────────────────────────────────
             let clean_proj = strip_verbatim(&ed.project);
@@ -844,12 +946,15 @@ fn render_project_settings_modal(
                                                     12.0,
                                                     &[0.84, 0.16],
                                                 );
-                                                widgets::table_cell_center(ui, cols[0], |ui| {
-                                                    ui.label(
-                                                        RichText::new(p)
-                                                            .monospace()
-                                                            .color(pal.text_primary)
-                                                            .size(12.0),
+                                                widgets::table_cell(ui, cols[0], |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(p)
+                                                                .monospace()
+                                                                .color(pal.text_primary)
+                                                                .size(12.0),
+                                                        )
+                                                        .wrap(),
                                                     );
                                                 });
                                                 widgets::table_cell_right(ui, cols[1], |ui| {
@@ -1008,12 +1113,15 @@ fn render_project_settings_modal(
                                                     12.0,
                                                     &ws_weights,
                                                 );
-                                                widgets::table_cell_center(ui, cols[0], |ui| {
-                                                    ui.label(
-                                                        RichText::new(&w.path)
-                                                            .monospace()
-                                                            .color(pal.text_primary)
-                                                            .size(12.0),
+                                                widgets::table_cell(ui, cols[0], |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&w.path)
+                                                                .monospace()
+                                                                .color(pal.text_primary)
+                                                                .size(12.0),
+                                                        )
+                                                        .wrap(),
                                                     );
                                                 });
                                                 widgets::table_cell_center(ui, cols[1], |ui| {
@@ -1026,24 +1134,30 @@ fn render_project_settings_modal(
                                                         ui, &w.kind, col, false, pal,
                                                     );
                                                 });
-                                                widgets::table_cell_center(ui, cols[2], |ui| {
-                                                    ui.label(
-                                                        RichText::new(w.ops.join(", "))
-                                                            .monospace()
-                                                            .color(pal.text_secondary)
-                                                            .size(11.5),
+                                                widgets::table_cell(ui, cols[2], |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(w.ops.join(", "))
+                                                                .monospace()
+                                                                .color(pal.text_secondary)
+                                                                .size(11.5),
+                                                        )
+                                                        .wrap(),
                                                     );
                                                 });
-                                                widgets::table_cell_center(ui, cols[3], |ui| {
+                                                widgets::table_cell(ui, cols[3], |ui| {
                                                     let roles = if w.roles.is_empty() {
                                                         "all".to_owned()
                                                     } else {
                                                         w.roles.join(", ")
                                                     };
-                                                    ui.label(
-                                                        RichText::new(roles)
-                                                            .color(pal.text_secondary)
-                                                            .size(11.5),
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(roles)
+                                                                .color(pal.text_secondary)
+                                                                .size(11.5),
+                                                        )
+                                                        .wrap(),
                                                     );
                                                 });
                                                 widgets::table_cell_right(ui, cols[4], |ui| {
@@ -1253,12 +1367,15 @@ fn render_project_settings_modal(
                                                     12.0,
                                                     &[0.44, 0.56],
                                                 );
-                                                widgets::table_cell_center(ui, cols[0], |ui| {
-                                                    ui.label(
-                                                        RichText::new(dir)
-                                                            .monospace()
-                                                            .color(pal.text_primary)
-                                                            .size(12.0),
+                                                widgets::table_cell(ui, cols[0], |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(dir)
+                                                                .monospace()
+                                                                .color(pal.text_primary)
+                                                                .size(12.0),
+                                                        )
+                                                        .wrap(),
                                                     );
                                                 });
                                                 widgets::table_cell_right(ui, cols[1], |ui| {
@@ -1543,7 +1660,7 @@ fn render_project_settings_review_body(
             ));
         }
 
-        let weights = [0.15, 0.17, 0.68];
+        let weights = [0.12, 0.14, 0.74];
         widgets::modal_scroll_body(ui, "projects_settings_review_scroll", max_scroll_h, |ui| {
             widgets::table_frame(ui, pal, |ui, full_w| {
                 widgets::table_row_frame(ui, full_w, true, false, pal, |ui, inner_w| {
@@ -1590,12 +1707,15 @@ fn render_project_settings_review_body(
                                             .size(12.0),
                                     );
                                 });
-                                widgets::table_cell_center(ui, cols[2], |ui| {
-                                    ui.label(
-                                        RichText::new(detail)
-                                            .monospace()
-                                            .color(pal.text_primary)
-                                            .size(11.5),
+                                widgets::table_cell(ui, cols[2], |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(detail)
+                                                .monospace()
+                                                .color(pal.text_primary)
+                                                .size(11.5),
+                                        )
+                                        .wrap(),
                                     );
                                 });
                             },
@@ -1640,7 +1760,7 @@ fn render_forget_modal(
             );
             ui.add_space(6.0);
 
-            let body_h = layout.scroll_height(210.0, 100.0, 260.0);
+            let body_h = layout.scroll_height(190.0, 120.0, 320.0);
             widgets::modal_scroll_body(ui, "projects_forget_modal_scroll", body_h, |ui| {
                 ui.label(
                     RichText::new(strip_verbatim(&proj.project).display().to_string())
@@ -1765,7 +1885,8 @@ fn render_skills_modal(
 
             ui.add_space(10.0);
 
-            let body_h = layout.scroll_height(280.0, 140.0, 360.0);
+            let reserved = if confirm_meta.is_some() { 245.0 } else { 190.0 };
+            let body_h = layout.scroll_height(reserved, 180.0, 580.0);
             let blocked = preview.batch_guard.blocks_writes();
             widgets::modal_scroll_body(ui, "projects_skills_modal_scroll", body_h, |ui| {
                 // Planned file changes table right inside the modal (full-width proportional columns)
