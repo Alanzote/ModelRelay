@@ -32,6 +32,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: "windows-x64"
+          # Read-only restore of main's warm cache; avoid duplicating on every release tag.
+          save-if: false
           workspaces: |
             . -> target
             tests/fixtures/mock-backend -> local/mock-build
@@ -142,6 +144,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: "windows-x64"
+          # Read-only restore so this 1-workspace signing job never shadows ci.yml's
+          # full 5-workspace windows-x64 cache.
+          save-if: false
 
       - name: Download unsigned release bundle
         uses: actions/download-artifact@v4

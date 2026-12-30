@@ -59,9 +59,6 @@ fn git_stdout(repo_root: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn compute_build_version(pkg_version: &str, repo_root: &Path) -> String {
-    if env::var("MODELRELAY_BUILD_METADATA").as_deref() == Ok("none") {
-        return pkg_version.to_owned();
-    }
     let Some(sha_raw) = git_stdout(repo_root, &["rev-parse", "--short=7", "HEAD"]) else {
         return pkg_version.to_owned();
     };
@@ -85,8 +82,22 @@ fn compute_build_version(pkg_version: &str, repo_root: &Path) -> String {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=MODELRELAY_BUILD_METADATA");
     let pkg_version = env!("CARGO_PKG_VERSION");
+    let mode = env::var("MODELRELAY_BUILD_METADATA").ok();
+    if mode.as_deref() == Some("none") {
+        println!("cargo:rustc-env=MODELRELAY_BUILD_VERSION={pkg_version}");
+        return;
+    }
+    let is_debug = env::var("PROFILE").as_deref() == Ok("debug");
+    if is_debug && mode.as_deref() != Some("git") {
+        // Avoid watching `.git/*` in debug/test builds so routine commits and staging
+        // do not invalidate `modelrelay-core` and balloon `target/debug/` caches.
+        // Emits valid SemVer 2.0.0 build metadata so `is_dev_build()` stays true.
+        println!("cargo:rustc-env=MODELRELAY_BUILD_VERSION={pkg_version}+dev");
+        return;
+    }
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     watch_git_files(&repo_root);
     let build_version = compute_build_version(pkg_version, &repo_root);

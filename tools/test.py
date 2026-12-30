@@ -58,6 +58,7 @@ PARALLEL_OFFLINE_SUITES: Tuple[str, ...] = (
     "tests/offline/cold_catalog.py",
     "tests/offline/migrate_agent_v3_store_test.py",
     "tests/offline/version_changelog_test.py",
+    "tests/offline/clean_tool_test.py",
     "tests/offline/diagnostics.py",
     "tests/offline/autostart_cli.py",
     "tests/offline/http_cancel.py",
@@ -103,7 +104,56 @@ def run_cmd(
 
 
 def invoke_cargo(args: Sequence[str]) -> None:
-    run_cmd(["cargo", *args])
+    env: dict[str, str] | None = None
+    if args and args[0] != "fmt":
+        # Avoid generating gigabytes of incremental compilation caches during
+        # full-suite runs while still honoring an explicit caller override.
+        env = dict(os.environ)
+        env.setdefault("CARGO_INCREMENTAL", "0")
+    run_cmd(["cargo", *args], env=env)
+
+
+def warn_if_build_caches_large(threshold_gib: float = 12.0) -> None:
+    cache_dirs = (
+        "target",
+        "local/lmstudio-plugin",
+        "local/opencode-provider-build",
+        "local/t3-code-build",
+        "local/mock-build",
+        "plugins/lmstudio-backend/target",
+        "plugins/opencode-provider/target",
+        "plugins/t3-code/target",
+        "tests/fixtures/mock-backend/target",
+    )
+    total = 0
+    for rel in cache_dirs:
+        root = REPO_ROOT / rel
+        if not root.exists() or root.is_symlink():
+            continue
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                stack.append(Path(entry.path))
+                            else:
+                                total += entry.stat(follow_symlinks=False).st_size
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+    gib = total / (1024 ** 3)
+    if gib >= threshold_gib:
+        print(
+            f"=== [disk] Cargo build caches are {gib:.1f} GiB — "
+            "run 'python -B tools/clean.py --sweep' (or '--debug' / '--all') to reclaim space ===",
+            flush=True,
+        )
 
 
 def invoke_python_suite(script: str, extra_args: Sequence[str] = ()) -> None:
@@ -267,6 +317,7 @@ def main(argv: List[str] | None = None) -> int:
         invoke_python_suite("tests/desktop/operator_deadlines.py")
         invoke_python_suite("tests/desktop/concurrency.py")
 
+    warn_if_build_caches_large()
     return 0
 
 

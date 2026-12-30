@@ -36,6 +36,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: "windows-x64"
+          # Only persist updated caches on main so PR branches read-through warm caches
+          # without multiplying cache entries toward GitHub's 10 GB repository cap.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             . -> target
             tests/fixtures/mock-backend -> local/mock-build
@@ -65,6 +68,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: "seam-${{ matrix.os }}"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Verify version metadata
         run: python3 -B tools/version.py check
