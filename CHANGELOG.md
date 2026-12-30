@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.2] — 2026-12-30
+
+Patch release unifying Tray UI Projects, Benchmarks, and Updates modals with responsive sizing and table alignment fixes, and hardening MCP repository snapshots against Windows non-symlink reparse points and large gitignored directory trees.
+
 ### Changed
 - **Tray UI — Projects & Benchmarks modals and responsive sizing:** Converted **Projects → Add a Project**, **Benchmarks → Run & Sweep → Plan Preview & Preflight Checklist**, and **Benchmarks → History & Compare → Inspect Run Detail** from inline panels into centered modals matching the shared `modal_header` / `modal_scroll_body` / `modal_footer` chrome, expanded responsive `ModalSize::Medium` (`720 px`) and `ModalSize::Wide` (`920 px`) widths plus Projects/Benchmarks scroll budgets to prevent premature scrolling on small tables while preserving `840 × 600` minimum-window fit, and aligned the **Release Update** and **Update Rollback** modals onto `modal_header` and `modal_footer`.
 
