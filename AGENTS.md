@@ -13,6 +13,8 @@ Maintain and extend ModelRelay according to [README](README.md) and the living a
 - Safe install/update/uninstall: versioned source, plan/diff, explicit consent, ownership receipts, hashes, backups, conflict detection, symlink/hardlink refusal, and rollback. Never mutate live integration files mid-batch. Never touch private app databases, add hidden auto-update, or require admin elevation.
 - Tray UI must reflect actual state (never optimistic status); async operations must not block the UI event loop. External backends stay running on exit; managed shutdown drains, verifies idle, and stops only owned services. Never auto-load a model when idle.
 - Tests and reports must distinguish directly measured, user-reported, proposed, and NOT RUN. Never weaken independent acceptance tests. Preserve user edits; avoid destructive Git cleanup. Record discrepancies and architectural decisions.
+- Never reference external or private repositories, target project names, workstation-specific absolute paths, usernames, hostnames, or project-specific directory layouts in tracked code, tests, fixtures, docs, `STATUS.md`, `CHANGELOG.md`, `DECISIONS.md`, or commit messages. Always use generic synthetic fixture names and anonymized descriptions when documenting bug reproductions, benchmarks, or verification evidence derived from external projects.
+- Protect `main`: never commit or push directly to `main`. Perform all work on dedicated feature or fix side branches (one scoped branch and pull request per feature or fix, e.g., `feat/...` or `fix/...`) and merge into `main` exclusively through pull requests.
 
 ## Starting work
 
