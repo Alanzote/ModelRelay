@@ -56,7 +56,7 @@ Please preserve these core invariants in every pull request:
 1. Fork the repository and create a focused branch from `main`.
 2. Add or update automated tests covering your change (never weaken existing acceptance tests).
 3. Run `python -B tools/test.py` and confirm `git diff --check` is clean.
-4. Update relevant living documentation under `docs/` and add a concise bullet under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md) for user-visible changes.
+4. Update relevant living documentation under `docs/` and add a concise fragment file under [`docs/changelog.d/`](docs/changelog.d/README.md) (`<slug>.<added|changed|fixed|deprecated|removed|security>.md`) for user-visible changes instead of editing [CHANGELOG.md](CHANGELOG.md) directly.
 5. Open a pull request describing the motivation, changes, and exact verification commands you ran (clearly distinguishing directly measured checks from anything not run).
 
 ## Licensing of Contributions
