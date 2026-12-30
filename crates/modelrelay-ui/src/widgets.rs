@@ -704,7 +704,8 @@ pub fn table_row_frame(
         .inner_margin(Margin::symmetric(h_pad, v_pad))
         .show(ui, |ui| {
             let inner_w = (full_w - f32::from(h_pad) * 2.0).max(80.0);
-            ui.set_width(inner_w);
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
             ui.allocate_ui_with_layout(
                 vec2(inner_w, if is_header { 20.0 } else { 28.0 }),
                 Layout::left_to_right(Align::Center),
@@ -818,9 +819,9 @@ pub fn chip_tab(ui: &mut Ui, label: &str, selected: bool, pal: &Palette) -> Resp
 pub enum ModalSize {
     /// Narrow confirmation or alert dialogs (`400..=560 px`).
     Compact,
-    /// Standard detail, preview, or diff dialogs (`440..=640 px`).
+    /// Standard detail, preview, or diff dialogs (`460..=720 px`).
     Medium,
-    /// Structured editors with tables, forms, and tabs (`480..=760 px`).
+    /// Structured editors with tables, forms, and tabs (`480..=920 px`).
     Wide,
 }
 
@@ -829,8 +830,8 @@ impl ModalSize {
     pub const fn width_bounds(self) -> (f32, f32) {
         match self {
             Self::Compact => (400.0, 560.0),
-            Self::Medium => (440.0, 640.0),
-            Self::Wide => (480.0, 760.0),
+            Self::Medium => (460.0, 720.0),
+            Self::Wide => (480.0, 920.0),
         }
     }
 
@@ -1418,23 +1419,28 @@ mod tests {
         let wide = ModalLayout::for_viewport(min_vp, ModalSize::Wide);
 
         assert_eq!(compact.width, 560.0);
-        assert_eq!(medium.width, 640.0);
+        assert_eq!(medium.width, 720.0);
         assert_eq!(wide.width, 760.0);
         assert!(wide.width < min_vp.x);
-        assert_eq!(wide.scroll_height(270.0, 160.0, 440.0), 330.0);
-        assert_eq!(medium.scroll_height(260.0, 140.0, 360.0), 340.0);
+        assert_eq!(wide.scroll_height(235.0, 200.0, 720.0), 365.0);
+        assert_eq!(medium.scroll_height(245.0, 180.0, 580.0), 355.0);
+
+        // Default desktop window (960x680) lets Wide modals expand beyond 760px.
+        let default_vp = vec2(960.0, 680.0);
+        let default_wide = ModalLayout::for_viewport(default_vp, ModalSize::Wide);
+        assert_eq!(default_wide.width, 880.0);
 
         // Large 4K viewport stays cleanly capped at preset maximums.
         let large_vp = vec2(2560.0, 1440.0);
         let large_wide = ModalLayout::for_viewport(large_vp, ModalSize::Wide);
-        assert_eq!(large_wide.width, 760.0);
-        assert_eq!(large_wide.scroll_height(270.0, 160.0, 440.0), 440.0);
+        assert_eq!(large_wide.width, 920.0);
+        assert_eq!(large_wide.scroll_height(235.0, 200.0, 720.0), 720.0);
 
         // Very tight viewport never overflows width or panics on clamp bounds.
         let tiny_vp = vec2(420.0, 300.0);
         let tiny_wide = ModalLayout::for_viewport(tiny_vp, ModalSize::Wide);
         assert!(tiny_wide.width <= tiny_vp.x - 32.0);
-        let tiny_scroll = tiny_wide.scroll_height(270.0, 160.0, 440.0);
+        let tiny_scroll = tiny_wide.scroll_height(235.0, 200.0, 720.0);
         assert!(tiny_scroll >= 80.0 && tiny_scroll <= tiny_vp.y - 160.0);
     }
 
