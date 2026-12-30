@@ -1,5 +1,16 @@
 # ModelRelay status
 
+## Release `v0.1.2` Cut | 2026-12-30
+
+- **Version bump & changelog ([`Cargo.toml`](Cargo.toml), [`crates/modelrelay-plugin-sdk/Cargo.toml`](crates/modelrelay-plugin-sdk/Cargo.toml), [`CHANGELOG.md`](CHANGELOG.md)):**
+  - Bumped workspace + `modelrelay-plugin-sdk` from `0.1.1` to **`0.1.2`** via `python -B tools/version.py set 0.1.2 --target workspace` (keeping unchanged first-party plugins `lmstudio-backend`, `opencode-provider`, and `t3-code` on independent `0.1.0`), refreshed all `Cargo.lock` files offline, and promoted `CHANGELOG.md` `## [0.1.2] — 2026-12-30` via `python -B tools/version.py changelog 0.1.2` (0 unconsumed fragments remaining in `docs/changelog.d/`).
+- **Directly measured local verification (`2026-12-30`, `rustc 1.101.0`):**
+  - `python -B tools/test.py --offline --headless`: all 5 Cargo manifests (`cargo fmt --check`, strict `cargo clippy --locked --offline --all-targets -- -D warnings` with 0 warnings, Rust unit/integration/headless-UI tests), zero-GUI `modelrelay-cli` dep check, `python -B tools/version.py check` (`workspace=0.1.2, sdk=0.1.2, plugins=4 verified, 0 legacy identifiers, changelog_fragments=0 verified`), `tests/offline/windows_resources.ps1` (`0.1.2` PE resources), and `14/14` parallel offline Python suites: **PASS**.
+  - `python -B tools/package_release.py --version 0.1.2 --offline --smoke-test`: **PASS** (`11,544,345`-byte `modelrelay-v0.1.2-windows-x86_64.zip`, `CHANGELOG.md` `0.1.2` notes extracted, PE resources and clean-machine unpack verified).
+- **NOT RUN locally (deferred to CI / operator sign-off):**
+  - `tests/offline/benchmark_cli.py` and `tests/offline/update_cli.py` (blocked fail-closed locally on preflight by the workstation's active live relay; covered by GitHub Actions CI `windows-latest` and `release.yml`).
+  - Interactive desktop/tray (`--desktop --tray --lifetime`) and OpenCode (`--opencode`) live suites.
+
 ## MCP Windows Reparse-Point Fallback, Diagnostic Link Errors & Plan-Aware Ignored-Dir Pruning | 2026-12-30
 
 - **Scope snapshot/seal reparse-point & large-repo handling ([`crates/modelrelay-mcp/Cargo.toml`](crates/modelrelay-mcp/Cargo.toml), [`crates/modelrelay-mcp/src/scope.rs`](crates/modelrelay-mcp/src/scope.rs), [`crates/modelrelay-mcp/src/engine.rs`](crates/modelrelay-mcp/src/engine.rs)):**
