@@ -11,8 +11,8 @@ use crate::{
     },
     require,
     scope::{
-        self, Delta, Entry, Grant, Snapshot, Workspace, delta, reader_seal_in, snapshot_in,
-        undeclared_ignored_dirs,
+        self, Delta, Entry, Grant, Snapshot, Workspace, delta, reader_seal_in_for_plan,
+        snapshot_in_for_plan, undeclared_ignored_dirs,
     },
     store::{self, SCHEMA},
 };
@@ -2021,7 +2021,7 @@ pub fn plan(
                     .with_hint("set plan.baseline to the full 40-char git rev-parse HEAD SHA"),
             );
         }
-        let base = snapshot_in(&main_for_plan)?;
+        let base = snapshot_in_for_plan(&main_for_plan, Some(&plan))?;
         issues.extend(scope::collect_plan_issues_with_defaults(
             &main_for_plan,
             &plan,
@@ -2125,7 +2125,7 @@ pub fn plan(
                 .with_hint("set plan.baseline to the full 40-char git rev-parse HEAD SHA"),
         );
     }
-    let base = snapshot_in(&db.project)?;
+    let base = snapshot_in_for_plan(&db.project, Some(&plan))?;
     issues.extend(scope::collect_plan_issues_with_defaults(
         &db.project,
         &plan,
@@ -2370,7 +2370,7 @@ fn reserve_one(
         allow_pair: slots == 2 || t.route_override.is_some(),
         reader_seal: t
             .read_only
-            .then(|| reader_seal_in(&db.project))
+            .then(|| reader_seal_in_for_plan(&db.project, Some(&s.plan)))
             .transpose()?,
         permit_digest: pin_in(&db.project, permit.as_bytes())?,
         submitted_at: None,
@@ -2625,7 +2625,7 @@ pub fn activate_wave(
         &["diff", "--cached", "--name-only", "HEAD", "--"],
     )?
     .is_empty();
-    let files = snapshot_in(&db.project)?;
+    let files = snapshot_in_for_plan(&db.project, Some(&s.plan))?;
     let now = now_secs()?;
 
     let use_worktree = should_use_worktree_for_wave(&s, max_to_reserve, opts.isolation);
@@ -2951,7 +2951,7 @@ pub fn replace_pre_ready(
         &["diff", "--cached", "--name-only", "HEAD", "--"],
     )?
     .is_empty();
-    let files = snapshot_in(&db.project)?;
+    let files = snapshot_in_for_plan(&db.project, Some(&s.plan))?;
     if staged || current != s.head {
         issues.push(ValidationIssue::critical(
             "git_drift",
@@ -2969,7 +2969,7 @@ pub fn replace_pre_ready(
         ));
     }
     if s.active().any(|j| s.plan.tasks[j].read_only) {
-        let seal = reader_seal_in(&db.project)?;
+        let seal = reader_seal_in_for_plan(&db.project, Some(&s.plan))?;
         if s.active()
             .any(|j| s.plan.tasks[j].read_only && s.records[j].reader_seal.as_ref() != Some(&seal))
         {
@@ -3049,7 +3049,7 @@ pub fn replace_pre_ready(
         s.records[i].skill_hash = hash;
     }
     if s.plan.tasks[i].read_only {
-        s.records[i].reader_seal = Some(reader_seal_in(&db.project)?);
+        s.records[i].reader_seal = Some(reader_seal_in_for_plan(&db.project, Some(&s.plan))?);
     }
 
     if let Err(e) = db.save(&s) {
@@ -3139,7 +3139,7 @@ pub fn sync_worktree(
         &["diff", "--cached", "--name-only", "HEAD", "--"],
     )?
     .is_empty();
-    let main_files = snapshot_in(&db.project)?;
+    let main_files = snapshot_in_for_plan(&db.project, Some(&s.plan))?;
     let settled_scope = scope::effective_tasks(&s, s.cursor);
     let main_ok = !main_staged
         && main_head == s.head
@@ -3157,7 +3157,7 @@ pub fn sync_worktree(
         .head_base
         .clone()
         .unwrap_or_else(|| scope::tracked_only(&s.base));
-    let wt_files = snapshot_in(&wt)?;
+    let wt_files = snapshot_in_for_plan(&wt, Some(&s.plan))?;
     let wt_clean_base = scope::reconcile_worktree_base(&wt, &head_base, &wt_files)?;
     require_err(scope::tracked_only(&wt_files) == wt_clean_base, || {
         AgentError::detail(
@@ -3175,7 +3175,7 @@ pub fn sync_worktree(
         &wt_clean_base,
         None,
     )?;
-    let wt_after = snapshot_in(&wt)?;
+    let wt_after = snapshot_in_for_plan(&wt, Some(&s.plan))?;
     let eff = scope::effective_task(&s, i);
     let wt_str = wt.to_string_lossy().into_owned();
     s.records[i].worktree_path = Some(wt_str.clone());
@@ -3250,7 +3250,7 @@ pub fn progress(
         let wt_head = head_in(&wt)?;
         let wt_staged =
             !git_in(&wt, &["diff", "--cached", "--name-only", "HEAD", "--"])?.is_empty();
-        let wt_files = snapshot_in(&wt)?;
+        let wt_files = snapshot_in_for_plan(&wt, Some(&s.plan))?;
         let wt_base = match s.records[i].worktree_base.clone() {
             Some(b) => b,
             None => {
@@ -3283,7 +3283,7 @@ pub fn progress(
             &["diff", "--cached", "--name-only", "HEAD", "--"],
         )?
         .is_empty();
-        let files = snapshot_in(&db.project)?;
+        let files = snapshot_in_for_plan(&db.project, Some(&s.plan))?;
         let changes = delta(&s.plan, &eff, &s.base, &files);
         let mut findings = check_common_drift(&db.project, &s, &files, &current, staged)?;
         for c in &changes {
@@ -3316,13 +3316,13 @@ fn check_common_drift(
     files: &Snapshot,
     current: &str,
     staged: bool,
-) -> Result<Vec<Finding>> {
+) -> AgentResult<Vec<Finding>> {
     let mut f = Vec::new();
     if staged || current != s.head {
         f.push(Finding::critical("git_drift"))
     }
     let drift = if s.active().any(|j| s.plan.tasks[j].read_only) {
-        let seal = reader_seal_in(project)?;
+        let seal = reader_seal_in_for_plan(project, Some(&s.plan))?;
         files != &s.base
             || s.active().any(|j| {
                 s.plan.tasks[j].read_only && s.records[j].reader_seal.as_ref() != Some(&seal)
@@ -3379,7 +3379,7 @@ pub fn submit(
         let wt_head = head_in(&wt)?;
         let wt_staged =
             !git_in(&wt, &["diff", "--cached", "--name-only", "HEAD", "--"])?.is_empty();
-        let wt_files = snapshot_in(&wt)?;
+        let wt_files = snapshot_in_for_plan(&wt, Some(&s.plan))?;
         let wt_base = match s.records[i].worktree_base.clone() {
             Some(b) => b,
             None => {
@@ -3420,7 +3420,7 @@ pub fn submit(
             &["diff", "--cached", "--name-only", "HEAD", "--"],
         )?
         .is_empty();
-        let files = snapshot_in(&db.project)?;
+        let files = snapshot_in_for_plan(&db.project, Some(&s.plan))?;
         let changes = delta(&s.plan, &eff, &s.base, &files);
         let mut findings = check_common_drift(&db.project, &s, &files, &current, staged)?;
         findings.extend(inspect_task(&eff, &files, &changes, &sub));
@@ -3552,8 +3552,8 @@ pub fn settle(
         let wt_head = head_in(&wt)?;
         let wt_staged =
             !git_in(&wt, &["diff", "--cached", "--name-only", "HEAD", "--"])?.is_empty();
-        let wt_files = snapshot_in(&wt)?;
-        let main_files = snapshot_in(&db.project)?;
+        let wt_files = snapshot_in_for_plan(&wt, Some(&s.plan))?;
+        let main_files = snapshot_in_for_plan(&db.project, Some(&s.plan))?;
         let raw_head_base = s
             .head_base
             .clone()
@@ -3618,7 +3618,7 @@ pub fn settle(
                 Some(&deliverable_paths),
             ) {
                 Ok(_) => {
-                    let main_after = snapshot_in(&db.project)?;
+                    let main_after = snapshot_in_for_plan(&db.project, Some(&s.plan))?;
                     s.records[i].settled_at = Some(now);
                     s.records[i].receipt = Some(receipt);
                     s.records[i].changes = wt_changes.clone();
@@ -3642,8 +3642,8 @@ pub fn settle(
                         wt_cleaned = Some(false);
                     }
                 }
-                Err(code) => {
-                    f.push(Finding::critical(code));
+                Err(err) => {
+                    f.push(Finding::critical(err.code));
                     ok = false;
                     has_critical = true;
                 }
@@ -3657,7 +3657,7 @@ pub fn settle(
         }
         (ok, f, wt_cleaned)
     } else {
-        let files = snapshot_in(&db.project)?;
+        let files = snapshot_in_for_plan(&db.project, Some(&s.plan))?;
         let changes = delta(&s.plan, &eff, &s.base, &files);
         let mut f = check_common_drift(&db.project, &s, &files, &current, staged)?;
         let sealed = scope::seal_snapshot(&s.plan, &eff, &files);
@@ -3819,7 +3819,12 @@ fn diff_for_state(
         } else {
             &s.base
         };
-        live = delta(&s.plan, &eff, base_snap, &snapshot_in(&live_root)?);
+        live = delta(
+            &s.plan,
+            &eff,
+            base_snap,
+            &snapshot_in_for_plan(&live_root, Some(&s.plan))?,
+        );
         &live
     } else {
         &record.changes
@@ -3876,7 +3881,7 @@ pub fn review(
     let mut drift_out = None;
     let mut drift_free = None;
     if !s.closed {
-        let current = snapshot_in(&db.project)?;
+        let current = snapshot_in_for_plan(&db.project, Some(&s.plan))?;
         let staged = !git_in(
             &db.project,
             &["diff", "--cached", "--name-only", "HEAD", "--"],
@@ -4178,9 +4183,9 @@ pub fn close(
                     "HEAD or Git index changed; refusing amend_scope",
                 ));
             }
-            let files = snapshot_in(&target_root)?;
+            let files = snapshot_in_for_plan(&target_root, Some(&s.plan))?;
             if s.active().any(|j| s.plan.tasks[j].read_only) {
-                let seal = reader_seal_in(&db.project)?;
+                let seal = reader_seal_in_for_plan(&db.project, Some(&s.plan))?;
                 if s.active().any(|j| {
                     s.plan.tasks[j].read_only && s.records[j].reader_seal.as_ref() != Some(&seal)
                 }) {
@@ -4651,7 +4656,7 @@ pub fn close(
                 &["diff", "--cached", "--name-only", "HEAD", "--"],
             )?
             .is_empty();
-            let files = snapshot_in(&db.project)?;
+            let files = snapshot_in_for_plan(&db.project, Some(&s.plan))?;
             let settled_scope = scope::effective_tasks(&s, s.cursor);
             let generated_only = files == s.base
                 || scope::only_generated_drift(&s.plan, &settled_scope, &s.base, &files);
@@ -4711,7 +4716,7 @@ pub fn close(
                 &["diff", "--cached", "--name-only", "HEAD", "--"],
             )?
             .is_empty();
-            let files = snapshot_in(&db.project)?;
+            let files = snapshot_in_for_plan(&db.project, Some(&s.plan))?;
             let a = approval.ok_or("schema")?;
             collect_approval_issues(&a, &s, &mut issues);
             let settled_scope = scope::effective_tasks(&s, s.cursor);

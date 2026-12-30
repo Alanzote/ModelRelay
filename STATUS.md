@@ -1,5 +1,19 @@
 # ModelRelay status
 
+## MCP Windows Reparse-Point Fallback, Diagnostic Link Errors & Plan-Aware Ignored-Dir Pruning | 2026-12-30
+
+- **Scope snapshot/seal reparse-point & large-repo handling ([`crates/modelrelay-mcp/Cargo.toml`](crates/modelrelay-mcp/Cargo.toml), [`crates/modelrelay-mcp/src/scope.rs`](crates/modelrelay-mcp/src/scope.rs), [`crates/modelrelay-mcp/src/engine.rs`](crates/modelrelay-mcp/src/engine.rs)):**
+  - Added a Windows `FSCTL_GET_REPARSE_POINT` fallback (`read_windows_reparse_hash`) when `std::fs::read_link` fails on a `FILE_ATTRIBUTE_REPARSE_POINT` (`0x400`) entry (e.g., WSL `IO_REPARSE_TAG_LX_SYMLINK` `0xA000001D`), recording a deterministic `link:reparse:<tag>:<sha256>` hash over the raw reparse buffer so fail-closed link tamper/drift detection remains intact.
+  - Promoted `scope::snapshot_in`, `scope::reader_seal_in`, `scope::apply_tracked_deltas`, and `engine::check_common_drift` to `AgentResult<...>` so genuine symlink/reparse-point inspection failures preserve `code: "link"` while returning the repo-relative path and underlying OS error(s) in `AgentError.detail` (along with path context on `encoding` and `unsupported_path`).
+  - Added plan-aware `SnapshotPolicy` (`snapshot_in_for_plan` / `reader_seal_in_for_plan`) backed by `git ls-files -z` and `git ls-files --others --ignored --exclude-standard --directory -z`: full-churn (`create|modify|delete`) declared `generated` gitignored directories are pruned in O(1) (`ignored-dir`), large undeclared gitignored directories (`> 256` entries) are folded into a single metadata digest (`ignored-dir-meta:<sha256>`) while still emitting `undeclared_ignored_dirs` warnings and catching top-level mutations, and tracked files, `.modelrelay`, `protected` paths, task grants, and `research` workspaces are never pruned. Also switched `apply_tracked_deltas` pre-validation to O(|ops|) `snapshot_paths_in`.
+  - Added unit tests `read_link_hash_returns_diagnostic_error_on_failure`, Windows `windows_lx_symlink_reparse_point_snapshots_and_detects_mutation`, and `plan_aware_snapshot_prunes_generated_folds_large_undeclared_and_preserves_protected_research_tracked`.
+- **Directly measured verification (`2026-12-30`):**
+  - Live read-only `mr_plan` (`validate_only: true`) benchmark against a large local Windows test repository (~1.29M gitignored files across declared `generated` build directories and an undeclared tooling cache, plus ~1.7K protected files) dropped from `>120s` timeout + `540+ MB` RAM to **`2.09s`** end-to-end (`[0.437s] initialize` → `[2.531s] mr_plan` response), with zero `"link"` errors.
+  - Full `python -B tools/test.py --offline --headless`: **PASS** (all 5 Cargo manifests, strict `cargo clippy --locked --offline --all-targets -- -D warnings`, all Rust tests including `modelrelay-mcp` `16/16` and `modelrelay-ui` `10/10` headless, zero-GUI `modelrelay-cli` dep check, `python -B tools/version.py check`, `tests/offline/windows_resources.ps1`, and all **`15/15`** offline Python suites including `benchmark_cli.py` and `update_cli.py`).
+  - Deployed updated release binaries to `local/operator/` with `.prev` backups and SHA-256 parity verified (`modelrelay.exe` `AFDE0CAB8053B926FB4EBA08155E352EEEFC41FA2620FB04977F034C09AED730`, `modelrelay-tray.exe` `B8D1907B9291EFB72CB07EB887260E03187AB80BC975BE9D2FC29300BF367119`).
+- **NOT RUN / deferred:**
+  - Live desktop/tray harnesses (`--headless` used during automated run).
+
 ## Companion UI Modal Consistency, Sizing & Project Settings Table Alignment | 2026-12-30
 
 - **Projects, Benchmarks & Updates modals ([`crates/modelrelay-ui/src/{widgets,state,views/{projects,benchmarks,updates}}.rs`](crates/modelrelay-ui/src/), [`crates/modelrelay-ui/tests/headless_ui.rs`](crates/modelrelay-ui/tests/headless_ui.rs)):**
