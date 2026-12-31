@@ -857,10 +857,55 @@ pub async fn finalize_agentic_run(
         verify_directories(&state)?;
         for dir in [&workspace_dir, &permit_dir] {
             check_directory_chain(dir)?;
-            fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+            if let Err(err) = remove_disposable_dir_with_retry(dir) {
+                eprintln!(
+                    "warning: unable to remove disposable directory {} ({err}); remove it once external handles close",
+                    dir.display()
+                );
+            }
         }
     }
     Ok((run_dir, summary))
+}
+
+fn clear_readonly_recursive(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    let mut perms = meta.permissions();
+    if perms.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = fs::set_permissions(path, perms);
+    }
+    if meta.is_dir()
+        && let Ok(entries) = fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            clear_readonly_recursive(&entry.path());
+        }
+    }
+}
+
+fn remove_disposable_dir_with_retry(dir: &Path) -> std::io::Result<()> {
+    clear_readonly_recursive(dir);
+    let backoffs_ms = [0u64, 100, 250, 500, 800];
+    let mut last_err = None;
+    for delay in backoffs_ms {
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+            clear_readonly_recursive(dir);
+        }
+        match fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("cleanup failed")))
 }
 
 fn configure_workspace(
@@ -1294,6 +1339,20 @@ mod tests {
         );
         fs::remove_dir_all(dir).unwrap();
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remove_disposable_dir_clears_readonly_files() {
+        let root = fixture();
+        let nested = root.join("git_like").join("objects");
+        fs::create_dir_all(&nested).unwrap();
+        let ro_file = nested.join("pack");
+        fs::write(&ro_file, b"readonly").unwrap();
+        let mut perms = fs::metadata(&ro_file).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&ro_file, perms).unwrap();
+        remove_disposable_dir_with_retry(&root).unwrap();
+        assert!(!root.exists());
     }
 
     #[test]
