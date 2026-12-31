@@ -220,6 +220,35 @@ pub struct WaitIdleReply {
 /// engine benchmark processes (outside the managed desktop server).
 pub const CAP_RAW_ENGINE_BENCHMARK: &str = "raw_engine_benchmark";
 
+/// Optional single-load capture of the backend's effective profile settings.
+pub const CAP_PROFILE_CALIBRATION: &str = "profile_calibration";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalibrateProfileParams {
+    pub endpoint: SocketAddr,
+    pub model: String,
+    pub context: u32,
+    #[serde(default = "default_min_idle_checks")]
+    pub max_parallel: u32,
+    #[serde(default)]
+    pub unified_kv_cache: bool,
+    pub settings: Value,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_remote_backend: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalibrateProfileReply {
+    pub resolved_model_key: String,
+    pub context: u32,
+    pub max_parallel: u32,
+    pub unified_kv_cache: bool,
+    pub canonical_settings: Value,
+    pub load_ms: u64,
+}
+
 fn default_raw_engine_timeout_ms() -> u64 {
     600_000
 }
@@ -376,6 +405,39 @@ pub fn serve_observer<P: ObserverPlugin>(plugin: &mut P) -> io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn calibration_contracts_roundtrip() {
+        let p: CalibrateProfileParams = serde_json::from_value(json!({
+            "endpoint":"127.0.0.1:1234","model":"sample","context":8192,"settings":{}
+        }))
+        .unwrap();
+        assert_eq!(p.max_parallel, 1);
+        assert!(!p.unified_kv_cache && !p.allow_remote_backend);
+        let mut wire = serde_json::to_value(&p).unwrap();
+        assert!(wire.get("allow_remote_backend").is_none());
+        assert_eq!(
+            serde_json::from_value::<CalibrateProfileParams>(wire.clone()).unwrap(),
+            p
+        );
+        wire["extra"] = json!(1);
+        assert!(serde_json::from_value::<CalibrateProfileParams>(wire).is_err());
+        let r = CalibrateProfileReply {
+            resolved_model_key: p.model,
+            context: p.context,
+            max_parallel: 1,
+            unified_kv_cache: false,
+            canonical_settings: json!({"option":true}),
+            load_ms: 17,
+        };
+        let mut wire = serde_json::to_value(&r).unwrap();
+        assert_eq!(
+            serde_json::from_value::<CalibrateProfileReply>(wire.clone()).unwrap(),
+            r
+        );
+        wire["extra"] = json!(true);
+        assert!(serde_json::from_value::<CalibrateProfileReply>(wire).is_err());
+    }
 
     #[test]
     fn wait_idle_contracts_roundtrip_and_reject_unknown_fields() {

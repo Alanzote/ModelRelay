@@ -100,6 +100,7 @@ Capabilities drive both runtime routing and user-friendly capability chips in th
 | `discover_models` | `backend` | `discover_models` — read-only model catalog listing for Setup Wizard and Settings. |
 | `settings_schema` | `backend` / `provider` / `platform` | `settings_schema` — declarative UI form sections (`SettingField`, optional `ProfileFieldBinding` to bind capacity fields without vendor hardcoding, and optional `desktop_preset` executable candidates). |
 | `starter_presets` | `backend` | `starter_presets` — hardware-tier starter profiles, routes, and roles for the Initial Setup Wizard. |
+| `profile_calibration` | `backend` | `calibrate_profile` captures canonical settings for [benchmark calibration](benchmarks.md#calibrate-a-profile). |
 | `raw_engine_benchmark` | `backend` | `raw_engine_discover`, `raw_engine_start`, `raw_engine_stop` — optional isolated engine discovery and benchmarking for `modelrelay benchmark --engine raw`. |
 | `observation` | `backend` (observer) | Read-only observer mode (`ObserverPlugin` + `serve_observer`): allows `validate` + one `inspect`, rejecting all mutation RPCs. |
 | `provider` | `provider` / `platform` | `config_location`, `provider_fragment`, `apply_config` — transactional LLM provider config generation/removal. |
@@ -208,6 +209,12 @@ Reference implementations:
 - Minimal synthetic backend + benchmark fixture: [`tests/fixtures/mock-backend/`](../tests/fixtures/mock-backend/)
 
 ---
+
+### Optional profile calibration
+
+Advertise `CAP_PROFILE_CALIBRATION` in both the manifest and hello. Before lifecycle setup, accept SDK `CalibrateProfileParams` on `calibrate_profile`. Enforce loopback unless `allow_remote_backend` is explicit. Require verified empty residency, resolve one downloaded model, and load it once with the requested capacity and backend-defined settings. CLI overrides arrive as a flat object with literal dotted keys.
+
+Read the live load and prediction settings, preserving all effective fields in the same format accepted by `validate`. Reject unsupported requests and capacity drift. Check ownership and idle state before unloading, verify empty residency, then return `CalibrateProfileReply` with the exact key, capacity, `canonical_settings` and `load_ms`. On failure, clean up only a positively identified instance created by this call. Never replay an ambiguous mutation or return prompts, credentials or raw backend errors.
 
 ## 6. Testing, Staging & Pinning Your Plugin
 

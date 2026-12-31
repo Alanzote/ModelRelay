@@ -77,6 +77,20 @@ pub(super) fn connect_namespace(endpoint: SocketAddr, namespace: &str) -> Result
     if endpoint.ip() != Ipv4Addr::LOCALHOST || endpoint.port() == 0 {
         return Err(());
     }
+    connect_authorized(endpoint, namespace, false)
+}
+
+pub(super) fn connect_authorized(
+    endpoint: SocketAddr,
+    namespace: &str,
+    remote: bool,
+) -> Result<Client, ()> {
+    if endpoint.port() == 0
+        || endpoint.ip().is_unspecified()
+        || (!remote && !endpoint.ip().is_loopback())
+    {
+        return Err(());
+    }
     let deadline = Instant::now() + TIMEOUT;
     let stream = DeadlineStream {
         tcp: TcpStream::connect_timeout(&endpoint, TIMEOUT).map_err(|_| ())?,

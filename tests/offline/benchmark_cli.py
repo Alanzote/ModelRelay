@@ -147,6 +147,102 @@ class BenchmarkCliAcceptance(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.install_dir, _ = stage_install(self.root)
 
+    def test_calibrate_preview_run_apply_and_foreign_resident(self):
+        root = self.install_dir
+        relay, pins = (root / "config" / name for name in ("relay.json", "pins.json"))
+
+        def snapshot():
+            return {p: sha256_file(p) if p.is_file() else None for p in root.rglob("*")}
+
+        args = ["calibrate", "--install-dir", str(root), "--model", "model-3b",
+                "--profile-id", "gamma", "--model-id", "small", "--backend", "mock-bench",
+                "--context", "8192", "--slots", "2", "--unified-kv", "--json",
+                "--set", "lanes=6", "--set", "mtp=true", "--set", "test.ratio=0.5",
+                "--set", 'test.obj={"a":1,"b":2}', "--set", "test.mode=auto"]
+        before = snapshot()
+        preview = json.loads(run_cli(*args).stdout)
+        self.assertTrue(preview["preflight"]["ok"])
+        self.assertEqual((preview["model_action"], preview["profile_action"]), ("add", "add"))
+        self.assertEqual(preview["proposed"]["settings"], {
+            "lanes": 6, "mtp": True, "test.ratio": 0.5, "test.obj": {"a": 1, "b": 2},
+            "test.mode": "auto"})
+        self.assertEqual(before, snapshot())
+
+        measured = json.loads(run_cli(*args, "--run").stdout)
+        self.assertEqual(measured["resolved_model_key"], "mock/model-3b")
+        self.assertEqual(measured["canonical_settings"]["maxParallelPredictions"], 2)
+        artifact = json.loads(Path(measured["artifact"]).read_bytes())
+        self.assertEqual(artifact["load_ms"], 42)
+        self.assertNotIn("canonical_settings", artifact)
+        refused = run_cli(*args, "--run", "--apply", stdin_text="NO\n", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual([before[p] for p in (relay, pins)], [sha256_file(p) for p in (relay, pins)])
+
+        for context in (8192, 16384):
+            args[args.index("--context") + 1] = str(context)
+            proc = run_cli(*args, "--run", "--apply", stdin_text="APPLY\n")
+            self.assertIn("+++ b/config/relay.json", proc.stderr)
+            result = json.loads(proc.stdout)
+            self.assertTrue(Path(result["applied"]["backup_dir"]).is_dir())
+            self.assertEqual(json.loads(pins.read_bytes())["relay_sha256"], sha256_file(relay))
+            doc = json.loads(relay.read_bytes())
+            self.assertEqual(len(doc["models"]), 2)
+            self.assertEqual(doc["models"][-1], {"id": "small", "key": "mock/model-3b"})
+            self.assertEqual(len(doc["profiles"]), 3)
+            self.assertEqual(doc["profiles"][-1]["context"], context)
+            self.assertEqual(doc["profiles"][-1]["settings"], measured["canonical_settings"])
+
+        plugin = root / "plugins" / "mock-bench"
+        (plugin / "fault.txt").write_text("foreign", encoding="utf8")
+        before = snapshot()
+        failure = run_cli(*args, "--run", "--apply", stdin_text="APPLY\n", check=False)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn("foreign", failure.stderr)
+        self.assertEqual(before, snapshot())
+
+        manifest = plugin / "plugin.json"
+        data = json.loads(manifest.read_bytes())
+        data["capabilities"].remove("profile_calibration")
+        manifest.write_text(json.dumps(data), encoding="utf8")
+        plugin_pins = plugin.parent / "pins.json"
+        data = json.loads(plugin_pins.read_bytes())
+        data["plugins"]["mock-bench"]["manifest_sha256"] = sha256_file(manifest)
+        plugin_pins.write_text(json.dumps(data), encoding="utf8")
+        self.assertIn("profile_calibration", run_cli(*args, check=False).stderr)
+
+    def test_native_calibration_against_isolated_peer(self):
+        sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
+        from supervised_peer import backend, profile
+
+        def frame(i, method, params):
+            data = json.dumps(dict(id=i, method=method, params=params)).encode()
+            return len(data).to_bytes(4, "big") + data
+
+        plugin = plugin_bin("local/lmstudio-plugin", "lmstudio-backend")
+        settings = profile("developer")["settings"]
+        for fault in ("", "drift", "foreign"):
+            with self.subTest(fault=fault), backend() as peer:
+                peer.fault = fault
+                if fault == "foreign":
+                    peer.info = dict(type="llm", modelKey="other", identifier="other",
+                                     instanceReference="unowned", deviceIdentifier=None)
+                params = dict(endpoint="127.0.0.1:%d" % peer.server_address[1],
+                              model="model", context=65536, unified_kv_cache=True,
+                              settings={f["key"]: f["value"] for f in settings["load"]["fields"]})
+                request = frame(1, "hello", {"min": 1, "max": 1}) + frame(2, "calibrate_profile", params)
+                proc = subprocess.run([plugin], input=request, capture_output=True, timeout=15)
+                offset = 4 + int.from_bytes(proc.stdout[:4], "big")
+                reply = json.loads(proc.stdout[offset + 4:])
+                if fault:
+                    self.assertIn("error", reply)
+                else:
+                    actual = reply["result"]["canonical_settings"]
+                    for group in ("load", "prediction"):
+                        self.assertCountEqual(actual[group]["fields"], settings[group]["fields"])
+                self.assertEqual(peer.calls.count("loadModel"), int(fault != "foreign"))
+                self.assertEqual(peer.calls.count("unloadModel"), int(fault != "foreign"))
+                self.assertEqual(peer.info is None, fault != "foreign")
+
     def test_discover_verify_prefill_sweep_switch_compare_promote(self):
         inst = str(self.install_dir)
 

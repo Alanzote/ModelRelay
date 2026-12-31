@@ -63,7 +63,9 @@ fn discover(params: DiscoverModelsParams) -> Result<DiscoverModelsReply, Option<
     parse_catalog(result)
 }
 
-fn parse_catalog(result: Value) -> Result<DiscoverModelsReply, Option<String>> {
+pub(in crate::native) fn parse_catalog(
+    result: Value,
+) -> Result<DiscoverModelsReply, Option<String>> {
     let invalid = || detail("invalid catalog response");
     let items: Vec<Download> = serde_json::from_value(result).map_err(|_| invalid())?;
     let mut models = Vec::new();
@@ -270,7 +272,7 @@ struct Field {
     value: Value,
 }
 #[derive(Serialize, Deserialize)]
-struct Settings {
+pub(in crate::native) struct Settings {
     load: Fields,
     prediction: Fields,
 }
@@ -279,6 +281,26 @@ struct Checked<T> {
     checked: bool,
     value: T,
 }
+impl From<&crate::Profile> for Settings {
+    fn from(profile: &crate::Profile) -> Self {
+        fn fields(values: &std::collections::BTreeMap<String, Value>) -> Fields {
+            Fields {
+                fields: values
+                    .iter()
+                    .map(|(key, value)| Field {
+                        key: key.clone(),
+                        value: value.clone(),
+                    })
+                    .collect(),
+            }
+        }
+        Self {
+            load: fields(&profile.load),
+            prediction: fields(&profile.prediction),
+        }
+    }
+}
+
 fn checked(value: impl Serialize) -> serde_json::Result<Value> {
     serde_json::to_value(Checked {
         checked: true,

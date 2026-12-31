@@ -3,7 +3,10 @@ use super::lifecycle::detail;
 use super::raw_engine::RawEngineManager;
 use crate::Profile;
 use modelrelay_plugin_sdk::{
-    backend::{BeginReply, CAP_RAW_ENGINE_BENCHMARK, OperatorBeginParams, QualifyBeginParams},
+    backend::{
+        BeginReply, CAP_PROFILE_CALIBRATION, CAP_RAW_ENGINE_BENCHMARK, CalibrateProfileParams,
+        CalibrateProfileReply, OperatorBeginParams, QualifyBeginParams,
+    },
     manifest::HelloReply,
 };
 use serde_json::Value;
@@ -114,9 +117,13 @@ pub(super) fn validate_structural(profile: &Profile) -> Result<(), &'static str>
     if profile.model.trim().is_empty() {
         return Err("profile model key is empty");
     }
-    if profile.load.is_empty() || profile.prediction.is_empty() {
+    if profile.prediction.is_empty() {
         return Err("load and prediction settings must be non-empty");
     }
+    validate_proposal(profile)
+}
+
+fn validate_proposal(profile: &Profile) -> Result<(), &'static str> {
     let Some(context) = profile
         .load
         .get("llm.load.contextLength")
@@ -324,8 +331,15 @@ impl Adapter {
                 "starter_presets".into(),
                 "http_cancel".into(),
                 CAP_RAW_ENGINE_BENCHMARK.into(),
+                CAP_PROFILE_CALIBRATION.into(),
             ],
         }
+    }
+    pub(super) fn calibrate(raw: &str) -> Result<Value, Option<String>> {
+        let params: CalibrateProfileParams =
+            serde_json::from_str(raw).map_err(|_| detail("invalid calibration parameters"))?;
+        serde_json::to_value(calibrate(params)?)
+            .map_err(|_| detail("cannot encode calibration result"))
     }
     pub(super) fn raw_engine(
         &mut self,
@@ -437,10 +451,227 @@ impl Adapter {
     }
 }
 
+fn resolve_key(
+    request: &str,
+    keys: impl Iterator<Item = String>,
+) -> Result<String, Option<String>> {
+    if request.trim().is_empty() {
+        return Err(detail("empty model key"));
+    }
+    let mut matches: Vec<_> = keys
+        .filter(|key| key.starts_with(request) || key.ends_with(request))
+        .collect();
+    if matches.iter().any(|key| key == request) {
+        matches.retain(|key| key == request);
+    }
+    if matches.len() != 1 {
+        return Err(detail("missing or ambiguous downloaded model key"));
+    }
+    Ok(matches.remove(0))
+}
+
+fn proposal(params: &CalibrateProfileParams, model: String) -> Result<Profile, Option<String>> {
+    let mut profile = Profile {
+        model,
+        load: Default::default(),
+        prediction: Default::default(),
+    };
+    for (key, value) in params
+        .settings
+        .as_object()
+        .ok_or_else(|| detail("expected flat calibration settings"))?
+    {
+        let key = if key == "llm.load.maxParallelPredictions" {
+            "llm.load.numParallelSessions"
+        } else {
+            key
+        };
+        let fields = if key.starts_with("llm.load.") || key.starts_with("load.") {
+            &mut profile.load
+        } else if key.starts_with("llm.prediction.") {
+            &mut profile.prediction
+        } else {
+            return Err(detail(
+                "expected load.*, llm.load.* or llm.prediction.* key",
+            ));
+        };
+        if fields.insert(key.to_owned(), value.clone()).is_some() {
+            return Err(detail("duplicate calibration field"));
+        }
+    }
+    for (key, value) in [
+        ("llm.load.contextLength", Value::from(params.context)),
+        (
+            "llm.load.numParallelSessions",
+            Value::from(params.max_parallel),
+        ),
+        (
+            "llm.load.useUnifiedKvCache",
+            Value::from(params.unified_kv_cache),
+        ),
+    ] {
+        if profile
+            .load
+            .insert(key.into(), value.clone())
+            .is_some_and(|v| v != value)
+        {
+            return Err(detail("conflicting calibration capacity setting"));
+        }
+    }
+    validate_proposal(&profile).map_err(detail)?;
+    Ok(profile)
+}
+
+fn capture(
+    client: &mut super::wire::Client,
+    identity: &super::wire::Identity,
+    requested: &Profile,
+) -> Result<Value, Option<String>> {
+    client.check_processing_idle(identity)?;
+    let live = Profile {
+        model: identity.model_key.clone(),
+        load: client
+            .config("getLoadConfig", &identity.reference)
+            .map_err(|_| detail("calibration load config query failed"))?,
+        prediction: client
+            .config("getBasePredictionConfig", &identity.reference)
+            .map_err(|_| detail("calibration prediction config query failed"))?,
+    };
+    validate_structural(&live).map_err(detail)?;
+    // Prediction settings are shared model defaults. The load channel cannot override them.
+    if requested
+        .load
+        .iter()
+        .any(|(k, v)| live.load.get(k) != Some(v))
+        || requested
+            .prediction
+            .iter()
+            .any(|(k, v)| live.prediction.get(k) != Some(v))
+    {
+        return Err(detail(
+            "effective settings disagree with requested calibration fields",
+        ));
+    }
+    serde_json::to_value(super::lifecycle::bridge::metadata::Settings::from(&live))
+        .map_err(|_| detail("cannot encode effective settings"))
+}
+
+fn cleanup(
+    client: &mut super::wire::Client,
+    identity: &super::wire::Identity,
+) -> Result<(), Option<String>> {
+    let start = Instant::now();
+    *client.deadline() = start + super::wire::TIMEOUT;
+    client.check_processing_idle(identity)?;
+    client.verify_resident_match(identity, " before calibration unload")?;
+    if start.elapsed() > Duration::from_secs(1) {
+        return Err(detail("calibration idle check expired"));
+    }
+    client.unload_verified(identity, true)
+}
+
+fn calibrate(params: CalibrateProfileParams) -> Result<CalibrateProfileReply, Option<String>> {
+    use super::{lifecycle::bridge::metadata, wire};
+    if !metadata::allowed(params.endpoint, params.allow_remote_backend) {
+        return Err(detail("invalid calibration endpoint"));
+    }
+    let connect = |namespace: &str| {
+        wire::connect_authorized(params.endpoint, namespace, params.allow_remote_backend)
+            .map_err(|_| detail("calibration connection failed"))
+    };
+    let mut client = connect("llm")?;
+    let empty = |c: &mut wire::Client| match c.resident_check() {
+        Ok(wire::ResidentCheck::Empty) => Ok(()),
+        _ => Err(detail("calibration requires verified empty residency")),
+    };
+    empty(&mut client)?;
+    let catalog = metadata::parse_catalog(
+        connect("system")?
+            .rpc("listDownloadedModels", None)
+            .map_err(|_| detail("calibration catalog query failed"))?,
+    )?;
+    let model = resolve_key(&params.model, catalog.models.into_iter().map(|m| m.key))?;
+    let requested = proposal(&params, model)?;
+    empty(&mut client)?;
+    let start = Instant::now();
+    *client.deadline() = start + Duration::from_secs(600);
+    let mut confirmed = None;
+    let identity = match client.load(
+        &requested,
+        format!("mr-cal-{}", wire::random_hex()),
+        &mut |_| {},
+        &mut confirmed,
+    ) {
+        Ok(identity) => identity,
+        Err(err) => {
+            // A correlated success before an interrupted channel close proves ownership.
+            if let Some(owned) = confirmed {
+                cleanup(&mut connect("llm")?, &owned)?;
+            }
+            return Err(err);
+        }
+    };
+    let load_ms = start.elapsed().as_millis() as u64;
+    *client.deadline() = Instant::now() + wire::TIMEOUT;
+    let captured = capture(&mut client, &identity, &requested);
+    if captured.is_err() {
+        // A failed read may have poisoned the session. Recheck exact identity on a fresh one.
+        client = connect("llm")?;
+    }
+    cleanup(&mut client, &identity)?;
+    Ok(CalibrateProfileReply {
+        resolved_model_key: requested.model,
+        context: params.context,
+        max_parallel: params.max_parallel,
+        unified_kv_cache: params.unified_kv_cache,
+        canonical_settings: captured?,
+        load_ms,
+    })
+}
+
 #[cfg(test)]
 mod metadata_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn calibration_resolves_only_unique_keys() {
+        let resolve = |s| {
+            resolve_key(
+                s,
+                ["sample", "sample@q4", "other@q4"]
+                    .into_iter()
+                    .map(String::from),
+            )
+        };
+        assert_eq!(resolve("sample").unwrap(), "sample");
+        assert_eq!(resolve("sample@").unwrap(), "sample@q4");
+        assert_eq!(resolve("her@q4").unwrap(), "other@q4");
+        assert!(resolve("@q4").is_err());
+        assert!(resolve("missing").is_err());
+    }
+
+    #[test]
+    fn calibration_preserves_native_fields_and_rejects_conflicts() {
+        let mut params: CalibrateProfileParams = serde_json::from_value(json!({
+            "endpoint":"192.0.2.1:1234","model":"sample","context":4096,
+            "settings":{"llm.load.flashAttention":true,"llm.load.loadMode":"auto","llm.prediction.temperature":0.2}
+        })).unwrap();
+        let p = proposal(&params, "sample".into()).unwrap();
+        let canonical = serde_json::to_value(
+            super::super::lifecycle::bridge::metadata::Settings::from(&p),
+        )
+        .unwrap();
+        let parsed = Profile::parse(
+            &json!({"model":"sample","context":4096,"settings":canonical}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(parsed.load, p.load);
+        assert_eq!(parsed.prediction, p.prediction);
+        assert!(calibrate(params.clone()).is_err());
+        params.settings["llm.load.contextLength"] = json!(512);
+        assert!(proposal(&params, "sample".into()).is_err());
+    }
 
     fn profiles() -> Vec<Profile> {
         let reply = super::super::lifecycle::bridge::metadata::presets().unwrap();

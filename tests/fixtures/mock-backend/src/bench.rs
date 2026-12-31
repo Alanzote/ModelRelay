@@ -383,7 +383,8 @@ fn main() -> io::Result<()> {
                     "settings_schema",
                     "discover_models",
                     "http_cancel",
-                    "raw_engine_benchmark"
+                    "raw_engine_benchmark",
+                    "profile_calibration"
                 ]
             })),
             "settings_schema" => Ok(json!({
@@ -516,6 +517,36 @@ fn main() -> io::Result<()> {
                     "settled_ms": 5,
                     "polls": 1
                 }))
+            }
+            "calibrate_profile" => {
+                if fault == "foreign" || lifecycle_http.is_some() || raw_http.is_some() {
+                    return Err(Some("foreign resident present".into()));
+                }
+                let model = params["model"].as_str().ok_or(None)?;
+                let resolved = match model {
+                    "mock/model-7b" | "model-7b" => "mock/model-7b",
+                    "mock/model-3b" | "model-3b" => "mock/model-3b",
+                    _ => return Err(Some("unknown or ambiguous model".into())),
+                };
+                if !validate_profile(params) {
+                    return Err(Some("invalid calibration profile".into()));
+                }
+                let mut settings = params["settings"].as_object().ok_or(None)?.clone();
+                settings.entry("lanes").or_insert(json!(2));
+                settings.entry("mtp").or_insert(json!(false));
+                settings.insert(
+                    "maxParallelPredictions".into(),
+                    params["max_parallel"].clone(),
+                );
+                settings.insert(
+                    "useUnifiedKvCache".into(),
+                    params["unified_kv_cache"].clone(),
+                );
+                Ok(
+                    json!({"resolved_model_key":resolved,"context":params["context"],
+                    "max_parallel":params["max_parallel"],"unified_kv_cache":params["unified_kv_cache"],
+                    "canonical_settings":settings,"load_ms":42}),
+                )
             }
             "raw_engine_discover" => Ok(json!({
                 "runtimes": [

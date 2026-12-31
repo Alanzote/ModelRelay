@@ -161,8 +161,38 @@ pub struct SweepArgs {
     pub json: bool,
 }
 
+#[derive(clap::Args)]
+pub struct CalibrateArgs {
+    #[arg(long)]
+    model: String,
+    #[arg(long)]
+    profile_id: String,
+    #[arg(long)]
+    context: u32,
+    #[arg(long, default_value_t = 1)]
+    slots: u32,
+    #[arg(long)]
+    unified_kv: bool,
+    #[arg(long, value_name = "KEY=VAL")]
+    set: Vec<String>,
+    #[arg(long)]
+    backend: Option<String>,
+    #[arg(long)]
+    model_id: Option<String>,
+    #[arg(long)]
+    install_dir: Option<PathBuf>,
+    #[arg(long)]
+    run: bool,
+    #[arg(long, requires = "run")]
+    apply: bool,
+    #[arg(long)]
+    json: bool,
+}
+
 #[derive(Subcommand)]
 pub enum Action {
+    /// Preview or capture effective settings with one isolated backend load.
+    Calibrate(CalibrateArgs),
     /// Discover host/GPU metadata, backend plugin capabilities, runtimes, and local models
     Discover {
         #[arg(long)]
@@ -328,6 +358,40 @@ pub enum Action {
     },
 }
 
+// One bounded-memory unified hunk, trimming the common prefix and suffix.
+fn print_config_diff(name: &str, old: &str, new: &str) {
+    let a: Vec<_> = old.lines().collect();
+    let b: Vec<_> = new.lines().collect();
+    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let suffix = a[prefix..]
+        .iter()
+        .rev()
+        .zip(b[prefix..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let start = prefix.saturating_sub(3);
+    let end = suffix.saturating_sub(3);
+    eprintln!(
+        "--- a/config/{name}\n+++ b/config/{name}\n@@ -{},{} +{},{} @@",
+        start + 1,
+        a.len() - start - end,
+        start + 1,
+        b.len() - start - end
+    );
+    for line in &a[start..prefix] {
+        eprintln!(" {line}");
+    }
+    for line in &a[prefix..a.len() - suffix] {
+        eprintln!("-{line}");
+    }
+    for line in &b[prefix..b.len() - suffix] {
+        eprintln!("+{line}");
+    }
+    for line in &a[a.len() - suffix..a.len() - end] {
+        eprintln!(" {line}");
+    }
+}
+
 fn resolve_install_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
     if let Some(dir) = explicit {
         return Ok(dir);
@@ -345,8 +409,115 @@ fn rt() -> Result<tokio::runtime::Runtime, String> {
         .map_err(|e| format!("failed to build async runtime: {e}"))
 }
 
+fn run_calibrate(args: CalibrateArgs) -> Result<(), String> {
+    let CalibrateArgs {
+        model,
+        profile_id,
+        context,
+        slots,
+        unified_kv,
+        set,
+        backend,
+        model_id,
+        install_dir,
+        run,
+        apply,
+        json,
+    } = args;
+    use modelrelay_bench::{CalibrationOptions, calibrate_profile, spec::parse_scalar_value};
+    use modelrelay_ops::config_mgr::{apply_config_plan, is_relay_running};
+    let root = resolve_install_dir(install_dir)?;
+    let mut settings = serde_json::Map::new();
+    for pair in set {
+        let (key, raw) = pair.split_once('=').ok_or("expected --set KEY=VAL")?;
+        if key.trim().is_empty()
+            || raw.trim().is_empty()
+            || settings
+                .insert(key.trim().to_owned(), parse_scalar_value(raw.trim()))
+                .is_some()
+        {
+            return Err("empty or duplicate --set option".into());
+        }
+    }
+    let mut result = calibrate_profile(
+        &root,
+        CalibrationOptions {
+            model,
+            profile_id,
+            context,
+            max_parallel: slots,
+            unified_kv_cache: unified_kv,
+            settings: settings.into(),
+            backend,
+            model_id,
+            run,
+            apply,
+        },
+    )?;
+    if let Some(plan) = &result.plan
+        && !plan.is_noop
+    {
+        for (name, old, new) in [
+            ("relay.json", &plan.previous_relay, &plan.proposed_relay),
+            ("pins.json", &plan.previous_pins, &plan.proposed_pins),
+        ] {
+            print_config_diff(
+                name,
+                &old.as_ref().ok_or("missing previous config")?.text,
+                &new.text,
+            );
+        }
+        eprint!("Type APPLY to update config/relay.json and config/pins.json: ");
+        io::stderr().flush().map_err(|e| e.to_string())?;
+        let mut answer = String::new();
+        io::stdin()
+            .read_line(&mut answer)
+            .map_err(|e| e.to_string())?;
+        if answer.trim() != "APPLY" {
+            return Err("cancelled (did not receive APPLY)".into());
+        }
+        result.applied = Some(apply_config_plan(&root, plan, is_relay_running()?)?);
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "Backend {} | {} model {} | {} profile {}",
+            result.backend,
+            result.model_action,
+            result.model_id,
+            result.profile_action,
+            result.profile_id
+        );
+        for check in &result.preflight.checks {
+            println!("{}", check.detail);
+        }
+        if let Some(reply) = result.reply {
+            println!(
+                "Loaded {} in {} ms | settings {}",
+                reply.resolved_model_key, reply.load_ms, reply.canonical_settings
+            );
+            if let Some(applied) = result.applied {
+                println!("Applied. Backup {}", applied.backup_dir.display());
+            } else if apply {
+                println!("Configuration unchanged.");
+            }
+        } else {
+            println!(
+                "Preview {} | context {} | slots {} | unified KV {} | settings {}. Pass --run to calibrate.",
+                result.proposed.model, context, slots, unified_kv, result.proposed.settings
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn run(action: Action) -> Result<(), String> {
     match action {
+        Action::Calibrate(args) => run_calibrate(args),
         Action::Discover {
             backend,
             runtime_dir,
