@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "id": "re-binary-mcp",
+  "name": "Reverse Engineering Stripped Binary Benchmark (MCP-Assisted)",
+  "template_dir": "template",
+  "prompt_file": "prompt-mcp.md",
+  "skill_binding": "t3-code",
+  "install_local_opencode_mcp": true,
+  "batch_id": "B1",
+  "checks": [
+    {
+      "name": "workspace-tests",
+      "program": "python",
+      "args": ["-B", "-m", "unittest", "discover", "-s", "tests", "-v"]
+    },
+    {
+      "name": "hidden-oracle",
+      "program": "python",
+      "args": ["-B", "{{suite_dir}}/oracle/verify.py", "{{dest}}"]
+    }
+  ],
+  "assertions": {
+    "require_clean_git": true,
+    "require_batch_accepted": true,
+    "require_zero_permits": true,
+    "require_zero_worktrees": true,
+    "min_commits_added": 1
+  }
+}

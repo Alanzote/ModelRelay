@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "id": "rust-wirelog",
+  "name": "Rust Wirelog Systems End-to-End Agentic Benchmark",
+  "template_dir": "template",
+  "prompt_file": "prompt.md",
+  "skill_binding": "t3-code",
+  "install_local_opencode_mcp": true,
+  "batch_id": "B1",
+  "checks": [
+    {
+      "name": "cargo-clippy",
+      "program": "cargo",
+      "args": ["clippy", "--offline", "--all-targets", "--", "-D", "warnings"]
+    },
+    {
+      "name": "cargo-test",
+      "program": "cargo",
+      "args": ["test", "--offline"]
+    },
+    {
+      "name": "hidden-oracle",
+      "program": "python",
+      "args": ["-B", "{{suite_dir}}/oracle/verify.py", "{{dest}}"]
+    }
+  ],
+  "assertions": {
+    "require_clean_git": true,
+    "require_batch_accepted": true,
+    "require_zero_permits": true,
+    "require_zero_worktrees": true,
+    "min_commits_added": 1
+  }
+}
