@@ -201,6 +201,10 @@ pub(crate) struct Config {
     pub models: Vec<Model>,
     pub profiles: Vec<Profile>,
     pub routes: Vec<Route>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<RoutePreset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_preset: Option<String>,
     pub roles: Vec<Role>,
 }
 #[derive(Deserialize)]
@@ -232,7 +236,16 @@ pub(crate) struct Profile {
     pub switch_grace_ms: u64,
     pub settings: Box<RawValue>,
 }
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoutePreset {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub routes: Vec<Route>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
     pub id: String,
@@ -277,8 +290,6 @@ impl Config {
         }
         let backends = index(&c.backends, |b| &b.id)?;
         let models = index(&c.models, |m| &m.id)?;
-        let profiles = index(&c.profiles, |p| &p.id)?;
-        let routes = index(&c.routes, |r| &r.id)?;
         index(&c.roles, |r| &r.id)?;
         for backend in &c.backends {
             let plugin = registry.get(&backend.plugin).ok_or(Error::Disabled)?;
@@ -312,22 +323,43 @@ impl Config {
                 return Err(Error::Config);
             }
         }
-        for r in &c.routes {
-            let profile = profiles.get(r.profile.as_str()).ok_or(Error::Config)?;
-            if !(1..=profile.context).contains(&r.output_cap)
-                || r.input_limit
-                    .is_some_and(|n| !(1..=profile.context).contains(&n))
+        c.validate_routing()?;
+        Ok(c)
+    }
+
+    fn validate_routing(&self) -> Result<()> {
+        let profiles = index(&self.profiles, |p| &p.id)?;
+        if !self.presets.is_empty() {
+            index(&self.presets, |p| &p.id)?;
+        }
+        if let Some(id) = &self.default_preset
+            && !self
+                .presets
+                .iter()
+                .any(|p| &p.id == id && p.routes == self.routes)
+        {
+            return Err(Error::Config);
+        }
+        for table in std::iter::once(&self.routes).chain(self.presets.iter().map(|p| &p.routes)) {
+            let routes = index(table, |r| &r.id)?;
+            for r in table {
+                let profile = profiles.get(r.profile.as_str()).ok_or(Error::Config)?;
+                if !(1..=profile.context).contains(&r.output_cap)
+                    || r.input_limit
+                        .is_some_and(|n| !(1..=profile.context).contains(&n))
+                {
+                    return Err(Error::Config);
+                }
+            }
+            if self
+                .roles
+                .iter()
+                .any(|r| !routes.contains_key(r.route.as_str()))
             {
                 return Err(Error::Config);
             }
         }
-        if c.roles
-            .iter()
-            .any(|r| !routes.contains_key(r.route.as_str()))
-        {
-            return Err(Error::Config);
-        }
-        Ok(c)
+        Ok(())
     }
 }
 
@@ -339,6 +371,72 @@ fn one() -> u32 {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn route_presets_validate_all_tables_and_default_identity() {
+        let mut c: Config = serde_json::from_str(
+            r#"{
+            "schema":1,"backends":[],"models":[],
+            "profiles":[{"id":"a","backend":"b","model":"m","context":100,"settings":{}}],
+            "routes":[{"id":"main","profile":"a","output_cap":10}],
+            "roles":[{"id":"review","route":"main"}]
+        }"#,
+        )
+        .unwrap();
+        assert!(c.presets.is_empty() && c.default_preset.is_none());
+        c.validate_routing().unwrap();
+        let base = RoutePreset {
+            id: "base".into(),
+            description: None,
+            routes: c.routes.clone(),
+        };
+        c.presets.push(base.clone());
+        c.default_preset = Some("base".into());
+        c.validate_routing().unwrap();
+        c.routes[0].output_cap = 20;
+        assert_eq!(c.validate_routing(), Err(Error::Config));
+        c.default_preset = Some("missing".into());
+        assert_eq!(c.validate_routing(), Err(Error::Config));
+        c.default_preset = None;
+        c.presets.push(base.clone());
+        assert_eq!(c.validate_routing(), Err(Error::Config));
+        c.presets.pop();
+        c.presets[0].id = "bad id".into();
+        assert_eq!(c.validate_routing(), Err(Error::Config));
+        c.presets[0] = base.clone();
+        let route = &base.routes[0];
+        for routes in [
+            vec![],
+            vec![route.clone(), route.clone()],
+            vec![Route {
+                id: "other".into(),
+                ..route.clone()
+            }],
+            vec![Route {
+                profile: "absent".into(),
+                ..route.clone()
+            }],
+            vec![Route {
+                output_cap: 0,
+                ..route.clone()
+            }],
+            vec![Route {
+                output_cap: 101,
+                ..route.clone()
+            }],
+            vec![Route {
+                input_limit: Some(0),
+                ..route.clone()
+            }],
+            vec![Route {
+                input_limit: Some(101),
+                ..route.clone()
+            }],
+        ] {
+            c.presets[0].routes = routes;
+            assert_eq!(c.validate_routing(), Err(Error::Config));
+        }
+    }
 
     fn temp_file(name: &str) -> PathBuf {
         let nanos = SystemTime::now()

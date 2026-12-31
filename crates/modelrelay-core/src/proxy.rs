@@ -1124,6 +1124,9 @@ async fn handle(
                 &ModelsListReply {
                     object: "list",
                     data: s
+                        .routing
+                        .read()
+                        .unwrap()
                         .routes
                         .keys()
                         .map(|id| ModelListItem {
@@ -1214,7 +1217,14 @@ async fn handle(
     else {
         return Ok(reject(&s, 400, "invalid_model", "Expected a model string."));
     };
-    let Some(target) = s.routes.get(&route) else {
+    let (preset, target) = {
+        let routing = s.routing.read().unwrap();
+        (
+            routing.active_preset.clone(),
+            routing.routes.get(&route).cloned(),
+        )
+    };
+    let Some(target) = target.as_ref() else {
         return Ok(reject(&s, 400, "unknown_route", "Unknown model route."));
     };
     let invalid_generation = || {
@@ -1275,7 +1285,13 @@ async fn handle(
         let abort = c.lock().unwrap().abort_on_disconnect;
         *c.lock().unwrap() = Deadline::passive_with_abort(FIFO_WAIT.as_secs() + 120, abort);
         let admission = s
-            .acquire(target, prompt, cap, Some(Instant::now() + FIFO_WAIT))
+            .acquire(
+                target,
+                preset.as_deref(),
+                prompt,
+                cap,
+                Some(Instant::now() + FIFO_WAIT),
+            )
             .await;
         *c.lock().unwrap() = Deadline::passive_with_abort(120, abort);
         match admission {
@@ -1294,7 +1310,8 @@ async fn handle(
             Err(error) => return Err(error),
         }
     } else {
-        s.acquire(target, prompt, cap, None).await?
+        s.acquire(target, preset.as_deref(), prompt, cap, None)
+            .await?
     };
     if let Some(t) = &mut trace {
         t.admitted(&lease.info)

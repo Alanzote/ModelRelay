@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock, atomic::Ordering},
     time::Instant,
 };
 use tokio::sync::{Notify, Semaphore};
@@ -119,8 +119,8 @@ impl Metrics {
 }
 
 #[derive(Serialize)]
-pub struct RouteCapacityReport<'a> {
-    pub profile: &'a str,
+pub struct RouteCapacityReport {
+    pub profile: String,
     pub context: u32,
     pub max_parallel: u32,
     pub unified_kv_cache: bool,
@@ -136,7 +136,7 @@ pub struct CapacityReport<'a> {
     pub peak_active: usize,
     pub queued: usize,
     pub reserved_kv_tokens: u64,
-    pub routes: BTreeMap<&'a str, RouteCapacityReport<'a>>,
+    pub routes: BTreeMap<String, RouteCapacityReport>,
     pub active_prompt_processing: usize,
     pub active_generating: usize,
     pub active_draining: usize,
@@ -437,7 +437,7 @@ impl Backend {
                 profile: target.profile.clone(),
                 model: target.model.clone(),
                 context: target.context,
-                settings: target.settings.clone(),
+                settings: (*target.settings).clone(),
                 instance: format!(
                     "{}-{}",
                     self.run.as_deref().unwrap_or("simulation"),
@@ -525,7 +525,7 @@ pub(crate) struct Target {
     profile: String,
     model: String,
     pub context: u32,
-    settings: Value,
+    settings: Arc<Value>,
     pub cap: u32,
     max_parallel: u32,
     unified: bool,
@@ -558,8 +558,16 @@ impl AbortStage {
     }
 }
 
-pub(crate) struct Scheduler {
+pub(crate) struct ActiveRouting {
+    pub active_preset: Option<String>,
     pub routes: BTreeMap<String, Target>,
+}
+
+pub(crate) struct Scheduler {
+    pub routing: RwLock<ActiveRouting>,
+    pub default_preset: Option<String>,
+    default_routes: BTreeMap<String, Target>,
+    pub presets: BTreeMap<String, BTreeMap<String, Target>>,
     pub diagnostics: crate::diagnostics::Recorder,
     pub endpoint: SocketAddr,
     pub approval: Option<Approval>,
@@ -604,37 +612,54 @@ impl Scheduler {
         if endpoint.ip() != std::net::Ipv4Addr::LOCALHOST {
             return Err(plain(Error::Endpoint));
         }
-        let mut routes = BTreeMap::new();
-        for route in &host.config.routes {
-            let (profile_index, p) = host
-                .config
-                .profiles
-                .iter()
-                .enumerate()
-                .find(|(_, p)| p.id == route.profile)
-                .ok_or_else(|| plain(Error::Config))?;
-            let model = host
-                .config
-                .models
-                .iter()
-                .find(|m| m.id == p.model)
-                .ok_or_else(|| plain(Error::Config))?;
-            let settings: Value =
-                serde_json::from_str(p.settings.get()).map_err(|_| plain(Error::Config))?;
-            routes.insert(
-                route.id.clone(),
-                Target {
-                    profile_index,
-                    profile: p.id.clone(),
-                    model: model.key.clone(),
-                    context: p.context,
-                    settings,
-                    cap: route.output_cap,
-                    max_parallel: p.max_parallel,
-                    unified: p.unified_kv_cache,
-                    grace: p.switch_grace_ms,
-                },
-            );
+        // Aliases and presets may share large backend settings. Parse once per profile.
+        let mut settings_by_profile = BTreeMap::<usize, Arc<Value>>::new();
+        let mut resolve = |table: &[crate::Route]| {
+            let mut routes = BTreeMap::new();
+            for route in table {
+                let (profile_index, p) = host
+                    .config
+                    .profiles
+                    .iter()
+                    .enumerate()
+                    .find(|(_, p)| p.id == route.profile)
+                    .ok_or_else(|| plain(Error::Config))?;
+                let model = host
+                    .config
+                    .models
+                    .iter()
+                    .find(|m| m.id == p.model)
+                    .ok_or_else(|| plain(Error::Config))?;
+                let settings = match settings_by_profile.entry(profile_index) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let value: Value = serde_json::from_str(p.settings.get())
+                            .map_err(|_| plain(Error::Config))?;
+                        entry.insert(Arc::new(value)).clone()
+                    }
+                };
+                routes.insert(
+                    route.id.clone(),
+                    Target {
+                        profile_index,
+                        profile: p.id.clone(),
+                        model: model.key.clone(),
+                        context: p.context,
+                        settings,
+                        cap: route.output_cap,
+                        max_parallel: p.max_parallel,
+                        unified: p.unified_kv_cache,
+                        grace: p.switch_grace_ms,
+                    },
+                );
+            }
+            Ok(routes)
+        };
+        let default_routes = resolve(&host.config.routes)?;
+        let default_preset = host.config.default_preset.clone();
+        let mut presets = BTreeMap::new();
+        for preset in &host.config.presets {
+            presets.insert(preset.id.clone(), resolve(&preset.routes)?);
         }
         let receipt = approval.as_ref().map(|a| {
             let Some(limits) = &a.limits else {
@@ -761,7 +786,13 @@ impl Scheduler {
             .max()
             .unwrap_or(1);
         Ok(Arc::new(Self {
-            routes,
+            routing: RwLock::new(ActiveRouting {
+                active_preset: default_preset.clone(),
+                routes: default_routes.clone(),
+            }),
+            default_preset,
+            default_routes,
+            presets,
             diagnostics: Default::default(),
             approval,
             cancel_mode,
@@ -816,15 +847,42 @@ impl Scheduler {
         self.stats.lock().unwrap().draining = true;
         self.wake.notify_waiters();
     }
+    pub fn switch_preset(&self, preset_id: Option<&str>) -> Result<()> {
+        let (active_preset, routes) = match preset_id {
+            None => (self.default_preset.clone(), &self.default_routes),
+            Some(id) => (
+                Some(id.to_owned()),
+                self.presets.get(id).ok_or(Error::Config)?,
+            ),
+        };
+        let m = self.stats.lock().unwrap();
+        if m.active != 0
+            || m.queued != 0
+            || m.draining
+            || m.blocked
+            || self.closing.load(Ordering::Acquire)
+        {
+            return Err(Error::Busy);
+        }
+        *self.routing.write().unwrap() = ActiveRouting {
+            active_preset,
+            routes: routes.clone(),
+        };
+        Ok(())
+    }
+
     pub fn capacity_report<'a>(&'a self, m: &'a Metrics) -> CapacityReport<'a> {
         let routes = self
+            .routing
+            .read()
+            .unwrap()
             .routes
             .iter()
             .map(|(id, t)| {
                 (
-                    id.as_str(),
+                    id.clone(),
                     RouteCapacityReport {
-                        profile: t.profile.as_str(),
+                        profile: t.profile.clone(),
                         context: t.context,
                         max_parallel: t.max_parallel,
                         unified_kv_cache: t.unified,
@@ -868,6 +926,7 @@ impl Scheduler {
     pub async fn acquire(
         self: &Arc<Self>,
         target: &Target,
+        preset: Option<&str>,
         prompt: u64,
         cap: u32,
         until: Option<tokio::time::Instant>,
@@ -898,6 +957,10 @@ impl Scheduler {
                 let id = if let Some(id) = waiter.id {
                     id
                 } else {
+                    // A switch during ingress invalidates the already computed token limits.
+                    if self.routing.read().unwrap().active_preset.as_deref() != preset {
+                        return Err(Error::Busy);
+                    }
                     if m.queued >= 8 {
                         m.overflow += 1;
                         return Err(Error::Busy);
@@ -1566,7 +1629,7 @@ mod tests {
             profile: "developer".into(),
             model: "m".into(),
             context: 131_072,
-            settings: serde_json::Value::Null,
+            settings: serde_json::Value::Null.into(),
             cap: 16_384,
             max_parallel: 2,
             unified: true,

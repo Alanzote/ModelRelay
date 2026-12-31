@@ -118,6 +118,7 @@ pub struct PreparedIntegration {
     old_receipt: Option<Receipt>,
     live: Option<Document>,
     desired: Option<Document>,
+    synced: Option<SyncedRoutes>,
 }
 
 impl PreparedIntegration {
@@ -131,7 +132,18 @@ impl PreparedIntegration {
 
 #[derive(Serialize, Deserialize, PartialEq, Clone)]
 #[serde(deny_unknown_fields)]
+struct SyncedRoutes {
+    routes: Vec<ProviderRouteSpec>,
+    relay_url: String,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Clone)]
+#[serde(deny_unknown_fields)]
 struct Receipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    synced: Option<SyncedRoutes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_synced: Option<SyncedRoutes>,
     plugin: String,
     config: PathBuf,
     transaction: u64,
@@ -276,6 +288,8 @@ fn load_receipt(state: &Path, plugin: &str, config: &Path) -> OpsResult<Receipt>
         return Ok(receipt);
     }
     Ok(Receipt {
+        synced: None,
+        previous_synced: None,
         plugin: plugin.to_owned(),
         config: config.to_owned(),
         transaction: 0,
@@ -292,6 +306,9 @@ fn write_config(
 ) -> OpsResult<()> {
     if read_regular_text(target, MAX_DOC_BYTES)?.as_ref() != before {
         return Err("target config changed during transaction".to_owned());
+    }
+    if before == after {
+        return Ok(());
     }
     let parent = target
         .parent()
@@ -383,9 +400,135 @@ fn resolve_target_and_advisory(
     Ok((effective_target, required_caps, advisory))
 }
 
+pub fn provider_routes_for_preset(
+    relay: &crate::config_mgr::RelayConfigDoc,
+    preset_id: Option<&str>,
+) -> OpsResult<Vec<ProviderRouteSpec>> {
+    let routes = match preset_id {
+        None => &relay.routes,
+        Some(id) => {
+            &relay
+                .presets
+                .iter()
+                .find(|p| p.id == id)
+                .ok_or("unknown route preset")?
+                .routes
+        }
+    };
+    routes
+        .iter()
+        .map(|r| {
+            let context = relay
+                .profiles
+                .iter()
+                .find(|p| p.id == r.profile)
+                .ok_or("unknown profile")?
+                .context;
+            if !(1..=context).contains(&r.output_cap)
+                || r.input_limit.is_some_and(|n| !(1..=context).contains(&n))
+            {
+                return Err("invalid route limits".into());
+            }
+            Ok(ProviderRouteSpec {
+                id: r.id.clone(),
+                context,
+                input_limit: r.input_limit,
+                output_cap: r.output_cap,
+            })
+        })
+        .collect()
+}
+
+// Read only local ownership records. Never query a plugin or its global config for an advisory.
+fn managed_receipts(dir: &Path) -> OpsResult<Vec<Receipt>> {
+    let root = dir.join("provider-state");
+    let mut receipts = Vec::new();
+    if check_directory_chain(&root)? {
+        for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
+            let state = entry.map_err(|e| e.to_string())?.path();
+            if !check_directory_chain(&state)? {
+                continue;
+            }
+            let Some(doc) = read_regular_text(&state.join("receipt.json"), MAX_DOC_BYTES)? else {
+                continue;
+            };
+            let r: Receipt =
+                serde_json::from_str(&doc.text).map_err(|_| "invalid provider receipt")?;
+            if r.transaction == 0 || state_dir_for(dir, &r.config)? != state {
+                return Err("stale provider receipt".into());
+            }
+            if r.current.is_some() {
+                verify_doc(&r.current)?;
+                receipts.push(r);
+            }
+        }
+    }
+    Ok(receipts)
+}
+
+pub fn check_provider_limit_advisory(
+    install_dir: &Path,
+    preset_id: Option<&str>,
+) -> Option<String> {
+    let receipts = match managed_receipts(install_dir) {
+        Ok(r) if r.is_empty() => return None,
+        Ok(r) => r,
+        Err(_) => return Some("Managed provider limits could not be verified.".into()),
+    };
+    let loaded = crate::config_mgr::load_operator_config(install_dir)
+        .ok()
+        .flatten()?;
+    let routes = provider_routes_for_preset(&loaded.relay, preset_id).ok()?;
+    let differs = receipts
+        .iter()
+        .filter_map(|r| r.synced.as_ref())
+        .any(|s| s.routes.len() != routes.len() || routes.iter().any(|r| !s.routes.contains(r)));
+    differs.then(|| "Managed provider limits differ from this preset. Stop the relay and use preset set-default with --sync-provider to update them.".into())
+}
+
+pub fn plan_provider_sync(
+    install_dir: &Path,
+    plan: &crate::config_mgr::ConfigPlan,
+) -> OpsResult<PreparedIntegration> {
+    let mut managed = managed_receipts(install_dir)?
+        .into_iter()
+        .filter(|r| r.synced.is_some());
+    let receipt = managed
+        .next()
+        .ok_or("no managed provider with recorded limits; run provider update first")?;
+    if managed.next().is_some() {
+        return Err("multiple managed providers; update each explicitly".into());
+    }
+    let opts = Options {
+        plugin: receipt.plugin.clone(),
+        config: Some(receipt.config.clone()),
+        target: Target::Provider,
+        relay_url: receipt.synced.as_ref().unwrap().relay_url.clone(),
+        installation_dir: Some(install_dir.to_owned()),
+        plugins_dir: None,
+        modelrelay_exe: None,
+        mcp_role: None,
+    };
+    let prepared = prepare_inner(Action::Update, &opts, Some(plan))?;
+    if prepared.old_receipt.as_ref() != Some(&receipt)
+        || prepared.preview.effective_target != Target::Provider
+    {
+        return Err("provider ownership changed during planning".into());
+    }
+    Ok(prepared)
+}
+
 /// Prepare a read-only preview or transactional plan for any pinned integration plugin
 /// (`provider` or `mcp_config` capability). Never mutates files on disk.
 pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedIntegration> {
+    prepare_inner(action, opts, None)
+}
+
+fn prepare_inner(
+    action: Action,
+    opts: &Options,
+    config_plan: Option<&crate::config_mgr::ConfigPlan>,
+) -> OpsResult<PreparedIntegration> {
     let (exe_path, installation_dir) = resolve_exe_and_install(opts)?;
     let default_dir_opt = opts.plugins_dir.clone().or_else(|| {
         opts.installation_dir
@@ -443,6 +586,7 @@ pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedIntegration>
                     old_receipt: None,
                     live: None,
                     desired: None,
+                    synced: None,
                 });
             }
             Ok(McpDeliveryMode::ManagedFile { .. }) => (),
@@ -510,6 +654,7 @@ pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedIntegration>
             old_receipt: Some(old),
             live,
             desired: None,
+            synced: None,
         });
     }
 
@@ -561,6 +706,19 @@ pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedIntegration>
                             "Cannot verify operator config/relay.json and installation pins ({e:?})"
                         )
                     })?;
+                let (digest, routes) = if let Some(plan) = config_plan {
+                    let relay = serde_json::from_str(&plan.proposed_relay.text)
+                        .map_err(|_| "invalid proposed configuration")?;
+                    let plugin_hash =
+                        modelrelay_core::executable_hash(&plugins_dir.join("pins.json"))
+                            .map_err(|_| "invalid plugin pins")?;
+                    let expected = crate::fs_safe::digest(
+                        format!("{}:{plugin_hash}", plan.proposed_pins.sha256).as_bytes(),
+                    )?;
+                    (expected, provider_routes_for_preset(&relay, None)?)
+                } else {
+                    (digest, routes)
+                };
                 source_digest = Some(digest);
                 resolved_routes = routes.clone();
                 Some(routes)
@@ -594,7 +752,16 @@ pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedIntegration>
         }
     };
 
-    let is_noop = desired == live;
+    let synced = match action {
+        Action::Rollback => old.previous_synced.clone(),
+        _ if effective_target == Target::Mcp => old.synced.clone(),
+        Action::Uninstall => None,
+        _ => Some(SyncedRoutes {
+            routes: resolved_routes.clone(),
+            relay_url: opts.relay_url.clone(),
+        }),
+    };
+    let is_noop = desired == live && synced == old.synced;
     Ok(PreparedIntegration {
         preview: IntegrationPreview {
             plugin: opts.plugin.clone(),
@@ -623,6 +790,7 @@ pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedIntegration>
         old_receipt: Some(old),
         live,
         desired,
+        synced,
     })
 }
 
@@ -640,11 +808,11 @@ pub fn commit(prepared: PreparedIntegration) -> OpsResult<IntegrationCommitResul
         .ok_or_else(|| "missing prepared receipt".to_owned())?;
 
     if let Some(ref expected) = prepared.source_digest {
-        let (actual, _) = modelrelay_core::live::provider_routes(&prepared.installation_dir)
+        let (actual, routes) = modelrelay_core::live::provider_routes(&prepared.installation_dir)
             .map_err(|e| {
-                format!("Cannot verify operator config/relay.json and installation pins ({e:?})")
-            })?;
-        if &actual != expected {
+            format!("Cannot verify operator config/relay.json and installation pins ({e:?})")
+        })?;
+        if &actual != expected || prepared.synced.as_ref().is_none_or(|s| s.routes != routes) {
             return Err("operator preset changed during confirmation; plan again".to_owned());
         }
     }
@@ -655,6 +823,8 @@ pub fn commit(prepared: PreparedIntegration) -> OpsResult<IntegrationCommitResul
     }
 
     let new = Receipt {
+        synced: prepared.synced,
+        previous_synced: old.synced,
         plugin: prepared.preview.plugin.clone(),
         config: config_path.clone(),
         transaction: old

@@ -240,6 +240,7 @@ pub enum LifecycleOp {
     Start,
     Stop,
     Restart,
+    SetPreset,
     Diagnostics(DiagOp),
     Doctor,
     ApplyConfig,
@@ -258,6 +259,7 @@ impl LifecycleOp {
             Self::Start => "Start pending",
             Self::Stop => "Stop pending",
             Self::Restart => "Restart pending",
+            Self::SetPreset => "Preset switch pending",
             Self::Diagnostics(_) => "Diagnostics pending",
             Self::Doctor => "Doctor check pending",
             Self::ApplyConfig => "Applying config",
@@ -633,6 +635,8 @@ pub struct SettingsState {
     pub discovery_unreachable: bool,
     pub profiles: Vec<ProfileDraft>,
     pub selected_profile: usize,
+    pub presets: Vec<modelrelay_core::RoutePreset>,
+    pub default_preset: Option<String>,
     pub routes: Vec<RouteDoc>,
     pub roles: Vec<RoleDoc>,
     // Local desktop policy (loopback only)
@@ -704,6 +708,8 @@ impl Default for SettingsState {
             discovery_unreachable: false,
             profiles: Vec::new(),
             selected_profile: 0,
+            presets: Vec::new(),
+            default_preset: None,
             routes: Vec::new(),
             roles: Vec::new(),
             desktop_enabled: false,
@@ -767,6 +773,8 @@ impl SettingsState {
         if self.selected_profile >= self.profiles.len() {
             self.selected_profile = 0;
         }
+        self.presets = loaded.relay.presets.clone();
+        self.default_preset = loaded.relay.default_preset.clone();
         self.routes = loaded.relay.routes.clone();
         self.roles = loaded.relay.roles.clone();
 
@@ -924,6 +932,8 @@ impl SettingsState {
             profiles.push(p.to_doc()?);
         }
         let relay = RelayConfigDoc {
+            presets: self.presets.clone(),
+            default_preset: self.default_preset.clone(),
             schema: 1,
             backends: vec![BackendDoc {
                 id: if self.backend_id.trim().is_empty() {
@@ -1276,6 +1286,8 @@ impl SetupWizardState {
             profiles.push(p.to_doc()?);
         }
         let relay = RelayConfigDoc {
+            presets: Vec::new(),
+            default_preset: None,
             schema: 1,
             backends: vec![BackendDoc {
                 id: "primary".into(),
@@ -1299,6 +1311,7 @@ impl SetupWizardState {
 /// Commands dispatched off the UI thread to the bounded background worker.
 #[derive(Clone, Debug)]
 pub enum WorkerCommand {
+    SetPreset(Option<String>),
     Inspect,
     LoadOverviewExtras,
     Start {
@@ -1513,6 +1526,7 @@ pub struct DetectedDesktopConfig {
 /// Completion messages returned asynchronously from the background worker.
 #[derive(Clone, Debug)]
 pub enum WorkerEvent {
+    PresetAdvisory(Option<String>),
     Snapshot {
         snapshot: RelaySnapshot,
         finished_op: Option<LifecycleOp>,
@@ -1643,6 +1657,7 @@ pub enum WorkerEvent {
 #[derive(Clone, Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum UiAction {
+    SetPreset(Option<String>),
     Refresh,
     Start,
     Stop,
@@ -1693,6 +1708,7 @@ pub struct AppState {
     pub snapshot: RelaySnapshot,
     pub pending: Option<LifecycleOp>,
     pub projects_badge: ProjectsBadge,
+    pub preset_advisory: Option<String>,
     pub last_notice: Option<String>,
     pub last_error: Option<String>,
     pub doctor_result: Option<(bool, String)>,
@@ -1732,6 +1748,7 @@ impl AppState {
             snapshot: RelaySnapshot::Checking,
             pending: Some(LifecycleOp::Refresh),
             projects_badge: ProjectsBadge::default(),
+            preset_advisory: None,
             last_notice: None,
             last_error: None,
             doctor_result: None,
@@ -1858,6 +1875,12 @@ impl AppState {
     pub fn can_export_diagnostics(&self) -> bool {
         self.pending.is_none()
             && matches!(self.diagnostics_phase(), Some("stopped" | "export_failed"))
+    }
+
+    pub fn can_switch_preset(&self) -> bool {
+        self.pending.is_none()
+            && matches!(&self.snapshot, RelaySnapshot::Running(s)
+            if !s.available_presets.is_empty() && s.active == 0 && s.queued == 0 && !s.draining && !s.blocked)
     }
 
     pub fn active_run_id(&self) -> Option<String> {
@@ -2039,6 +2062,14 @@ impl AppState {
                     Vec::new()
                 }
             }
+            UiAction::SetPreset(id) => {
+                if !self.can_switch_preset() {
+                    return Vec::new();
+                }
+                self.pending = Some(LifecycleOp::SetPreset);
+                self.last_error = None;
+                vec![WorkerCommand::SetPreset(id)]
+            }
             UiAction::Diagnostics(op) => {
                 let allowed = match op {
                     DiagOp::Standard | DiagOp::Detailed => self.can_start_diagnostics(),
@@ -2215,6 +2246,7 @@ impl AppState {
     pub fn apply_worker_event(&mut self, event: WorkerEvent) -> Vec<WorkerCommand> {
         let mut followup = Vec::new();
         match event {
+            WorkerEvent::PresetAdvisory(message) => self.preset_advisory = message,
             WorkerEvent::Snapshot {
                 snapshot,
                 finished_op,
@@ -3268,6 +3300,9 @@ mod tests {
 
     fn sample_status(active: usize, queued: usize, blocked: bool, draining: bool) -> Status {
         Status {
+            active_preset: None,
+            default_preset: None,
+            available_presets: Vec::new(),
             version: modelrelay_core::version::BUILD_VERSION.into(),
             run_id: "run-1".into(),
             diagnostics: "off".into(),

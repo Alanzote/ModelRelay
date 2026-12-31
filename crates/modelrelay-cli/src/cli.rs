@@ -157,6 +157,8 @@ Promote previews config diffs and requires typing APPLY to confirm."
         #[arg(long)]
         relay_url: Option<String>,
     },
+    /// List, switch or persist pinned route presets
+    Preset(crate::preset::Args),
     /// Manage external provider and MCP configuration files via pinned integration plugins
     #[command(alias = "integration")]
     Provider {

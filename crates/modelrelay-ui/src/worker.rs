@@ -91,10 +91,32 @@ impl WorkerHandle {
                 else {
                     return;
                 };
+                let mut verified_run = None;
                 while let Ok(cmd) = cmd_rx.recv() {
-                    if let Some(event) =
-                        rt.block_on(handle_command(&install_dir, cmd, &ev_tx, &wake, &bench_ctl))
-                    {
+                    if let Some(event) = rt.block_on(handle_command(
+                        &install_dir,
+                        cmd,
+                        &ev_tx,
+                        &wake,
+                        &bench_ctl,
+                        verified_run.as_deref(),
+                    )) {
+                        if let WorkerEvent::Snapshot { snapshot, .. } = &event {
+                            verified_run = match snapshot {
+                                RelaySnapshot::Running(s) => Some(s.run_id.clone()),
+                                _ => None,
+                            };
+                            let advisory = match snapshot {
+                                RelaySnapshot::Running(s) if !s.available_presets.is_empty() => {
+                                    provider::check_provider_limit_advisory(
+                                        &install_dir,
+                                        s.active_preset.as_deref(),
+                                    )
+                                }
+                                _ => None,
+                            };
+                            let _ = ev_tx.send(WorkerEvent::PresetAdvisory(advisory));
+                        }
                         let _ = ev_tx.send(event);
                         wake();
                     }
@@ -177,6 +199,7 @@ async fn handle_command(
     ev_tx: &Sender<WorkerEvent>,
     wake: &Arc<dyn Fn() + Send + Sync>,
     bench_ctl: &Arc<BenchControl>,
+    verified_run: Option<&str>,
 ) -> Option<WorkerEvent> {
     let plugins_dir = install_dir.join("plugins");
     match cmd {
@@ -317,7 +340,7 @@ async fn handle_command(
                 });
             None
         }
-        other => Some(handle_sync_command(install_dir, &plugins_dir, other).await),
+        other => Some(handle_sync_command(install_dir, &plugins_dir, other, verified_run).await),
     }
 }
 
@@ -325,6 +348,7 @@ async fn handle_sync_command(
     install_dir: &Path,
     plugins_dir: &Path,
     cmd: WorkerCommand,
+    verified_run: Option<&str>,
 ) -> WorkerEvent {
     let plugins_dir = plugins_dir.to_path_buf();
     match cmd {
@@ -421,6 +445,22 @@ async fn handle_sync_command(
                 finished_op: Some(LifecycleOp::Restart),
                 notice: error.is_none().then(|| "Relay restarted.".into()),
                 error,
+            }
+        }
+        WorkerCommand::SetPreset(id) => {
+            let result = match inspect_snapshot(install_dir).await {
+                RelaySnapshot::Running(s) if verified_run == Some(s.run_id.as_str()) => {
+                    control::set_preset(&s.run_id, id.as_deref()).await
+                }
+                _ => Err(Error::Unverified),
+            };
+            WorkerEvent::Snapshot {
+                snapshot: inspect_snapshot(install_dir).await,
+                finished_op: Some(LifecycleOp::SetPreset),
+                notice: None,
+                error: result
+                    .err()
+                    .map(|e| format_op_error("Preset switch", e, None)),
             }
         }
         WorkerCommand::Diagnostics { run_id, op } => {

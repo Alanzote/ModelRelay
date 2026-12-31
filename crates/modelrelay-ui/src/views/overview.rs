@@ -77,6 +77,39 @@ pub fn render_overview(
     // 2. Unified Relay Status Card
     render_relay_status_card(ctx, ui, state, pal, actions);
 
+    if let RelaySnapshot::Running(s) = &state.snapshot
+        && !s.available_presets.is_empty()
+    {
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Active Preset");
+            ui.add_enabled_ui(state.can_switch_preset(), |ui| {
+                egui::ComboBox::from_id_salt("active_route_preset")
+                    .selected_text(s.active_preset.as_deref().unwrap_or("Top-level routes"))
+                    .show_ui(ui, |ui| {
+                        for id in &s.available_presets {
+                            if ui
+                                .selectable_label(s.active_preset.as_ref() == Some(id), id)
+                                .clicked()
+                            {
+                                actions.push(UiAction::SetPreset(Some(id.clone())));
+                            }
+                        }
+                    });
+                if ui.button("Reset").clicked() {
+                    actions.push(UiAction::SetPreset(None));
+                }
+            });
+            ui.label(format!(
+                "Default  {}",
+                s.default_preset.as_deref().unwrap_or("Top-level routes")
+            ));
+        });
+        if let Some(message) = &state.preset_advisory {
+            ui.label(RichText::new(message).color(pal.text_muted).size(12.0));
+        }
+    }
+
     // 3. Live Host & GPU Telemetry Card
     if state.host_info.is_some() || state.hw_sample.is_some() {
         ui.add_space(12.0);
@@ -88,7 +121,18 @@ pub fn render_overview(
         && !loaded.relay.routes.is_empty()
     {
         ui.add_space(12.0);
-        render_routes_card(ui, loaded, pal);
+        let routes = match &state.snapshot {
+            RelaySnapshot::Running(s) if s.active_preset.is_some() => loaded
+                .relay
+                .presets
+                .iter()
+                .find(|p| Some(&p.id) == s.active_preset.as_ref())
+                .map(|p| &p.routes),
+            _ => Some(&loaded.relay.routes),
+        };
+        if let Some(routes) = routes {
+            render_routes_card(ui, loaded, routes, pal);
+        }
     }
 
     // 5. Recent Operator Activity Mini-Feed
@@ -685,6 +729,7 @@ fn render_telemetry_card(
 fn render_routes_card(
     ui: &mut Ui,
     loaded: &modelrelay_ops::config_mgr::LoadedOperatorConfig,
+    routes: &[modelrelay_core::Route],
     pal: &Palette,
 ) {
     widgets::card(ui, pal, |ui| {
@@ -727,7 +772,7 @@ fn render_routes_card(
                     });
                 }
             });
-            for (row_idx, route) in loaded.relay.routes.iter().enumerate() {
+            for (row_idx, route) in routes.iter().enumerate() {
                 let prof = loaded.relay.profiles.iter().find(|p| p.id == route.profile);
                 widgets::table_row_frame(
                     ui,

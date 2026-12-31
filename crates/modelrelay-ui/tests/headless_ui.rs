@@ -50,6 +50,9 @@ impl FilePicker for MockPicker {
 
 fn sample_running_status(blocked: bool) -> Status {
     Status {
+        active_preset: None,
+        default_preset: None,
+        available_presets: Vec::new(),
         version: modelrelay_core::version::BUILD_VERSION.into(),
         run_id: "run-99".into(),
         diagnostics: "off".into(),
@@ -1939,4 +1942,41 @@ fn project_settings_review_table_rows_match_header_width_without_overflow() {
             );
         }
     }
+}
+
+#[test]
+fn preset_selection_requires_an_idle_verified_snapshot() {
+    use modelrelay_ui::state::WorkerCommand;
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(PathBuf::from("."), None, UiPrefs::default(), true);
+    state.pending = None;
+    let mut s = sample_running_status(false);
+    s.available_presets = vec!["small".into(), "large".into()];
+    s.active_preset = Some("small".into());
+    s.default_preset = s.active_preset.clone();
+    for (active, queued, blocked, draining) in [
+        (1, 0, false, false),
+        (0, 1, false, false),
+        (0, 0, true, false),
+        (0, 0, false, true),
+    ] {
+        s.active = active;
+        s.queued = queued;
+        s.blocked = blocked;
+        s.draining = draining;
+        state.snapshot = RelaySnapshot::Running(Box::new(s.clone()));
+        run_headless_frame(&ctx, &mut state);
+        assert!(state.handle_action(UiAction::SetPreset(None)).is_empty());
+    }
+    s.draining = false;
+    state.snapshot = RelaySnapshot::Running(Box::new(s));
+    state.apply_worker_event(WorkerEvent::PresetAdvisory(Some("Different limits".into())));
+    run_headless_frame(&ctx, &mut state);
+    assert!(
+        matches!(state.handle_action(UiAction::SetPreset(Some("large".into()))).as_slice(), [WorkerCommand::SetPreset(Some(id))] if id == "large")
+    );
+    assert!(
+        matches!(&state.snapshot, RelaySnapshot::Running(s) if s.active_preset.as_deref() == Some("small"))
+    );
+    assert!(!state.can_switch_preset());
 }

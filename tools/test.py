@@ -67,6 +67,7 @@ PARALLEL_OFFLINE_SUITES: Tuple[str, ...] = (
 # Suites whose preflight/apply inspects the global ModelRelay control named-pipe namespace
 # and therefore must not overlap with simulated-relay suites.
 EXCLUSIVE_OFFLINE_SUITES: Tuple[str, ...] = (
+    "tests/offline/presets_cli.py",
     "tests/offline/benchmark_cli.py",
     "tests/offline/update_cli.py",
 )

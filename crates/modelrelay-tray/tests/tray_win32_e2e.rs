@@ -45,6 +45,9 @@ impl FilePicker for MockPicker {
 
 fn sample_running_status() -> Status {
     Status {
+        active_preset: None,
+        default_preset: None,
+        available_presets: Vec::new(),
         version: modelrelay_core::version::BUILD_VERSION.into(),
         run_id: "win32-e2e-run-1".into(),
         diagnostics: "off".into(),
