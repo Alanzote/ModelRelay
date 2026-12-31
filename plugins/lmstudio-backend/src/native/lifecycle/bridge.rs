@@ -168,6 +168,16 @@ pub(crate) fn serve() -> io::Result<()> {
                     None => Err(None),
                 }
             }
+            "calibrate_profile"
+                if previous > 0
+                    && profiles.is_empty()
+                    && Adapter::hello()
+                        .capabilities
+                        .iter()
+                        .any(|c| c == modelrelay_plugin_sdk::backend::CAP_PROFILE_CALIBRATION) =>
+            {
+                Adapter::calibrate(raw)
+            }
             "validate" if previous > 0 && profiles.len() < 128 => Profile::parse(raw)
                 .and_then(|p| {
                     profiles.push(p);

@@ -18,6 +18,7 @@
     "settings_schema",
     "discover_models",
     "http_cancel",
-    "raw_engine_benchmark"
+    "raw_engine_benchmark",
+    "profile_calibration"
   ]
 }

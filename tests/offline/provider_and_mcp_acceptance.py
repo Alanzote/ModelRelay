@@ -621,6 +621,7 @@ class Pillar2LmStudioBackendPackaging(unittest.TestCase):
                     "starter_presets",
                     "http_cancel",
                     "raw_engine_benchmark",
+                    "profile_calibration",
                 ],
             },
         )

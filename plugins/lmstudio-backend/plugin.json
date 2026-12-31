@@ -19,6 +19,7 @@
     "discover_models",
     "starter_presets",
     "http_cancel",
-    "raw_engine_benchmark"
+    "raw_engine_benchmark",
+    "profile_calibration"
   ]
 }

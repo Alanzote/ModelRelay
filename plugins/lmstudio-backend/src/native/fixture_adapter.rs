@@ -38,6 +38,9 @@ impl Adapter {
             ],
         }
     }
+    pub(super) fn calibrate(_: &str) -> Result<Value, Option<String>> {
+        Err(None)
+    }
     pub(super) fn raw_engine(
         &mut self,
         _method: &str,

@@ -379,7 +379,9 @@ impl<'p> Controller<'p> {
         self.journal
             .record("load")
             .map_err(|()| detail("lifecycle journal write failed"))?;
-        let identity = self.client.load(target, identifier, on_progress)?;
+        let identity = self
+            .client
+            .load(target, identifier, on_progress, &mut None)?;
         let receipt = Receipt {
             identity,
             profile: target,
@@ -428,27 +430,60 @@ impl<'p> Controller<'p> {
         if start.elapsed() > Duration::from_secs(1) {
             return Err(detail("pre-unload idle check exceeded 1s window"));
         }
+        self.client.unload_verified(&receipt.identity, false)?;
+        self.journal
+            .record("empty")
+            .map_err(|()| detail("lifecycle journal write failed"))
+    }
+}
+
+fn valid_unload_reply(mut reply: Value, id: u32, allow_null: bool) -> bool {
+    if allow_null
+        && reply.get("result").is_some_and(Value::is_null)
+        && let Some(obj) = reply.as_object_mut()
+    {
+        obj.remove("result");
+    }
+    serde_json::from_value::<EmptyRpcResult>(reply)
+        .is_ok_and(|r| r.kind == "rpcResult" && r.call_id == id)
+}
+
+#[test]
+fn calibration_accepts_only_correlated_void_or_null_unload_results() {
+    use serde_json::json;
+    let mut reply = json!({"type":"rpcResult","callId":4});
+    assert!(valid_unload_reply(reply.clone(), 4, true));
+    reply["result"] = Value::Null;
+    assert!(valid_unload_reply(reply.clone(), 4, true));
+    assert!(!valid_unload_reply(reply.clone(), 4, false));
+    assert!(!valid_unload_reply(reply.clone(), 3, true));
+    reply["result"] = json!(false);
+    assert!(!valid_unload_reply(reply, 4, true));
+}
+
+impl Client {
+    pub(super) fn unload_verified(
+        &mut self,
+        identity: &Identity,
+        allow_null: bool,
+    ) -> Result<(), Option<String>> {
         let id = self
-            .client
             .sequence()
             .map_err(|()| detail("RPC sequence exhausted"))?;
         let reply = self
-            .client
             .exchange(&RpcCall {
                 kind: "rpcCall",
                 call_id: id,
                 endpoint: "unloadModel",
                 parameter: Some(UnloadParam {
-                    identifier: &receipt.identity.identifier,
+                    identifier: &identity.identifier,
                 }),
             })
             .map_err(|()| detail("unload request failed"))?;
-        let ok = serde_json::from_value::<EmptyRpcResult>(reply)
-            .is_ok_and(|r| r.kind == "rpcResult" && r.call_id == id);
-        if !ok {
+        if !valid_unload_reply(reply, id, allow_null) {
             return Err(detail("unexpected unload reply"));
         }
-        match self.client.resident_check() {
+        match self.resident_check() {
             Ok(ResidentCheck::Empty) => (),
             Ok(ResidentCheck::Single(_)) => {
                 return Err(detail("resident still loaded after unload"));
@@ -460,14 +495,10 @@ impl<'p> Controller<'p> {
             }
             Err(()) => return Err(detail("post-unload resident check failed")),
         }
-        self.journal
-            .record("empty")
-            .map_err(|()| detail("lifecycle journal write failed"))
+        Ok(())
     }
-}
 
-impl Client {
-    fn verify_resident_match(
+    pub(super) fn verify_resident_match(
         &mut self,
         expected: &Identity,
         suffix: &str,
@@ -487,6 +518,14 @@ impl Client {
 
     fn verify_idle(&mut self, receipt: &Receipt<'_>) -> Result<(), Option<String>> {
         let expected = &receipt.identity;
+        self.check_processing_idle(expected)?;
+        self.verify_settings(receipt)
+    }
+
+    pub(super) fn check_processing_idle(
+        &mut self,
+        expected: &Identity,
+    ) -> Result<(), Option<String>> {
         self.verify_resident_match(expected, "")?;
         let reference = &expected.reference;
         let id = self
@@ -515,6 +554,12 @@ impl Client {
         if !idle {
             return Err(detail(describe_processing_state(&status, id)));
         }
+        Ok(())
+    }
+
+    fn verify_settings(&mut self, receipt: &Receipt<'_>) -> Result<(), Option<String>> {
+        let expected = &receipt.identity;
+        let reference = &expected.reference;
         let actual_load = self
             .config("getLoadConfig", reference)
             .map_err(|()| detail("load config query failed"))?;
@@ -649,11 +694,12 @@ impl Client {
         Ok((settled_ms, polls))
     }
 
-    fn load(
+    pub(super) fn load(
         &mut self,
         profile: &Profile,
         identifier: String,
         on_progress: &mut dyn FnMut(u8),
+        success: &mut Option<Identity>,
     ) -> Result<Identity, Option<String>> {
         let channel = self
             .sequence()
@@ -681,7 +727,7 @@ impl Client {
         })
         .map_err(|()| detail("load request failed"))?;
         let mut resolved = false;
-        let mut success = None;
+
         let mut last_pct = None;
         for _ in 0..1024 {
             let reply = self
@@ -690,7 +736,7 @@ impl Client {
             if serde_json::from_value::<ChannelCloseReply>(reply.clone())
                 .is_ok_and(|r| r.kind == "channelClose" && r.channel_id == channel)
             {
-                return success.ok_or_else(|| {
+                return success.take().ok_or_else(|| {
                     detail(if !resolved {
                         "model load closed before resolving model (check LM Studio and relay.json)"
                     } else {
@@ -744,7 +790,7 @@ impl Client {
                     {
                         return Err(detail("load succeeded with unexpected identity"));
                     }
-                    success = Some(info);
+                    *success = Some(info);
                 }
                 Some("resolved") if !resolved => {
                     return Err(detail(

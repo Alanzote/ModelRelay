@@ -44,6 +44,22 @@ modelrelay benchmark compare main-base <candidate-run-id> --fail-on-regression 5
 modelrelay benchmark promote <run-id> --profile developer
 ```
 
+## Calibrate a profile
+
+Use a configured, pinned backend with `profile_calibration`. Preview first. Stop the relay and reserve exclusive access to an empty backend before running.
+
+```sh
+modelrelay benchmark calibrate --model sample/model --profile-id compact --context 8192 --json
+modelrelay benchmark calibrate --model sample/model --profile-id compact --context 8192 --run
+modelrelay benchmark calibrate --model sample/model --profile-id compact --context 8192 --run --apply
+```
+
+- Preview checks the manifest and shows the proposed settings and add/update actions without spawning a plugin or writing files. Use `--install-dir` to select an installation and `--backend` to check its configured backend ID.
+- `--run` performs one load, reads the effective settings and verifies unload. It sends no inference request. The reply includes the resolved key, canonical settings and load time. Only measurement metadata goes into `benchmarks/calibrate-*/calibration.json`.
+- Repeat `--set KEY=VAL` for backend overrides. Dots stay in the key. Values accept JSON or plain strings. For LM Studio, load fields such as `--set llm.load.llama.tryMmap=true` are sent as overrides. Prediction fields are assertions against shared defaults. Use an exact downloaded key or a unique prefix or suffix. Multiple slots require `--slots 2 --unified-kv` or another supported slot count.
+- `--model-id` defaults to the existing profile's model ID or the new profile ID. Choose a fresh ID to change a shared model key for one profile. Routes and roles stay unchanged.
+- `--run --apply` validates the proposed configuration and prints a unified diff to stderr. Type `APPLY` to commit both config files with a timestamped backup and the standard one-step config rollback. Each run measures afresh. With `--json`, stdout remains machine-readable.
+
 ## Artifacts, Guardrails & Promotion
 
 - **Content-free run bundles (`<install_dir>/benchmarks/<run-id>/`, outside Git):** Each run writes `plan.json` (`schema: 1`), incrementally appends `trials.jsonl` (preserving partial results on `Ctrl+C` or UI Cancel), and emits `summary.json` + `summary.csv`.

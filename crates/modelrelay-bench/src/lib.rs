@@ -7,7 +7,9 @@
 //! - Declarative agentic task-suite runs (`agentic`: Guided T3 Code + Unattended OpenCode CLI)
 //! - Hardware-agnostic VRAM/WDDM spill guardrails, A/B `compare`, and transactional `promote`
 pub mod agentic;
+pub mod calibrate;
 pub mod client;
+pub use calibrate::{Calibration, CalibrationOptions, calibrate_profile};
 pub mod compare;
 pub mod monitor;
 pub mod preflight;
