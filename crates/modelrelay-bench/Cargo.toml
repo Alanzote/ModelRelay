@@ -13,6 +13,7 @@ bytes.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+modelrelay-mcp.workspace = true
 modelrelay-core.workspace = true
 modelrelay-monitor.workspace = true
 modelrelay-ops.workspace = true

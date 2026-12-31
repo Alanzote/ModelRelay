@@ -76,3 +76,19 @@ The scheduler resolves all pinned tables at startup. On Windows, `modelrelay pre
 With the relay stopped, `modelrelay preset set-default <id>` previews the change, requires `APPLY`, backs up the configuration and updates both the routes and their pin. Provider limits are compared against local receipts. Use `--sync-provider` to include one owned provider in the review. For older receipts without limits, first run an explicit provider update. Ambiguous ownership or drift blocks sync. If the provider commit fails, the command attempts a drift-checked configuration rollback.
 
 For the versioning contract, see [`docs/versioning.md`](versioning.md) and [`CHANGELOG.md`](../CHANGELOG.md); for current CLI and tray companion operation, see [`docs/operator-cli.md`](operator-cli.md). Archived pre-reset specifications (`v3.3`, `v3.4`, `ui-tray-plan`) and historical reports live in [`docs/history/`](history/README.md) alongside [`DECISIONS.md`](../DECISIONS.md).
+
+## Agentic benchmark boundaries
+
+The benchmark crate stages disposable Git projects, hands execution to a native
+host or CLI, and independently verifies the result. The pinned provider receives
+the selected route limits through the public SDK and renders only workspace
+configuration. The guided watcher uses MCP's own store key and verifies current
+and archived state tuples, including batch identity and checksum. No application
+session database participates. Matrices serialize runs across arms, reuse the
+daemon's idle-only preset control and restore the original selection before
+reporting partial or complete results.
+
+The benchmark operator skill is opt-in. Global transactions use a separate
+`operator-skill-state` receipt namespace. Project receipts retain the original
+three-file ordering and optionally append the operator document. The same hash,
+backup, batch guard, conflict and rollback checks protect both scopes.

@@ -2,10 +2,15 @@
 use clap::{Subcommand, ValueEnum};
 use modelrelay_bench::{
     BenchMode, BenchSpec, CancelToken, EngineMode, PromoteOptions, RankGoal, WorkloadSuite,
-    agentic::{AgenticDriver, AgenticRunOptions, load_suite_manifest, run_agentic_suite},
+    agentic::{
+        AgenticDriver, AgenticRunOptions, CleanupPolicy, StageOptions, finalize_agentic_run,
+        load_suite_manifest, run_configured_suite, stage_agentic_run,
+    },
     apply_promote_plan, build_plan, build_promote_plan, check_preflight, compare_runs,
     discover_environment, execute_plan, format_compare_table, list_runs, load_baselines,
-    load_summary, parse_axis_arg, remove_baseline, resolve_run_summary_path, set_baseline,
+    load_summary,
+    matrix::{MatrixOptions, build_matrix_plan, run_matrix},
+    parse_axis_arg, remove_baseline, resolve_run_summary_path, set_baseline,
     spill::{CandidateStatus, classify_and_rank},
     store::render_summary_csv,
 };
@@ -278,29 +283,14 @@ pub enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// Create a disposable workspace and begin diagnostics
+    Stage(StageArgs),
+    /// Seal diagnostics, verify an existing workspace and apply retention
+    Finalize(FinalizeArgs),
+    /// Compare preset and suite combinations sequentially
+    Matrix(MatrixArgs),
     /// Run a declarative end-to-end agentic benchmark suite (e.g. benchmarks/taskboard)
-    Agentic {
-        #[arg(long)]
-        suite: PathBuf,
-        #[arg(long, value_enum, default_value = "guided")]
-        driver: DriverArg,
-        #[arg(long)]
-        keep_workspace: bool,
-        #[arg(long)]
-        opencode_bin: Option<String>,
-        #[arg(long, default_value_t = 3600)]
-        timeout_s: u64,
-        #[arg(long)]
-        out: Option<PathBuf>,
-        #[arg(long)]
-        install_dir: Option<PathBuf>,
-        #[arg(long)]
-        run: bool,
-        #[arg(long, hide = true)]
-        skip_relay_check: bool,
-        #[arg(long)]
-        json: bool,
-    },
+    Agentic(AgenticArgs),
     /// Summarize a saved benchmark run directory or summary.json offline
     Report {
         run_ref: String,
@@ -359,6 +349,121 @@ pub enum Action {
 }
 
 // One bounded-memory unified hunk, trimming the common prefix and suffix.
+#[derive(clap::Args)]
+pub struct StageArgs {
+    #[arg(long)]
+    suite: PathBuf,
+    #[arg(long)]
+    preset: Option<String>,
+    #[arg(long)]
+    merge_mcp: Option<PathBuf>,
+    #[arg(long)]
+    out: Option<PathBuf>,
+    #[arg(long)]
+    install_dir: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    skip_relay_check: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+pub struct FinalizeArgs {
+    run_ref: PathBuf,
+    #[command(flatten)]
+    cleanup: CleanupArgs,
+    #[arg(long)]
+    install_dir: Option<PathBuf>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+pub struct MatrixArgs {
+    #[arg(long, value_delimiter = ',')]
+    presets: Vec<String>,
+    #[arg(long, value_delimiter = ',', required = true)]
+    suites: Vec<PathBuf>,
+    #[arg(long, value_enum, default_value = "guided")]
+    driver: DriverArg,
+    #[command(flatten)]
+    cleanup: CleanupArgs,
+    #[arg(long)]
+    merge_mcp: Option<PathBuf>,
+    #[arg(long)]
+    opencode_bin: Option<String>,
+    #[arg(long, default_value_t = 3600)]
+    timeout_s: u64,
+    #[arg(long)]
+    out: Option<PathBuf>,
+    #[arg(long)]
+    install_dir: Option<PathBuf>,
+    #[arg(long)]
+    run: bool,
+    #[arg(long, hide = true)]
+    skip_relay_check: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+pub struct AgenticArgs {
+    #[arg(long)]
+    suite: PathBuf,
+    #[arg(long)]
+    preset: Option<String>,
+    #[arg(long, value_enum, default_value = "guided")]
+    driver: DriverArg,
+    #[command(flatten)]
+    cleanup: CleanupArgs,
+    #[arg(long)]
+    merge_mcp: Option<PathBuf>,
+    #[arg(long)]
+    opencode_bin: Option<String>,
+    #[arg(long, default_value_t = 3600)]
+    timeout_s: u64,
+    #[arg(long)]
+    out: Option<PathBuf>,
+    #[arg(long)]
+    install_dir: Option<PathBuf>,
+    #[arg(long)]
+    run: bool,
+    #[arg(long, hide = true)]
+    skip_relay_check: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+pub struct CleanupArgs {
+    #[arg(long, conflicts_with = "clean_always")]
+    keep_workspace: bool,
+    #[arg(long)]
+    clean_always: bool,
+}
+impl CleanupArgs {
+    fn policy(&self) -> CleanupPolicy {
+        if self.keep_workspace {
+            CleanupPolicy::KeepAlways
+        } else if self.clean_always {
+            CleanupPolicy::CleanAlways
+        } else {
+            CleanupPolicy::KeepOnFail
+        }
+    }
+}
+
+fn cancellable(rt: &tokio::runtime::Runtime) -> CancelToken {
+    let cancel = CancelToken::new();
+    let signal = cancel.clone();
+    rt.spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            signal.cancel()
+        }
+    });
+    cancel
+}
+
 fn print_config_diff(name: &str, old: &str, new: &str) {
     let a: Vec<_> = old.lines().collect();
     let b: Vec<_> = new.lines().collect();
@@ -394,7 +499,7 @@ fn print_config_diff(name: &str, old: &str, new: &str) {
 
 fn resolve_install_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
     if let Some(dir) = explicit {
-        return Ok(dir);
+        return std::path::absolute(dir).map_err(|e| e.to_string());
     }
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate executable: {e}"))?;
     exe.parent()
@@ -742,10 +847,74 @@ pub fn run(action: Action) -> Result<(), String> {
             };
             run_engine_workflow(&dir, spec, out.as_deref(), run, json)
         }
-        Action::Agentic {
+        Action::Stage(StageArgs {
             suite,
+            preset,
+            merge_mcp,
+            out,
+            install_dir,
+            skip_relay_check,
+            json,
+        }) => {
+            let dir = resolve_install_dir(install_dir)?;
+            let stage = rt()?.block_on(stage_agentic_run(
+                &dir,
+                &StageOptions {
+                    suite_path: suite,
+                    preset,
+                    merge_mcp,
+                    explicit_out: out,
+                    skip_relay_check,
+                },
+            ))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&stage).map_err(|e| e.to_string())?
+                )
+            } else {
+                println!(
+                    "Staged {} in {}\nWorkspace {}",
+                    stage.run_id,
+                    stage.run_dir.display(),
+                    stage.workspace_dir.display()
+                )
+            }
+            Ok(())
+        }
+        Action::Finalize(FinalizeArgs {
+            run_ref,
+            cleanup,
+            install_dir,
+            json,
+        }) => {
+            let dir = resolve_install_dir(install_dir)?;
+            let (run_dir, summary) = rt()?.block_on(finalize_agentic_run(
+                &dir,
+                run_ref,
+                cleanup.policy(),
+                vec![],
+                false,
+            ))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"run_dir":run_dir,"summary":summary})
+                    )
+                    .map_err(|e| e.to_string())?
+                )
+            } else {
+                print_summary_text(&run_dir, &summary)
+            }
+            Ok(())
+        }
+        Action::Matrix(MatrixArgs {
+            presets,
+            suites,
             driver,
-            keep_workspace,
+            cleanup,
+            merge_mcp,
             opencode_bin,
             timeout_s,
             out,
@@ -753,7 +922,65 @@ pub fn run(action: Action) -> Result<(), String> {
             run,
             skip_relay_check,
             json,
-        } => {
+        }) => {
+            let dir = resolve_install_dir(install_dir)?;
+            let opts = MatrixOptions {
+                presets,
+                suites,
+                merge_mcp,
+                cleanup: cleanup.policy(),
+                agent: AgenticRunOptions {
+                    driver: driver.into(),
+                    explicit_out: out,
+                    opencode_bin,
+                    timeout_s,
+                    skip_relay_check,
+                    ..Default::default()
+                },
+            };
+            let summary = if run {
+                let runtime = rt()?;
+                runtime.block_on(run_matrix(&dir, &opts, cancellable(&runtime), |p| {
+                    if p.stage == "awaiting_guided_batch" {
+                        eprintln!(
+                            "Workspace {} | prompt in ../rendered-prompt.md",
+                            p.workspace_dir.display()
+                        )
+                    }
+                }))?
+            } else {
+                build_matrix_plan(&dir, &opts)?
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
+                )
+            } else {
+                if !run {
+                    println!("Matrix preview (pass --run to execute)")
+                }
+                print!("{}", modelrelay_bench::matrix::render_matrix_csv(&summary));
+                if let Some(root) = summary.run_dir {
+                    println!("Results {}", root.display())
+                }
+            }
+            Ok(())
+        }
+        Action::Agentic(AgenticArgs {
+            suite,
+            driver,
+            cleanup,
+            preset,
+            merge_mcp,
+            opencode_bin,
+            timeout_s,
+            out,
+            install_dir,
+            run,
+            skip_relay_check,
+            json,
+        }) => {
             let dir = resolve_install_dir(install_dir)?;
             let (_, manifest) = load_suite_manifest(&suite)?;
             if !run {
@@ -783,19 +1010,22 @@ pub fn run(action: Action) -> Result<(), String> {
                 return Ok(());
             }
             let opts = AgenticRunOptions {
-                suite_path: suite,
+                suite_path: suite.clone(),
                 driver: driver.into(),
-                keep_workspace,
-                explicit_out: out,
+                keep_workspace: cleanup.keep_workspace,
+                explicit_out: out.clone(),
                 opencode_bin,
                 timeout_s,
                 skip_relay_check,
             };
-            let cancel = CancelToken::new();
+            let runtime = rt()?;
+            let cancel = cancellable(&runtime);
             let finish = Arc::new(AtomicBool::new(false));
-            let (run_dir, summary) = rt()?.block_on(run_agentic_suite(
+            let (run_dir, summary) = runtime.block_on(run_configured_suite(
                 &dir,
                 &opts,
+                &StageOptions { suite_path: suite, preset, merge_mcp, explicit_out: out, skip_relay_check },
+                cleanup.policy(),
                 cancel,
                 finish,
                 |prog| {
@@ -807,10 +1037,7 @@ pub fn run(action: Action) -> Result<(), String> {
                             prog.workspace_dir.display()
                         );
                         if prog.stage == "awaiting_guided_batch" {
-                            eprintln!(
-                                "--- Copy this prompt into your Architect session ---\n{}\n----------------------------------------------------",
-                                prog.rendered_prompt
-                            );
+                            eprintln!("Use the staged rendered-prompt.md beside the workspace for the guided session.");
                         }
                     }
                 },

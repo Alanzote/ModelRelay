@@ -30,6 +30,18 @@ struct SkillManifest<'a> {
 }
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const BENCHMARK_SKILL_NAME: &str = "modelrelay-benchmark";
+
+pub fn render_benchmark() -> SkillFile {
+    let text =
+        lf(include_str!("../skills/modelrelay-benchmark/SKILL.md")).replace("{{version}}", VERSION);
+    SkillFile {
+        name: BENCHMARK_SKILL_NAME,
+        sha256: sha256_hex(text.as_bytes()),
+        text,
+    }
+}
+
 pub const ROLES: [&str; 3] = [
     "modelrelay-architect",
     "modelrelay-coordinator",
@@ -331,6 +343,14 @@ pub fn parse_binding(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn benchmark_is_opt_in_and_versioned() {
+        let skill = render_benchmark();
+        assert_eq!(parse_version(&skill.text), Some(VERSION));
+        assert_eq!(skill.sha256, sha256_hex(skill.text.as_bytes()));
+        assert!(!ROLES.contains(&skill.name));
+    }
 
     #[test]
     fn sha256_matches_standard_vectors() {

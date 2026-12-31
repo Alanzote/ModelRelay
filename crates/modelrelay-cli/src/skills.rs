@@ -10,9 +10,17 @@ type Result<T> = std::result::Result<T, String>;
 
 #[derive(clap::Args)]
 pub struct Project {
+    /// Target the user skills directory (requires --benchmark)
+    #[arg(long, requires = "benchmark", conflicts_with_all = ["include_benchmark", "project", "binding", "provider", "plugins_dir"])]
+    global: bool,
+    /// Select the standalone benchmark operator skill
+    #[arg(long, requires = "global")]
+    benchmark: bool,
+    /// Include the benchmark operator with the three project roles
+    #[arg(long, requires = "project")]
+    include_benchmark: bool,
     /// Existing project root
-    #[arg(default_value = ".")]
-    project: PathBuf,
+    project: Option<PathBuf>,
     /// Enabled skill binding plugin ID (recorded in receipt; e.g. t3-code)
     #[arg(long)]
     binding: Option<String>,
@@ -27,7 +35,7 @@ pub struct Project {
 impl Project {
     fn to_ops(&self) -> ops::Options {
         ops::Options {
-            project: self.project.clone(),
+            project: self.project.clone().unwrap_or_else(|| ".".into()),
             binding: self.binding.clone(),
             provider: self.provider.clone(),
             plugins_dir: self.plugins_dir.clone(),
@@ -102,7 +110,13 @@ pub fn run(action: Action) -> Result<()> {
         Action::Rollback(p) => (ops::Action::Rollback, p),
     };
 
-    let prepared = ops::prepare(ops_action, &arg.to_ops())?;
+    let prepared = if arg.global {
+        ops::prepare_global(ops_action, None)
+    } else if arg.include_benchmark {
+        ops::prepare_with_benchmark(ops_action, &arg.to_ops())
+    } else {
+        ops::prepare(ops_action, &arg.to_ops())
+    }?;
     let preview = &prepared.preview;
     println!("Skills directory  {}", preview.skills_dir_path.display());
     if let (Some(binding), Some(manifest)) = (
@@ -121,7 +135,15 @@ pub fn run(action: Action) -> Result<()> {
             "  {}/SKILL.md  |  {}  |  {}",
             row.role, row.status, row.change
         );
-        if row.current_sha256 != row.recorded_sha256 {
+        if row.role == modelrelay_skills::BENCHMARK_SKILL_NAME {
+            println!(
+                "    Available {}",
+                modelrelay_skills::render_benchmark().sha256
+            );
+        }
+        if row.current_sha256 != row.recorded_sha256
+            || row.role == modelrelay_skills::BENCHMARK_SKILL_NAME
+        {
             println!(
                 "    Recorded  {}",
                 row.recorded_sha256.as_deref().unwrap_or("missing")
@@ -148,7 +170,17 @@ pub fn run(action: Action) -> Result<()> {
             preview.available_manifest.as_deref(),
         ) {
             (Some(inst), Some(avail)) if inst == avail => {
-                println!("All three skills match the current release.")
+                if preview.targets.len() == 3 {
+                    println!("All three skills match the current release.")
+                } else {
+                    println!("Selected skills match the current release.")
+                }
+            }
+            (Some(_), Some(_)) if arg.global => {
+                println!("Use modelrelay skills update --global --benchmark to upgrade.")
+            }
+            (None, _) if arg.global => {
+                println!("Use modelrelay skills install --global --benchmark to install.")
             }
             (Some(_), Some(_)) => {
                 println!("Use modelrelay skills update --binding <NAME> to upgrade this project.")
@@ -180,7 +212,7 @@ pub fn run(action: Action) -> Result<()> {
         committed.installed_binding.as_deref(),
         committed.installed_manifest.as_deref(),
     );
-    if committed.has_installed_skills {
+    if committed.has_installed_skills && !arg.global {
         println!(
             "Before new work, reload the installed Architect skill in an idle project. Start a fresh conversation if the catalog is stale."
         );

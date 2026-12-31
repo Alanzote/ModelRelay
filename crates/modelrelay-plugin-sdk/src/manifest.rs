@@ -249,6 +249,12 @@ pub fn describe_capability(cap: &str) -> CapabilityInfo {
             summary: "Provides ready-to-use profile templates during initial setup.",
             tier: CapabilityTier::Feature,
         },
+        "project_config" => CapabilityInfo {
+            id: Cow::Borrowed("project_config"),
+            label: Cow::Borrowed("Project Configuration"),
+            summary: "Renders local configuration for disposable workspaces.",
+            tier: CapabilityTier::Feature,
+        },
         "provider_routes" => CapabilityInfo {
             id: Cow::Borrowed("provider_routes"),
             label: Cow::Borrowed("Route Limits"),

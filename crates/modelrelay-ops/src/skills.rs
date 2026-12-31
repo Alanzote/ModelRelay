@@ -16,7 +16,7 @@ use modelrelay_plugin_sdk::{
     provider::SkillsLayoutReply as LayoutReply,
     skill_binding::{BindingParams, SkillBindingPayload},
 };
-use modelrelay_skills::{ROLES, SkillBinding, VERSION, safe_skills_dir};
+use modelrelay_skills::{BENCHMARK_SKILL_NAME, ROLES, SkillBinding, VERSION, safe_skills_dir};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -46,7 +46,7 @@ pub struct Options {
 #[serde(deny_unknown_fields)]
 pub struct Bundle {
     pub manifest: String,
-    pub files: [Document; 3],
+    pub files: Vec<Document>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,7 +57,7 @@ pub struct Bundle {
 
 impl Bundle {
     fn verify(&self) -> OpsResult<()> {
-        if !is_hex64(&self.manifest) {
+        if !matches!(self.files.len(), 1 | 3 | 4) || !is_hex64(&self.manifest) {
             return Err("invalid receipt manifest digest".to_owned());
         }
         if let Some(ref rel) = self.skills_dir
@@ -78,6 +78,9 @@ impl Bundle {
     }
 
     pub fn binding_label(&self) -> &str {
+        if self.files.len() == 1 {
+            return "operator";
+        }
         self.binding
             .as_deref()
             .or_else(|| modelrelay_skills::parse_binding(&self.files[0].text))
@@ -177,6 +180,7 @@ pub struct PreparedSkills {
     opts: Options,
     paths: Paths,
     old: Receipt,
+    global: bool,
     source: Option<Bundle>,
     desired: Option<Bundle>,
 }
@@ -242,7 +246,7 @@ fn load_binding_bundle(
     });
     Ok(Bundle {
         manifest: rendered.manifest_sha256,
-        files,
+        files: files.into(),
         binding: Some(rendered.binding),
         provider: Some(provider_id.to_owned()),
         skills_dir: Some(skills_dir.to_owned()),
@@ -263,7 +267,7 @@ fn resolve_installation_home(opts: &Options) -> OpsResult<PathBuf> {
 }
 
 impl Paths {
-    fn open_project(arg: &Options) -> OpsResult<(PathBuf, [u32; 3], File, PathBuf)> {
+    fn open_project(arg: &Options, global: bool) -> OpsResult<(PathBuf, [u32; 3], File, PathBuf)> {
         let project = arg.project.as_path();
         let input = if project.is_absolute() {
             project.to_owned()
@@ -288,8 +292,12 @@ impl Paths {
         }
         let (project_id, handle) = open_project_identity(&project)?;
         let home = resolve_installation_home(arg)?;
-        let state = home.join("skill-state");
-        if home.starts_with(&project) || project.starts_with(&state) {
+        let state = home.join(if global {
+            "operator-skill-state"
+        } else {
+            "skill-state"
+        });
+        if (!global && home.starts_with(&project)) || project.starts_with(&state) {
             return Err(
                 "keep the portable installation and skill state outside the project".to_owned(),
             );
@@ -375,7 +383,12 @@ fn installed(dir: &Path) -> OpsResult<Option<Document>> {
 }
 
 fn file(bundle: &Option<Bundle>, index: usize) -> Option<&Document> {
-    bundle.as_ref().map(|b| &b.files[index])
+    bundle.as_ref().and_then(|b| b.files.get(index))
+}
+
+fn targets(count: usize) -> &'static [&'static str] {
+    const ALL: [&str; 4] = [ROLES[0], ROLES[1], ROLES[2], BENCHMARK_SKILL_NAME];
+    if count == 1 { &ALL[3..] } else { &ALL[..count] }
 }
 
 fn inspect_targets(
@@ -385,8 +398,16 @@ fn inspect_targets(
     desired: &Option<Bundle>,
 ) -> OpsResult<(Vec<TargetRow>, bool)> {
     let mut conflict = false;
-    let mut rows = Vec::with_capacity(ROLES.len());
-    for (i, role) in ROLES.iter().enumerate() {
+    let count = receipt
+        .current
+        .iter()
+        .chain(desired)
+        .chain(source)
+        .map(|b| b.files.len())
+        .max()
+        .unwrap_or(ROLES.len());
+    let mut rows = Vec::with_capacity(count);
+    for (i, role) in targets(count).iter().enumerate() {
         let dir = paths.skills.join(role);
         let current = installed(&dir)?;
         let base = file(&receipt.current, i);
@@ -502,12 +523,22 @@ fn apply(paths: &Paths, old: &Receipt, new: &Receipt, source: Option<&Bundle>) -
             fs::create_dir_all(&paths.skills).map_err(|e| e.to_string())?;
             check_directory_chain(&paths.skills)?;
         }
-        for (i, role) in ROLES.iter().enumerate() {
+        for (i, role) in targets(
+            old.current
+                .iter()
+                .chain(&new.current)
+                .map(|b| b.files.len())
+                .max()
+                .unwrap_or(0),
+        )
+        .iter()
+        .enumerate()
+        {
             let before = file(&old.current, i);
             let after = file(&new.current, i);
             if before != after {
                 change(&paths.skills.join(role), before, after)?;
-                done.push(i);
+                done.push((i, role));
             }
         }
         let (_, conflict_after) = inspect_targets(paths, new, source, &new.current)?;
@@ -524,9 +555,9 @@ fn apply(paths: &Paths, old: &Receipt, new: &Receipt, source: Option<&Bundle>) -
         Ok(())
     })();
     if let Err(error) = result {
-        for i in done.into_iter().rev() {
+        for (i, role) in done.into_iter().rev() {
             let _ = change(
-                &paths.skills.join(ROLES[i]),
+                &paths.skills.join(role),
                 file(&new.current, i),
                 file(&old.current, i),
             );
@@ -541,7 +572,69 @@ fn apply(paths: &Paths, old: &Receipt, new: &Receipt, source: Option<&Bundle>) -
 /// Always succeeds read-only for `Plan`/`Status` (reporting `batch_guard`), and fails closed
 /// before confirmation on write actions whenever an active or corrupt batch exists.
 pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedSkills> {
-    let (project, project_id, handle, state) = Paths::open_project(opts)?;
+    prepare_selected(action, opts, false, None)
+}
+
+pub fn prepare_with_benchmark(action: Action, opts: &Options) -> OpsResult<PreparedSkills> {
+    prepare_selected(action, opts, true, None)
+}
+
+pub fn prepare_global(
+    action: Action,
+    installation_dir: Option<PathBuf>,
+) -> OpsResult<PreparedSkills> {
+    let (root, rel) = if let Some(dir) = std::env::var_os("MODELRELAY_GLOBAL_SKILLS_DIR") {
+        let path = PathBuf::from(dir);
+        if !path.is_absolute() {
+            return Err("expected absolute global skills directory".into());
+        }
+        (
+            path.parent().ok_or("missing parent")?.to_owned(),
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .ok_or("invalid directory")?
+                .to_owned(),
+        )
+    } else {
+        (
+            std::env::home_dir().ok_or("missing home directory")?,
+            ".agents/skills".into(),
+        )
+    };
+    prepare_global_at(action, installation_dir, root, rel)
+}
+
+fn prepare_global_at(
+    action: Action,
+    installation_dir: Option<PathBuf>,
+    project: PathBuf,
+    rel: String,
+) -> OpsResult<PreparedSkills> {
+    if !safe_skills_dir(&rel) {
+        return Err("invalid global skills directory".into());
+    }
+    let opts = Options {
+        project,
+        installation_dir,
+        binding: None,
+        provider: None,
+        plugins_dir: None,
+    };
+    prepare_selected(action, &opts, true, Some(rel))
+}
+
+fn prepare_selected(
+    action: Action,
+    opts: &Options,
+    include: bool,
+    global_dir: Option<String>,
+) -> OpsResult<PreparedSkills> {
+    let global = global_dir.is_some();
+    let (project, project_id, handle, mut state) = Paths::open_project(opts, global)?;
+    if let Some(rel) = &global_dir {
+        state = state.join(digest(rel.as_bytes())?);
+    }
+
     if check_directory_chain(&state)?
         && read_regular_text(&state.join("pending.json"), MAX_DOC_BYTES)?.is_some()
     {
@@ -551,6 +644,11 @@ pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedSkills> {
         ));
     }
     let old = Paths::receipt_at(&project, project_id, &state)?;
+    for b in old.current.iter().chain(&old.previous) {
+        if global != (b.files.len() == 1) || global && b.skills_dir != global_dir {
+            return Err("skill scope mismatch".into());
+        }
+    }
     let batch_guard = inspect_active_batch(&project);
 
     let default_dir_opt = opts.plugins_dir.clone().or_else(|| {
@@ -558,7 +656,11 @@ pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedSkills> {
             .as_ref()
             .map(|dir| dir.join("plugins"))
     });
-    let plugins_dir = default_plugins_dir(default_dir_opt.as_deref()).ok();
+    let plugins_dir = if global {
+        None
+    } else {
+        default_plugins_dir(default_dir_opt.as_deref()).ok()
+    };
 
     let provider_id = match opts.provider.clone() {
         Some(p) => Some(p),
@@ -574,7 +676,9 @@ pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedSkills> {
             }),
     };
 
-    let skills_dir = if let Some(ref rel) = old
+    let skills_dir = if let Some(rel) = global_dir {
+        rel
+    } else if let Some(ref rel) = old
         .current
         .as_ref()
         .and_then(|b| b.skills_dir.clone())
@@ -619,7 +723,15 @@ pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedSkills> {
     let needs_source = matches!(action, Action::Plan | Action::Install | Action::Update)
         || (action == Action::Status && binding_id.is_some() && plugins_dir.is_some());
 
-    let source = if needs_source {
+    let mut source = if global {
+        Some(Bundle {
+            manifest: String::new(),
+            files: vec![],
+            binding: None,
+            provider: None,
+            skills_dir: Some(skills_dir.clone()),
+        })
+    } else if needs_source {
         let pdir = plugins_dir.as_deref().ok_or_else(|| {
             "missing plugins directory; pass --plugins-dir or place pinned plugins under plugins/"
                 .to_owned()
@@ -635,6 +747,16 @@ pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedSkills> {
         None
     };
 
+    if (include || old.current.as_ref().is_some_and(|b| b.files.len() == 4))
+        && let Some(bundle) = &mut source
+    {
+        let skill = modelrelay_skills::render_benchmark();
+        bundle.manifest = digest(format!("{}{}", bundle.manifest, skill.sha256).as_bytes())?;
+        bundle.files.push(Document {
+            text: skill.text,
+            sha256: skill.sha256,
+        });
+    }
     let paths = Paths::with_skills_dir(project, project_id, handle, state, &skills_dir);
 
     let desired = match action {
@@ -684,6 +806,7 @@ pub fn prepare(action: Action, opts: &Options) -> OpsResult<PreparedSkills> {
     Ok(PreparedSkills {
         preview,
         action,
+        global,
         opts: opts.clone(),
         paths,
         old,
@@ -701,8 +824,10 @@ pub fn commit(prepared: PreparedSkills) -> OpsResult<SkillsCommitResult> {
     let live_guard = inspect_active_batch(&prepared.paths.project);
     check_batch_guard_for_write(&live_guard)?;
 
-    if Paths::open_project(&prepared.opts)?.0 != prepared.paths.project
-        || prepared.paths.receipt()? != prepared.old
+    if {
+        let (root, id, _, _) = Paths::open_project(&prepared.opts, prepared.global)?;
+        root != prepared.paths.project || id != prepared.paths.project_id
+    } || prepared.paths.receipt()? != prepared.old
     {
         return Err("project or receipt changed after confirmation".to_owned());
     }
@@ -813,7 +938,7 @@ pub fn list_managed_projects(install_dir: &Path) -> OpsResult<Vec<ManagedProject
                 let skills_root = receipt.project.join(rel);
                 let mut any_missing = false;
                 let mut any_drift = false;
-                for (i, role) in ROLES.iter().enumerate() {
+                for (i, role) in targets(bundle.files.len()).iter().enumerate() {
                     match installed(&skills_root.join(role)) {
                         Ok(Some(doc)) if doc == bundle.files[i] => (),
                         Ok(None) => any_missing = true,
@@ -941,6 +1066,32 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn global_benchmark_uses_verified_backups() {
+        let root = temp_dir("operator");
+        let install = root.join("install");
+        fs::create_dir(&install).unwrap();
+        let plan = |action| {
+            prepare_global_at(action, Some(install.clone()), root.clone(), "skills".into()).unwrap()
+        };
+        let path = root
+            .join("skills")
+            .join(BENCHMARK_SKILL_NAME)
+            .join("SKILL.md");
+        assert_eq!(plan(Action::Plan).preview.targets.len(), 1);
+        assert!(!path.exists());
+        commit(plan(Action::Install)).unwrap();
+        let original = fs::read(&path).unwrap();
+        assert_eq!(plan(Action::Status).preview.targets[0].status, "managed");
+        assert!(plan(Action::Update).is_noop());
+        commit(plan(Action::Uninstall)).unwrap();
+        assert!(!path.exists());
+        commit(plan(Action::Rollback)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(!install.join("skill-state").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -1,0 +1,1 @@
+Stage and finalize isolated agentic benchmarks, compare preset and suite matrices, and optionally install the benchmark operator skill. Guided runs recognize verified current and archived MCP batches. Failed runs retain their workspace and check logs by default.

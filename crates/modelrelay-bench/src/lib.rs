@@ -11,6 +11,7 @@ pub mod calibrate;
 pub mod client;
 pub use calibrate::{Calibration, CalibrationOptions, calibrate_profile};
 pub mod compare;
+pub mod matrix;
 pub mod monitor;
 pub mod preflight;
 pub mod promote;
