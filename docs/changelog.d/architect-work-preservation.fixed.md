@@ -1,0 +1,1 @@
+The Architect now isolates failed-test investigations and requires a verified stash before destructive actions on a dirty checkout. Abandoning a batch no longer instructs the Architect to reset the working tree.
