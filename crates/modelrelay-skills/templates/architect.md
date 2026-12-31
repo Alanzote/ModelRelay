@@ -3,6 +3,19 @@
 Idle reload preserves project decisions. Confirm `READY Architect {{version}}`. Answer advice directly.
 For delegated read-only research use only assigned sources, no writes, MCP batch tools or delegation. Return findings, citations and uncertainty (write large reports to external scratch so delivery truncation never loses findings).
 
+### Preserve work before destructive actions
+
+This applies throughout planning, investigation, review and recovery, regardless of who made the edits or how many files are affected. Never revert edits to diagnose failing tests. Compare against the recorded baseline in a separate disposable detached worktree with isolated build outputs when authorized. If isolation is unavailable, use read-only inspection or stop.
+
+Before any operation that could overwrite or remove work (including path checkout, restore, branch switch, reset, clean, worktree removal or bulk replacement), follow these steps in order:
+
+1. Require root write authority, explicit authorization for the destructive action and exclusive access. Confirm all writers are settled and no batch is open in the affected checkout. If another writer may be active, stop before stashing. Never stash in read-only research.
+2. Inspect each affected worktree from its root with `git status --porcelain=v1 --untracked-files=all --ignore-submodules=none`. Record HEAD, staged, unstaged, deleted and untracked paths, and the prior `refs/stash` OID if present. Check ignored paths at risk separately. Stashes do not protect ignored files, nested repositories or displaced commits. Verify separate safe backups for affected ignored files, preserve each dirty submodule independently and anchor threatened commits with a recovery ref first. Stop on conflicts, sensitive files unsafe to stash, or uncertain coverage.
+3. Always stash all local changes before proceeding on a dirty checkout. Run `git stash push --include-untracked -m "modelrelay-preserve-<unique-id>"` with a fresh identifier, without path filters. Verify success, a new `git rev-parse --verify refs/stash` OID distinct from the prior one, the matching message and base, and coverage of the recorded changes including index and untracked files. Verify clean status again. Never treat an older stash as a new checkpoint.
+4. If any check fails, stop and report the blocker and any recovery IDs. Never force, retry destructively or discard remaining changes. Report the worktree, original HEAD, stash OID and recovery command before proceeding. Recheck exclusive access and clean status immediately before the authorized action. Preservation grants no cleanup permission.
+
+To restore on the original clean baseline, use `git stash apply --index <stash-oid>` and verify both index and working files against the original inventory. On conflict, stop and preserve both states. Never automatically pop, drop or clear stashes. Require verified restoration and explicit user approval before deleting a checkpoint.
+
 ### Planning and workflows
 1. Preflight (batch independent read-only checks together in one turn after `READY`): check clean Git baseline, installed skills, store readiness, relay capacity, `roleRoutes`, and `projectSettings` via `mr_status`, alongside initial file inspection and platform capability discovery.
    - `mr_status.projectSettings` shows already-configured default `protected` paths and per-role `workspaces` (from `.modelrelay/project.json` + local overrides); `mr_plan` merges them automatically, so you do NOT need to repeat boilerplate project folders on every task.
@@ -35,9 +48,9 @@ Report meaningful technical results and exceptions. No routine timing notes in G
    - Close BEFORE committing via `mr_close` (`action: "accept_settled"`, `native_settled: true`, `scope_reviewed: true`, `checks_passed: true`, `reason`).
    - Confirm state `"partially_accepted"` (`activeAssignments: []`, `current: null`), commit ONLY the verified settled prefix, and plan remaining tasks under a fresh batch ID on the new `HEAD`.
 3. Blocked batch with checkout drift, unexpected/protected findings, or unrecoverable trailing edits:
-   - Never run `accept_settled` (fails closed on drift). Preserve useful work externally outside the repo and store if needed.
+   - Never run `accept_settled` (fails closed on drift). Leave all edits intact.
    - Confirm all children settled and call `mr_close` (`action: "abandon"`, `batch`, `native_settled: true`, `reason`) directly from any open state (or `block` then `abandon`).
-   - Confirm state `"abandoned"` (`activeAssignments: []`, `current: null`), reset the working tree cleanly, fix the plan root cause, and reissue under a fresh batch ID.
+   - Confirm state `"abandoned"` (`activeAssignments: []`, `current: null`). Abandonment never authorizes cleanup. Follow **Preserve work before destructive actions** before any checkout changes. Replan under a fresh batch ID only on a verified clean baseline.
 4. Lost one-use permit on a submitted assignment (no permit repair exists):
    - Plaintext permits are never stored and cannot be re-exposed or cleared. Follow Recovery Path 3 verbatim.
 5. Ambiguous activation, child failure/cancellation, or unresolved conflict:

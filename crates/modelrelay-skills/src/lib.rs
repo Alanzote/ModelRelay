@@ -438,6 +438,13 @@ mod tests {
         assert!(architect.contains("mr_close"));
         assert!(architect.contains("accept_settled"));
         assert!(architect.contains("amend_scope"));
+        for role in [architect, coordinator, developer] {
+            assert!(role.contains("Never discard local changes"));
+        }
+        assert!(architect.contains("git stash push --include-untracked"));
+        assert!(architect.contains("git stash apply --index <stash-oid>"));
+        assert!(architect.contains("Abandonment never authorizes cleanup"));
+        assert!(!architect.contains("reset the working tree cleanly"));
         assert!(coordinator.contains("replace_pre_ready"));
         assert!(developer.contains("mr_submit"));
         assert!(developer.contains("sync_worktree"));

@@ -82,6 +82,74 @@ def snapshot(root):
     return {p.relative_to(root): None if p.is_dir() else p.read_bytes() for p in root.rglob("*")}
 
 
+class PreservationRecipe(unittest.TestCase):
+    """Exercise the documented Git commands in isolation, without an agent."""
+
+    def test_failed_investigation_and_stash_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "project"
+            repo.mkdir()
+
+            def git(*args, check=True):
+                return subprocess.run(
+                    ["git", *args], cwd=repo, capture_output=True, check=check, timeout=30
+                )
+
+            def snapshot():
+                return (
+                    git("ls-files", "--stage").stdout,
+                    git("status", "--porcelain=v1", "--untracked-files=all").stdout,
+                    {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()},
+                )
+
+            git("init")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            git("config", "core.autocrlf", "false")
+            git("config", "commit.gpgsign", "false")
+            files = [repo / f"source-{i}" for i in range(150)]
+            for path in files:
+                path.write_bytes(b"baseline\n")
+            git("add", ".")
+            git("commit", "-m", "baseline")
+            files[0].write_bytes(b"earlier edit\n")
+            git("stash", "push", "-m", "existing")
+            prior = git("rev-parse", "--verify", "refs/stash").stdout.strip()
+
+            for path in files:
+                path.write_bytes(b"edited\n")
+            git("add", files[0].name)
+            files[0].write_bytes(b"partially staged\n")
+            files[-1].unlink()
+            (repo / "new").write_bytes(b"untracked\n")
+            before = snapshot()
+            baseline = Path(tmp) / "baseline"
+            git("worktree", "add", "--detach", str(baseline), "HEAD")
+            self.assertEqual((baseline / files[0].name).read_bytes(), b"baseline\n")
+            (baseline / files[0].name).write_bytes(b"test output\n")
+            self.assertEqual(snapshot(), before)
+
+            stash = ("stash", "push", "--include-untracked", "-m", "modelrelay-preserve-fixture")
+            lock = repo / ".git" / "index.lock"
+            lock.touch(exist_ok=False)
+            self.assertNotEqual(git(*stash, check=False).returncode, 0)
+            lock.unlink()
+            self.assertEqual(git("rev-parse", "refs/stash").stdout.strip(), prior)
+            self.assertEqual(snapshot(), before)
+
+            git(*stash)
+            oid = git("rev-parse", "--verify", "refs/stash").stdout.decode().strip()
+            self.assertNotEqual(oid.encode(), prior)
+            self.assertEqual(git("rev-parse", oid + "^1").stdout, git("rev-parse", "HEAD").stdout)
+            self.assertEqual(git("show", oid + "^2:source-0").stdout, b"edited\n")
+            self.assertEqual(git("show", oid + "^3:new").stdout, b"untracked\n")
+            self.assertEqual(snapshot()[1], b"")
+            git("stash", "apply", "--index", oid)
+            self.assertEqual(snapshot(), before)
+            self.assertEqual(git("stash", "list", "--format=%H").stdout.splitlines(),
+                             [oid.encode(), prior])
+
+
 class Skills(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir="local")
@@ -157,6 +225,7 @@ class Skills(unittest.TestCase):
         self.assertIn(coord_sha, architect)
         self.assertIn(dev_sha, architect)
         for text in (architect, coordinator, developer):
+            self.assertIn("Never discard local changes", text)
             self.assertIn(".opencode/skills/modelrelay-ROLE/SKILL.md", text)
             self.assertNotIn("{{skills_dir}}", text)
             self.assertNotIn("{{version}}", text)
@@ -180,10 +249,22 @@ class Skills(unittest.TestCase):
             "never run `skill` and hash in parallel",
             "MCP role boundaries",
             "### Recovery paths",
+            "Never revert edits to diagnose failing tests",
+            "separate disposable detached worktree",
+            "If another writer may be active, stop before stashing",
+            "git stash push --include-untracked",
+            "git rev-parse --verify refs/stash",
+            "OID distinct from the prior one",
+            "Verify clean status again",
+            "If any check fails, stop",
+            "git stash apply --index <stash-oid>",
+            "Never automatically pop, drop or clear stashes",
+            "Abandonment never authorizes cleanup",
             "Lost one-use permit on a submitted assignment",
             "NO separate `modelrelay/coordinator` route",
         ):
             self.assertIn(clause, architect)
+        self.assertNotIn("reset the working tree cleanly", architect)
         for clause in (
             f"ModelRelay {WS_VER} | Active role: Coordinator | Binding: t3-code",
             "never run `skill` and hash in parallel",
