@@ -426,12 +426,19 @@ pub async fn run_agentic_suite(
     };
 
     // Run independent verification checks inside the staged disposable workspace.
+    // Supports `{{suite_dir}}` and `{{dest}}` placeholders in `args` so suites can
+    // invoke hidden oracle verifiers stored outside `template/`.
+    let abs_suite_dir = clean_abs_path(&suite_dir);
+    let abs_workspace_dir = clean_abs_path(&workspace_dir);
     let mut check_outcomes = Vec::new();
     for chk in &manifest.checks {
         let c_start = Instant::now();
+        let expanded_args = expand_check_args(&chk.args, &abs_suite_dir, &abs_workspace_dir);
         let mut cmd = Command::new(&chk.program);
-        cmd.args(&chk.args)
+        cmd.args(&expanded_args)
             .current_dir(&workspace_dir)
+            .env("MODELRELAY_BENCH_SUITE_DIR", &abs_suite_dir)
+            .env("MODELRELAY_BENCH_WORKSPACE", &abs_workspace_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -649,6 +656,23 @@ fn extract_export_path(status_line: &str) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+fn clean_abs_path(path: &Path) -> String {
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let norm = canon.to_string_lossy().into_owned();
+    norm.strip_prefix(r"\\?\")
+        .map(ToOwned::to_owned)
+        .unwrap_or(norm)
+}
+
+fn expand_check_args(args: &[String], suite_dir: &str, workspace_dir: &str) -> Vec<String> {
+    args.iter()
+        .map(|arg| {
+            arg.replace("{{suite_dir}}", suite_dir)
+                .replace("{{dest}}", workspace_dir)
+        })
+        .collect()
+}
+
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
@@ -658,16 +682,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_taskboard_suite_manifest_cleanly() {
-        let suite_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    fn expands_suite_and_workspace_placeholders_in_check_args() {
+        let args = vec![
+            "-B".to_owned(),
+            "{{suite_dir}}/oracle/verify.py".to_owned(),
+            "{{dest}}".to_owned(),
+        ];
+        let expanded = expand_check_args(&args, "/abs/suite", "/tmp/work");
+        assert_eq!(
+            expanded,
+            vec![
+                "-B".to_owned(),
+                "/abs/suite/oracle/verify.py".to_owned(),
+                "/tmp/work".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn loads_all_bundled_suite_manifests_cleanly() {
+        let bench_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("benchmarks")
-            .join("taskboard");
-        let (dir, manifest) = load_suite_manifest(&suite_dir).unwrap();
-        assert_eq!(manifest.schema, 1);
-        assert_eq!(manifest.id, "taskboard");
-        assert!(dir.join(&manifest.template_dir).is_dir());
-        assert!(dir.join(&manifest.prompt_file).is_file());
+            .join("benchmarks");
+        let cases = [
+            (bench_root.join("taskboard"), "taskboard"),
+            (bench_root.join("rust-wirelog"), "rust-wirelog"),
+            (bench_root.join("re-binary"), "re-binary"),
+            (
+                bench_root
+                    .join("re-binary")
+                    .join("benchmark-suite-mcp.json"),
+                "re-binary-mcp",
+            ),
+        ];
+        for (path, expected_id) in cases {
+            let (dir, manifest) = load_suite_manifest(&path).unwrap();
+            assert_eq!(manifest.schema, 1);
+            assert_eq!(manifest.id, expected_id);
+            assert!(dir.join(&manifest.template_dir).is_dir());
+            assert!(dir.join(&manifest.prompt_file).is_file());
+        }
     }
 }

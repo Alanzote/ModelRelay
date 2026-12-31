@@ -6,7 +6,7 @@ ModelRelay includes a hardware-agnostic, vendor-neutral benchmark module (`crate
 
 1. **Backend-plugin lifecycle mode (default, universal):** Drives any pinned backend plugin's standard lifecycle (`operator_begin`, `snapshot`, `qualify_load`, `qualify_unload`) and sends deterministic synthetic traffic over loopback `/v1/chat/completions` (`stream: true`, `include_usage: true`). Fails closed if the relay daemon is running or if any foreign model is already resident (never evicts unrelated models).
 2. **Raw-engine mode (optional, capability-gated `raw_engine_benchmark`):** Backend plugins advertising `"raw_engine_benchmark"` (such as `lmstudio-backend`, excluded from `lmstudio-observer`) discover installed local engine runtimes and GGUF models dynamically (read-only settings/folders or explicit `--runtime-dir` / `--model-path`, never private DBs), translate canonical backend `settings` JSON into isolated engine CLI flags, verify loaded CUDA DLLs on Windows, and return an ephemeral loopback URL plus optional `exact_token_eval` (`/tokenize` + `/completion`) support. Requires an exclusive idle GPU window (no active relay or conflicting local GPU engine processes).
-3. **Agentic end-to-end suite mode (`agentic`):** Runs declarative `benchmark-suite.json` (`schema: 1`) manifests (starting with [`benchmarks/taskboard/benchmark-suite.json`](../benchmarks/taskboard/benchmark-suite.json)) inside an isolated disposable Git workspace with project-local skills/MCP, live relay diagnostics capture, independent check verification, clean-Git/zero-permit/zero-worktree assertions, and automatic cleanup. Supports **Guided Host Session** (`--driver guided`, watching `batches/<hash>/current.json` with zero private T3 APIs) and **Unattended Agent CLI** (`--driver cli`).
+3. **Agentic end-to-end suite mode (`agentic`):** Runs declarative `benchmark-suite.json` (`schema: 1`) manifests (see [`benchmarks/README.md`](../benchmarks/README.md) for [`taskboard`](../benchmarks/taskboard/README.md), [`rust-wirelog`](../benchmarks/rust-wirelog/README.md), and [`re-binary`](../benchmarks/re-binary/README.md) in both CLI and MCP-assisted modes) inside an isolated disposable Git workspace with project-local skills/MCP, live relay diagnostics capture, independent workspace and hidden-oracle check verification (`{{suite_dir}}` / `{{dest}}` arg expansion), clean-Git/zero-permit/zero-worktree assertions, and automatic cleanup. Supports **Guided Host Session** (`--driver guided`, watching `batches/<hash>/current.json` with zero private T3 APIs) and **Unattended Agent CLI** (`--driver cli`).
 
 ## CLI Quick Reference
 
@@ -30,6 +30,9 @@ modelrelay benchmark switch --profiles architect,developer --run
 
 # Run a declarative agentic end-to-end suite against the live relay
 modelrelay benchmark agentic --suite benchmarks/taskboard --driver guided --run
+modelrelay benchmark agentic --suite benchmarks/rust-wirelog --driver guided --run
+modelrelay benchmark agentic --suite benchmarks/re-binary --driver guided --run
+modelrelay benchmark agentic --suite benchmarks/re-binary/benchmark-suite-mcp.json --driver guided --run
 
 # Inspect saved runs, manage named baselines, and compare with optional regression gating
 modelrelay benchmark list

@@ -22,6 +22,9 @@ CLI = cli_bin()
 BENCH_BACKEND_EXE = plugin_bin("local/mock-build", "bench-backend")
 BENCH_BACKEND_MANIFEST = ROOT / "tests" / "fixtures" / "mock-backend" / "bench-plugin.json"
 TASKBOARD_SUITE = ROOT / "benchmarks" / "taskboard"
+RUST_WIRELOG_SUITE = ROOT / "benchmarks" / "rust-wirelog"
+RE_BINARY_SUITE = ROOT / "benchmarks" / "re-binary"
+RE_BINARY_MCP_MANIFEST = ROOT / "benchmarks" / "re-binary" / "benchmark-suite-mcp.json"
 
 
 def sha256_file(path: Path) -> str:
@@ -335,6 +338,15 @@ class BenchmarkCliAcceptance(unittest.TestCase):
         tmpl_dir.mkdir(parents=True)
         (tmpl_dir / "hello.txt").write_text("baseline\n", encoding="utf8")
         (suite_dir / "prompt.md").write_text("Work in {{dest}} v{{version}}", encoding="utf8")
+        # Hidden oracle check stored outside template/ using {{suite_dir}} and {{dest}}
+        oracle_dir = suite_dir / "oracle"
+        oracle_dir.mkdir(parents=True)
+        (oracle_dir / "check.py").write_text(
+            "import pathlib, sys\n"
+            "ws = pathlib.Path(sys.argv[1])\n"
+            "assert (ws / 'result.txt').read_text(encoding='utf-8').strip() == 'done'\n",
+            encoding="utf8",
+        )
         manifest = {
             "schema": 1,
             "id": "mini-agentic",
@@ -343,7 +355,8 @@ class BenchmarkCliAcceptance(unittest.TestCase):
             "prompt_file": "prompt.md",
             "install_local_opencode_mcp": False,
             "checks": [
-                {"name": "py-check", "program": "python", "args": ["-c", "import pathlib; assert pathlib.Path('result.txt').is_file()"]}
+                {"name": "py-check", "program": "python", "args": ["-c", "import pathlib; assert pathlib.Path('result.txt').is_file()"]},
+                {"name": "hidden-oracle", "program": "python", "args": ["-B", "{{suite_dir}}/oracle/check.py", "{{dest}}"]},
             ],
             "assertions": {
                 "require_clean_git": True,
@@ -388,19 +401,25 @@ class BenchmarkCliAcceptance(unittest.TestCase):
         self.assertTrue(ag["git_clean"])
         # Disposable workspace cleaned up automatically by default
         self.assertFalse((run_dir / "workspace").exists())
-        # Verify real repo taskboard manifest loads cleanly in preview mode too
-        tb_preview = json.loads(
-            run_cli(
-                "agentic",
-                "--suite",
-                str(TASKBOARD_SUITE),
-                "--install-dir",
-                str(self.install_dir),
-                "--json",
-            ).stdout
-        )
-        self.assertTrue(tb_preview["preview"])
-        self.assertEqual(tb_preview["suite"]["id"], "taskboard")
+        # Verify all bundled repo suite manifests load cleanly in preview mode too
+        for suite_path, expected_id in (
+            (TASKBOARD_SUITE, "taskboard"),
+            (RUST_WIRELOG_SUITE, "rust-wirelog"),
+            (RE_BINARY_SUITE, "re-binary"),
+            (RE_BINARY_MCP_MANIFEST, "re-binary-mcp"),
+        ):
+            preview = json.loads(
+                run_cli(
+                    "agentic",
+                    "--suite",
+                    str(suite_path),
+                    "--install-dir",
+                    str(self.install_dir),
+                    "--json",
+                ).stdout
+            )
+            self.assertTrue(preview["preview"])
+            self.assertEqual(preview["suite"]["id"], expected_id)
 
 
 if __name__ == "__main__":

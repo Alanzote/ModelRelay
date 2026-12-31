@@ -1,0 +1,7 @@
+# Observed hex-encoded session traffic against bin/telemetry_node.exe
+# Pair 1
+TX: 544e323602010100040046be7f36d977
+RX: 544e3236028101000500f84fbf019f7c1b
+# Pair 2
+TX: 544e3236020202000700f13a13dc8c53d09162
+RX: 544e323602820200040052cef13ffed7
