@@ -435,6 +435,12 @@ pub fn format_phase(
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_presets: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub version: String,
     #[serde(default)]
@@ -565,6 +571,22 @@ async fn exchange(
     match op {
         0 => (),
         1 => s.drain(),
+        6 => {
+            let len = pipe.read_u16().await.map_err(|_| Error::Disconnected)? as usize;
+            if len > 128 {
+                return Err(Error::Protocol);
+            }
+            let mut bytes = [0; 128];
+            pipe.read_exact(&mut bytes[..len])
+                .await
+                .map_err(|_| Error::Disconnected)?;
+            let name = std::str::from_utf8(&bytes[..len]).map_err(|_| Error::Protocol)?;
+            if s.switch_preset((len != 0).then_some(name)).is_err() {
+                pipe.write_u32(0).await.map_err(|_| Error::Disconnected)?;
+                let _ = pipe.read_u8().await;
+                return Ok(());
+            }
+        }
         2..=5 => {
             if s.closing.load(Ordering::Acquire)
                 || s.stats.lock().unwrap().draining
@@ -581,7 +603,11 @@ async fn exchange(
     let diagnostics = s.diagnostics.status();
     let snapshot = {
         let m = s.stats.lock().unwrap();
+        let active_preset = s.routing.read().unwrap().active_preset.clone();
         Status {
+            active_preset,
+            default_preset: s.default_preset.clone(),
+            available_presets: s.presets.keys().cloned().collect(),
             version: crate::version::BUILD_VERSION.to_owned(),
             diagnostics,
             run_id: id.into(),
@@ -666,7 +692,7 @@ pub enum Diagnostics {
 
 #[cfg(windows)]
 pub async fn diagnostics(id: &str, action: Diagnostics) -> Result<Status> {
-    let snapshot = send(id, action as u8).await?;
+    let snapshot = send(id, action as u8, "").await?;
     if snapshot.diagnostics.is_empty() {
         return Err(Error::Unsupported);
     }
@@ -675,10 +701,23 @@ pub async fn diagnostics(id: &str, action: Diagnostics) -> Result<Status> {
 
 #[cfg(windows)]
 pub async fn request(id: &str, stop: bool) -> Result<Status> {
-    send(id, u8::from(stop)).await
+    send(id, u8::from(stop), "").await
 }
 #[cfg(windows)]
-async fn send(id: &str, op: u8) -> Result<Status> {
+pub async fn set_preset(id: &str, preset: Option<&str>) -> Result<Status> {
+    if preset.is_some_and(|p| p.is_empty() || p.len() > 128) {
+        return Err(Error::Rejected);
+    }
+    send(id, 6, preset.unwrap_or_default()).await
+}
+
+#[cfg(not(windows))]
+pub async fn set_preset(_id: &str, _preset: Option<&str>) -> Result<Status> {
+    Err(Error::Unsupported)
+}
+
+#[cfg(windows)]
+async fn send(id: &str, op: u8, preset: &str) -> Result<Status> {
     let stop = op == 1;
     if !runs()?.iter().any(|run| run == id) {
         return Err(Error::Unverified);
@@ -690,6 +729,14 @@ async fn send(id: &str, op: u8) -> Result<Status> {
     }
     let status = timeout(Duration::from_secs(3), async {
         pipe.write_u8(op).await.map_err(|_| Error::Disconnected)?;
+        if op == 6 {
+            pipe.write_u16(preset.len() as u16)
+                .await
+                .map_err(|_| Error::Disconnected)?;
+            pipe.write_all(preset.as_bytes())
+                .await
+                .map_err(|_| Error::Disconnected)?;
+        }
         let len = pipe.read_u32().await.map_err(|_| Error::Disconnected)?;
         if op >= 2 && len == 0 {
             return Err(Error::Rejected);
@@ -863,6 +910,9 @@ mod tests {
         assert!(cut.encode_utf16().count() <= 7);
 
         let mut status = Status {
+            active_preset: None,
+            default_preset: None,
+            available_presets: Vec::new(),
             version: crate::version::BUILD_VERSION.to_owned(),
             diagnostics: "off".into(),
             run_id: "1-0000000000000000".into(),
@@ -888,8 +938,14 @@ mod tests {
         };
         let raw_none = serde_json::to_string(&status).unwrap();
         assert!(!raw_none.contains("blocked_detail"));
+        assert!(!raw_none.contains("preset"));
         let decoded: Status = serde_json::from_str(&raw_none).unwrap();
         assert_eq!(decoded.blocked_detail, None);
+        assert!(
+            decoded.active_preset.is_none()
+                && decoded.default_preset.is_none()
+                && decoded.available_presets.is_empty()
+        );
 
         status.blocked = true;
         status.blocked_reason = Some(BlockReason::QuiescenceUnverified);

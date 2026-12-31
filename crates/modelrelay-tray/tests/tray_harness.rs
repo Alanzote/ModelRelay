@@ -79,6 +79,9 @@ fn sample_anchor() -> TrayAnchor {
 
 fn sample_running_status() -> Status {
     Status {
+        active_preset: None,
+        default_preset: None,
+        available_presets: Vec::new(),
         version: modelrelay_core::version::BUILD_VERSION.into(),
         run_id: "harness-run-1".into(),
         diagnostics: "off".into(),

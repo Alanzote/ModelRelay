@@ -123,6 +123,8 @@ fn config_mgr_validates_live_against_mock_backend_rpc() {
 
     // Valid mock-backend settings pass live `validate` RPC.
     let valid_relay = RelayConfigDoc {
+        presets: Vec::new(),
+        default_preset: None,
         schema: 1,
         backends: vec![BackendDoc {
             id: "local".into(),

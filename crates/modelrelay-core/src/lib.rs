@@ -15,7 +15,7 @@ mod scheduler;
 pub mod version;
 use config::{Config, Plugin, registry_all, registry_from_dir};
 pub use config::{
-    DesktopVerifyMode, MAX_EXECUTABLE_BYTES, Role, Route, executable_hash, sha256,
+    DesktopVerifyMode, MAX_EXECUTABLE_BYTES, Role, Route, RoutePreset, executable_hash, sha256,
     verify_authenticode,
 };
 pub use control::CancelMode;

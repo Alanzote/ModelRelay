@@ -38,6 +38,10 @@ pub struct RelayConfigDoc {
     pub models: Vec<ModelDoc>,
     pub profiles: Vec<ProfileDoc>,
     pub routes: Vec<RouteDoc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<RoutePresetDoc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_preset: Option<String>,
     pub roles: Vec<RoleDoc>,
 }
 
@@ -73,15 +77,7 @@ pub struct ProfileDoc {
     pub settings: Box<RawValue>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RouteDoc {
-    pub id: String,
-    pub profile: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_limit: Option<u32>,
-    pub output_cap: u32,
-}
+pub use modelrelay_core::{Route as RouteDoc, RoutePreset as RoutePresetDoc};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -395,40 +391,55 @@ pub fn validate_operator_config(
         }
     }
 
-    let mut route_ids = BTreeSet::new();
-    for r in &relay.routes {
-        let Some(&context) = profile_contexts.get(r.profile.as_str()) else {
-            return Err(format!(
-                "route '{}' references unknown profile '{}'",
-                r.id, r.profile
-            ));
-        };
-        if !valid_id(&r.id) || r.output_cap == 0 || r.output_cap > context {
-            return Err(format!("invalid route '{}'", r.id));
-        }
-        if let Some(input) = r.input_limit
-            && (input == 0 || input > context)
-        {
-            return Err(format!(
-                "route '{}' input_limit ({input}) must be within 1..={context}",
-                r.id
-            ));
-        }
-        if !route_ids.insert(r.id.as_str()) {
-            return Err(format!("duplicate route id '{}'", r.id));
+    let mut ids = BTreeSet::new();
+    for preset in &relay.presets {
+        if !valid_id(&preset.id) || !ids.insert(&preset.id) {
+            return Err("invalid or duplicate route preset".into());
         }
     }
-
-    let mut role_ids = BTreeSet::new();
-    for role in &relay.roles {
-        if !valid_id(&role.id) || !route_ids.contains(role.route.as_str()) {
-            return Err(format!("invalid role '{}'", role.id));
+    if let Some(id) = &relay.default_preset
+        && !relay
+            .presets
+            .iter()
+            .any(|p| &p.id == id && p.routes == relay.routes)
+    {
+        return Err("default preset missing or inconsistent with routes".into());
+    }
+    for table in std::iter::once(&relay.routes).chain(relay.presets.iter().map(|p| &p.routes)) {
+        let mut route_ids = BTreeSet::new();
+        for r in table {
+            let Some(&context) = profile_contexts.get(r.profile.as_str()) else {
+                return Err(format!(
+                    "route '{}' references unknown profile '{}'",
+                    r.id, r.profile
+                ));
+            };
+            if !valid_id(&r.id) || r.output_cap == 0 || r.output_cap > context {
+                return Err(format!("invalid route '{}'", r.id));
+            }
+            if let Some(input) = r.input_limit
+                && (input == 0 || input > context)
+            {
+                return Err(format!(
+                    "route '{}' input_limit ({input}) must be within 1..={context}",
+                    r.id
+                ));
+            }
+            if !route_ids.insert(r.id.as_str()) {
+                return Err(format!("duplicate route id '{}'", r.id));
+            }
         }
-        if !role_ids.insert(role.id.as_str()) {
-            return Err(format!("duplicate role id '{}'", role.id));
+
+        let mut role_ids = BTreeSet::new();
+        for role in &relay.roles {
+            if !valid_id(&role.id) || !route_ids.contains(role.route.as_str()) {
+                return Err(format!("invalid role '{}'", role.id));
+            }
+            if !role_ids.insert(role.id.as_str()) {
+                return Err(format!("duplicate role id '{}'", role.id));
+            }
         }
     }
-
     if run_backend_validate {
         let mut client =
             PluginClient::start_backend_query(plugins_dir, &backend.plugin, &["validate"])
@@ -469,6 +480,44 @@ pub fn validate_operator_config(
     }
 
     Ok(())
+}
+
+pub fn plan_set_default_preset(install_dir: &Path, preset_id: &str) -> OpsResult<ConfigPlan> {
+    if is_relay_running()? {
+        return Err("stop the relay before changing the default preset".into());
+    }
+    let loaded = load_operator_config(install_dir)?.ok_or("missing operator configuration")?;
+    let mut relay = loaded.relay;
+    let pins = loaded.pins;
+    let plugins = install_dir.join("plugins");
+    validate_operator_config(&plugins, &relay, &pins, false)?;
+    relay.routes = relay
+        .presets
+        .iter()
+        .find(|p| p.id == preset_id)
+        .ok_or("unknown route preset")?
+        .routes
+        .clone();
+    relay.default_preset = Some(preset_id.into());
+    let plan = plan_config_change_with_policies(
+        install_dir,
+        &plugins,
+        &relay,
+        pins.allow_remote_backend,
+        pins.cancel_mode,
+        pins.desktop,
+        pins.update,
+        true,
+    )?;
+    if plan.proposed_relay.text.len() > 262_144 || plan.proposed_pins.text.len() > 4096 {
+        return Err("proposed configuration exceeds relay startup limits".into());
+    }
+    if plan.previous_relay.as_ref() != Some(&loaded.relay_doc)
+        || plan.previous_pins.as_ref() != Some(&loaded.pins_doc)
+    {
+        return Err("configuration changed during planning".into());
+    }
+    Ok(plan)
 }
 
 pub fn plan_config_change(
@@ -812,6 +861,8 @@ mod tests {
 
     fn sample_relay(sha: &str, endpoint: &str, output_cap: u32) -> RelayConfigDoc {
         RelayConfigDoc {
+            presets: Vec::new(),
+            default_preset: None,
             schema: 1,
             backends: vec![BackendDoc {
                 id: "local".into(),
@@ -844,6 +895,44 @@ mod tests {
                 route: "developer".into(),
             }],
         }
+    }
+
+    #[test]
+    fn preset_documents_reject_drift_and_resolve_provider_limits() {
+        let root = temp_dir("routes");
+        let (plugins, sha) = setup_fake_backend(&root);
+        let mut relay = sample_relay(&sha, "127.0.0.1:1234", 100);
+        let plan = |r: &RelayConfigDoc| plan_config_change(&root, &plugins, r, false, None, false);
+        assert!(!plan(&relay).unwrap().proposed_relay.text.contains("preset"));
+        let mut compact = RoutePresetDoc {
+            id: "compact".into(),
+            description: Some("Example".into()),
+            routes: relay.routes.clone(),
+        };
+        compact.routes[0].input_limit = Some(500);
+        compact.routes[0].output_cap = 50;
+        relay.presets.push(compact.clone());
+        let resolve = |id| crate::provider::provider_routes_for_preset(&relay, id);
+        assert!(resolve(Some("missing")).is_err());
+        assert_eq!(resolve(None).unwrap()[0].output_cap, 100);
+        let r = &resolve(Some("compact")).unwrap()[0];
+        assert_eq!(
+            (r.context, r.input_limit, r.output_cap),
+            (131072, Some(500), 50)
+        );
+        relay.default_preset = Some("compact".into());
+        assert!(plan(&relay).is_err());
+        relay.routes = compact.routes.clone();
+        assert!(plan(&relay).is_ok());
+        relay.default_preset = None;
+        relay.presets.push(compact);
+        assert!(plan(&relay).is_err());
+        relay.presets.pop();
+        relay.presets[0].routes[0].input_limit = Some(0);
+        assert!(plan(&relay).is_err());
+        relay.presets[0].routes.clear();
+        assert!(plan(&relay).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

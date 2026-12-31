@@ -1,0 +1,1 @@
+- Switch pinned route presets on an idle relay from the CLI or tray, and save a default with an optional managed provider limit update.

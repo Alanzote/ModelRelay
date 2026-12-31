@@ -2,6 +2,7 @@ mod autostart;
 mod benchmark;
 mod cli;
 mod plugins;
+mod preset;
 mod project;
 mod provider;
 mod skills;
@@ -348,6 +349,12 @@ fn run(command: Command) -> Result<(), Error> {
                 .serve_stdio()
                 .map_err(|_| Error::Protocol);
         }
+        Command::Preset(args) => {
+            return preset::run(args).map_err(|error| {
+                eprintln!("Preset blocked: {error}");
+                Error::Cancelled
+            });
+        }
         Command::Provider { action } => {
             return provider::run(action).map_err(|error| {
                 eprintln!("Provider blocked: {error}");
@@ -530,6 +537,9 @@ mod tests {
 
     fn sample_status(blocked: bool) -> control::Status {
         control::Status {
+            active_preset: None,
+            default_preset: None,
+            available_presets: Vec::new(),
             version: modelrelay_core::version::BUILD_VERSION.into(),
             diagnostics: "off".into(),
             run_id: "28532-01dd92430a46816b".into(),
