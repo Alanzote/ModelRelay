@@ -114,6 +114,38 @@ class Skills(unittest.TestCase):
         self.assertFalse((self.skills / "manifest.json").exists())
         self.assertEqual(self.other.read_bytes(), b"private unrelated skill")
 
+    def test_opt_in_operator_skill(self):
+        directory = self.root / "global"
+        env = dict(os.environ, MODELRELAY_GLOBAL_SKILLS_DIR=str(directory))
+        def operator(action, ok=True):
+            result = subprocess.run([self.cli, "skills", action, "--global", "--benchmark"],
+                                    input="APPLY\n", capture_output=True, text=True, env=env, timeout=15)
+            self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+            return result.stdout
+        project_before = snapshot(self.project)
+        operator("plan")
+        self.assertFalse(directory.exists())
+        operator("install")
+        skill = directory / "modelrelay-benchmark/SKILL.md"
+        self.assertIn(sha256_file(skill), operator("status"))
+        original = skill.read_bytes()
+        operator("update")
+        operator("uninstall")
+        self.assertFalse(skill.exists())
+        operator("rollback")
+        self.assertEqual(skill.read_bytes(), original)
+        skill.write_bytes(b"edited")
+        operator("uninstall", False)
+        self.assertEqual(snapshot(self.project), project_before)
+        command(self.cli, "install", self.project, "APPLY\n")
+        extra = self.skills / "modelrelay-benchmark/SKILL.md"
+        self.assertFalse(extra.exists())
+        subprocess.run([self.cli, "skills", "update", self.project, "--include-benchmark"],
+                       check=True, input="APPLY\n", capture_output=True, text=True, timeout=15)
+        self.assertEqual(extra.read_bytes(), original)
+        command(self.cli, "rollback", self.project, "APPLY\n")
+        self.assertFalse(extra.exists())
+
     def test_v34_mcp_skills_binding_clauses_and_receipt(self):
         self.cmd("install", "APPLY\n")
         self.check_installed()

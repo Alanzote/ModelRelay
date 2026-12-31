@@ -14,6 +14,7 @@
   "capabilities": [
     "provider",
     "provider_routes",
+    "project_config",
     "mcp_config",
     "skills_layout",
     "settings_schema"

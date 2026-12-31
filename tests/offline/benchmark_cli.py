@@ -427,7 +427,58 @@ class BenchmarkCliAcceptance(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("refusing to evict", proc.stderr.lower())
 
+    @unittest.skipUnless(os.name == "nt", "verified preset control uses Windows named pipes")
+    def test_matrix_restores_preset_and_exports_diagnostics(self):
+        from unittest.mock import patch
+        from _platform import diagnostics_env
+        import presets_cli
+
+        fixture = presets_cli.Presets()
+        with presets_cli.setup() as (peer, argv):
+            fixture.stage(argv)
+            suite = self.root / "sample"
+            (suite / "template").mkdir(parents=True)
+            (suite / "prompt.md").write_text("sample", encoding="utf8")
+            manifest = dict(schema=1, id="sample", name="Sample", template_dir="template",
+                            prompt_file="prompt.md", assertions=dict(require_batch_accepted=False,
+                                                                   min_commits_added=0))
+            (suite / "benchmark-suite.json").write_text(json.dumps(manifest), encoding="utf8")
+            agent = self.root / "agent.cmd"
+            agent.write_text("@exit /b 0\n", encoding="ascii")
+            cmd = [fixture.cli, "benchmark", "matrix", "--presets", "base,compact",
+                   "--suites", suite, "--driver", "cli", "--opencode-bin", agent, "--run", "--json"]
+            with patch.dict(os.environ, diagnostics_env(self.root / "data with spaces")), presets_cli.running(argv):
+                original = fixture.files()
+                report = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                self.assertEqual(report.returncode, 0, report.stderr)
+                results = json.loads(report.stdout)
+                self.assertEqual(results["passed"], 2, results)
+                for cell in results["cells"]:
+                    self.assertTrue((Path(cell["run_dir"]) / "diagnostics.export.jsonl").is_file())
+                self.assertEqual(fixture.command("list")["active_preset"], "base")
+                cmd[4] = "compact"
+                report = subprocess.run(cmd + ["--merge-mcp", self.root / "missing.json"],
+                                        capture_output=True, text=True, timeout=45)
+                self.assertNotEqual(report.returncode, 0)
+                self.assertIn("missing MCP file", report.stderr)
+                self.assertEqual(fixture.command("list")["active_preset"], "base")
+                self.assertEqual(original, fixture.files())
+                self.assertNotIn("loadModel", peer.calls)
+
     def test_agentic_cli_driver_runs_in_disposable_workspace_and_cleans_up(self):
+        from skills_cli import stage_plugin, OPENCODE_MANIFEST, OPENCODE_EXE
+        from unittest.mock import patch
+        global_cfg = self.root / "config-home/opencode/opencode.json"
+        global_cfg.parent.mkdir(parents=True)
+        global_cfg.write_bytes(b'{"unrelated": true}')
+        isolated = patch.dict(os.environ, XDG_CONFIG_HOME=str(global_cfg.parent.parent))
+        isolated.start()
+        self.addCleanup(isolated.stop)
+        plugins = self.install_dir / "plugins"
+        pins = plugins / "pins.json"
+        data = json.loads(pins.read_bytes())
+        data["plugins"]["opencode"] = stage_plugin(plugins, "opencode", OPENCODE_MANIFEST, OPENCODE_EXE)
+        pins.write_text(json.dumps(data), encoding="utf8")
         # Create a disposable suite with a synthetic CLI stub that makes a clean commit.
         suite_dir = self.root / "mini-suite"
         tmpl_dir = suite_dir / "template"
@@ -497,6 +548,52 @@ class BenchmarkCliAcceptance(unittest.TestCase):
         self.assertTrue(ag["git_clean"])
         # Disposable workspace cleaned up automatically by default
         self.assertFalse((run_dir / "workspace").exists())
+        config = self.install_dir / "config"
+        cfg = json.loads((config / "relay.json").read_bytes())
+        cfg["presets"] = [{"id": arm, "routes": [
+            {"id": "alpha", "profile": "alpha", "input_limit": 1024, "output_cap": cap}]}
+            for arm, cap in [("small", 512), ("large", 2048)]]
+        relay = config / "relay.json"
+        relay.write_text(json.dumps(cfg), encoding="utf8")
+        (config / "pins.json").write_text(json.dumps({"relay_sha256": sha256_file(relay)}), encoding="utf8")
+        merge = self.root / "extra.json"
+        servers = {"example": {"type": "local", "command": ["sample"]}}
+        merge.write_text(json.dumps({"mcp": {"servers": servers}}), encoding="utf8")
+        before = merge.read_bytes()
+        manifest["install_local_opencode_mcp"] = True
+        (suite_dir / "benchmark-suite.json").write_text(json.dumps(manifest), encoding="utf8")
+        common = ["--install-dir", str(self.install_dir), "--json"]
+        opts = ["--merge-mcp", str(merge), "--skip-relay-check", *common]
+        for passed in (True, False):
+            stage = json.loads(run_cli("stage", "--suite", str(suite_dir), "--preset", "small", *opts).stdout)
+            ws = Path(stage["workspace_dir"])
+            doc = json.loads((ws / "opencode.json").read_bytes())
+            limits = doc["providers"]["modelrelay"]["models"]["alpha"]["limit"]
+            self.assertEqual(limits, {"context": cfg["profiles"][0]["context"], "input": 1024, "output": 512})
+            self.assertEqual(doc["mcp"]["servers"]["example"], servers["example"])
+            self.assertIn("modelrelay", doc["mcp"]["servers"])
+            if passed:
+                subprocess.run([str(stub_cmd)], cwd=ws, check=True)
+            final = json.loads(run_cli("finalize", stage["run_id"], *common).stdout)
+            self.assertEqual(final["summary"]["agentic"]["passed"], passed)
+            self.assertEqual(ws.exists(), not passed)
+            self.assertTrue((Path(stage["run_dir"]) / "check-hidden-oracle.log").exists())
+        second = self.root / "second-suite"
+        shutil.copytree(suite_dir, second)
+        manifest["id"] = "second"
+        (second / "benchmark-suite.json").write_text(json.dumps(manifest), encoding="utf8")
+        matrix = ["matrix", "--presets", "small,large", "--suites", f"{suite_dir},{second}",
+                  "--driver", "cli", "--opencode-bin", str(stub_cmd), *opts]
+        existing = set((self.install_dir / "benchmarks").iterdir())
+        self.assertEqual(len(json.loads(run_cli(*matrix).stdout)["cells"]), 4)
+        self.assertEqual(set((self.install_dir / "benchmarks").iterdir()), existing)
+        result = json.loads(run_cli(*matrix, "--run").stdout)
+        self.assertEqual(result["passed"], 4, result)
+        directory = Path(result["run_dir"])
+        self.assertEqual(json.loads((directory / "matrix-summary.json").read_bytes()), result)
+        self.assertEqual((directory / "matrix-summary.csv").read_text().count("PASS"), 4)
+        self.assertEqual(merge.read_bytes(), before)
+        self.assertEqual(global_cfg.read_bytes(), b'{"unrelated": true}')
         # Verify all bundled repo suite manifests load cleanly in preview mode too
         for suite_path, expected_id in (
             (TASKBOARD_SUITE, "taskboard"),

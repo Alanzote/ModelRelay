@@ -112,6 +112,22 @@ pub enum McpDeliveryMode {
     },
 }
 
+/// Empty input asks for the workspace filename. Only explicit project documents
+/// may be supplied. Providers never read files or resolve user configuration here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectConfigParams {
+    pub current_json: Option<String>,
+    pub merge_mcp_json: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectConfigReply {
+    pub file_name: String,
+    pub desired_json: Option<String>,
+}
+
 /// Typed base trait for `provider` plugins. Implement these methods and pass to [`serve_provider`].
 pub trait ProviderPlugin {
     fn id(&self) -> &'static str;
@@ -120,6 +136,13 @@ pub trait ProviderPlugin {
     fn config_location(&self) -> Result<ConfigLocationReply, &'static str>;
     fn provider_fragment(&self, params: ProviderFragmentParams) -> Result<Value, &'static str>;
     fn apply_config(&self, params: ApplyConfigParams) -> Result<ApplyConfigReply, &'static str>;
+
+    fn project_config(
+        &self,
+        _params: ProjectConfigParams,
+    ) -> Result<ProjectConfigReply, &'static str> {
+        Err("project_config not supported")
+    }
 
     fn mcp_delivery(&self, _params: McpDeliveryParams) -> Result<McpDeliveryMode, &'static str> {
         Ok(McpDeliveryMode::ManagedFile {
@@ -196,6 +219,18 @@ pub fn serve_provider<P: ProviderPlugin>(plugin: &P) -> io::Result<()> {
                 match serde_json::from_str::<ProviderFragmentParams>(req.params.get())
                     .map_err(|_| "invalid provider_fragment parameters")
                     .and_then(|p| plugin.provider_fragment(p))
+                {
+                    Ok(reply) => framing::write_result(&mut output, id, reply)?,
+                    Err(detail) => {
+                        framing::write_rejected(&mut output, id, Some(detail))?;
+                        return Ok(());
+                    }
+                }
+            }
+            "project_config" if !is_hello && plugin.capabilities().contains(&"project_config") => {
+                match serde_json::from_str::<ProjectConfigParams>(req.params.get())
+                    .map_err(|_| "invalid project_config parameters")
+                    .and_then(|p| plugin.project_config(p))
                 {
                     Ok(reply) => framing::write_result(&mut output, id, reply)?,
                     Err(detail) => {

@@ -184,7 +184,7 @@ pub fn render_summary_csv(summary: &RunSummary) -> String {
     out
 }
 
-fn csv_escape(s: &str) -> String {
+pub(crate) fn csv_escape(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {

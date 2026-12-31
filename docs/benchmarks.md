@@ -10,7 +10,7 @@ ModelRelay includes a hardware-agnostic, vendor-neutral benchmark module (`crate
 
 ## CLI Quick Reference
 
-All live benchmark commands preview the plan and preflight checks by default; pass `--run` to execute.
+Use `--run` to execute a previewed benchmark or matrix. The explicit `stage` and `finalize` commands act immediately.
 
 ```powershell
 # Discover host/GPU sensors, backend capabilities, installed runtimes, and local models
@@ -43,6 +43,56 @@ modelrelay benchmark compare main-base <candidate-run-id> --fail-on-regression 5
 # Promote a passing winner into config/relay.json + config/pins.json transactionally
 modelrelay benchmark promote <run-id> --profile developer
 ```
+
+## Staged runs and matrices
+
+Use trusted suite manifests and independent checks that emit only content-free
+verification results. Check stdout and stderr go directly to local
+`check-<name>.log` files. Keep credentials, prompts, responses, tool arguments
+and permits out of checks and MCP configuration. Never publish a staged directory.
+
+```sh
+modelrelay preset use compact
+modelrelay benchmark stage --suite benchmarks/taskboard --preset compact --merge-mcp extra.json --json
+# Open workspace_dir in the native host and use rendered-prompt.md from run_dir.
+modelrelay benchmark finalize <run-id> --json
+modelrelay preset reset
+```
+
+Select the arm while idle. Stage verifies the active selection, starts detailed
+diagnostics and writes a fresh Git baseline, prompt and stage state. Rebuild and explicitly pin a provider with the `project_config` capability
+before staging. The provider renders exact context, input and output limits in workspace/opencode.json.
+Optional `--merge-mcp` imports only `mcp.servers` from a local JSON file.
+Duplicate and reserved server names fail closed. The source and global provider
+configuration remain unchanged. Use a new directory for `--out` and pass that
+directory to finalize. Always finalize once the agent has settled, including
+after a failed attempt. Delete temporary host project registrations on both
+success and failure, preserving the files on disk.
+
+Finalize seals diagnostics, runs the independent checks and evaluates assertions.
+Read `summary.agentic.passed` in JSON. Successful runs remove workspace and permits.
+Failures preserve them for investigation. Override with `--keep-workspace` or
+`--clean-always`. Summaries, check logs and exported diagnostics remain in the run
+directory. The same options apply to `agentic --run` and `matrix --run`.
+
+```sh
+modelrelay benchmark matrix --presets compact,wide --suites benchmarks/taskboard,benchmarks/rust-wirelog --driver cli
+modelrelay benchmark matrix --presets compact,wide --suites benchmarks/taskboard,benchmarks/rust-wirelog --driver cli --run
+```
+
+Preview validates every arm and suite without writes. Execution runs one cell at
+a time, switches the running daemon only when idle and attempts to restore the
+initial selection on completion, error or Ctrl+C. Verify the daemon if restoration
+fails. Inspect `matrix-summary.json` and `matrix-summary.csv` under the matrix
+directory. Missing measurements stay blank and unfinished cells show NOT RUN.
+Reserve `--skip-relay-check` for offline stub agents without a live relay.
+
+For operator guidance run `modelrelay skills plan --global --benchmark` and then
+`modelrelay skills install --global --benchmark`. Use the same flags for status,
+update, uninstall and rollback. The default target is `~/.agents/skills`.
+`MODELRELAY_GLOBAL_SKILLS_DIR` selects an absolute alternative. To include the
+operator alongside the three project roles use `skills install <project>
+--include-benchmark` or `skills update <project> --include-benchmark`.
 
 ## Calibrate a profile
 

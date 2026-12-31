@@ -6,7 +6,8 @@
 //! 3. `.opencode/skills` project-local skill target directory layout
 use modelrelay_plugin_sdk::provider::{
     ApplyConfigParams, ApplyConfigReply, ConfigLocationReply, ConfigMode, ConfigTarget,
-    ProviderFragmentParams, ProviderPlugin, ProviderRouteSpec, SkillsLayoutReply, serve_provider,
+    ProjectConfigParams, ProjectConfigReply, ProviderFragmentParams, ProviderPlugin,
+    ProviderRouteSpec, SkillsLayoutReply, serve_provider,
 };
 use modelrelay_plugin_sdk::provider::{McpDeliveryMode, McpDeliveryParams};
 use modelrelay_plugin_sdk::settings::{
@@ -192,6 +193,7 @@ impl ProviderPlugin for OpenCodeProvider {
         &[
             "provider",
             "provider_routes",
+            "project_config",
             "mcp_config",
             "skills_layout",
             "settings_schema",
@@ -292,6 +294,47 @@ impl ProviderPlugin for OpenCodeProvider {
         let mut providers = BTreeMap::new();
         providers.insert("modelrelay", build_provider_entry(url, params.routes)?);
         serde_json::to_value(ProviderFragmentDocument { providers }).map_err(|_| "serialize")
+    }
+
+    fn project_config(
+        &self,
+        params: ProjectConfigParams,
+    ) -> Result<ProjectConfigReply, &'static str> {
+        let mut current = params.current_json;
+        if let Some(raw) = params.merge_mcp_json {
+            let extra: Value = serde_json::from_str(&raw).map_err(|_| "invalid MCP JSON")?;
+            let servers = extra
+                .pointer("/mcp/servers")
+                .and_then(Value::as_object)
+                .ok_or("expected mcp.servers object")?;
+            let mut root: Value = serde_json::from_str(current.as_deref().unwrap_or("{}"))
+                .map_err(|_| "invalid workspace JSON")?;
+            let mut node = &mut root;
+            for key in ["mcp", "servers"] {
+                node = node
+                    .as_object_mut()
+                    .ok_or("invalid workspace configuration")?
+                    .entry(key)
+                    .or_insert_with(|| Value::Object(Default::default()));
+            }
+            let target = node.as_object_mut().ok_or("invalid server map")?;
+            for (key, value) in servers {
+                if key == "modelrelay"
+                    || !value.is_object()
+                    || target.insert(key.clone(), value.clone()).is_some()
+                {
+                    return Err("invalid or conflicting MCP server");
+                }
+            }
+            current = Some(
+                serde_json::to_string_pretty(&root)
+                    .map_err(|_| "cannot serialize project configuration")?,
+            );
+        }
+        Ok(ProjectConfigReply {
+            file_name: "opencode.json".into(),
+            desired_json: current,
+        })
     }
 
     fn apply_config(&self, req: ApplyConfigParams) -> Result<ApplyConfigReply, &'static str> {

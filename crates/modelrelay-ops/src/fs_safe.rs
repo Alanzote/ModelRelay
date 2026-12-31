@@ -106,7 +106,7 @@ pub fn check_directory_chain(path: &Path) -> OpsResult<bool> {
     Ok(true)
 }
 
-pub fn read_regular_text(path: &Path, limit: u64) -> OpsResult<Option<Document>> {
+pub fn open_regular_file(path: &Path) -> OpsResult<Option<File>> {
     let metadata = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Ok(m) => m,
@@ -139,6 +139,20 @@ pub fn read_regular_text(path: &Path, limit: u64) -> OpsResult<Option<Document>>
     };
     #[cfg(not(windows))]
     let file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata().map_err(|e| e.to_string())?.nlink() != 1 {
+            return Err(format!("unsafe link {}", path.display()));
+        }
+    }
+    Ok(Some(file))
+}
+
+pub fn read_regular_text(path: &Path, limit: u64) -> OpsResult<Option<Document>> {
+    let Some(file) = open_regular_file(path)? else {
+        return Ok(None);
+    };
     let mut text = String::new();
     file.take(limit + 1)
         .read_to_string(&mut text)

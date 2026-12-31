@@ -6,16 +6,17 @@ use crate::{
     monitor::probe_host_info,
     preflight::check_preflight,
     spec::{BENCH_SCHEMA, BenchMode, EngineMode, WorkloadSuite},
-    store::{RunSummary, new_run_id, prepare_run_dir, write_summary},
+    store::{RunSummary, new_run_id, write_summary},
 };
 use modelrelay_core::control::{self, Diagnostics as DiagOp};
 use modelrelay_ops::{
+    config_mgr::load_operator_config,
     diagnostics_report,
-    fs_safe::{check_directory_chain, digest, read_regular_text},
-    provider::{
-        Action as ProviderAction, Options as ProviderOptions, Target as ProviderTarget,
-        commit as commit_provider, prepare as prepare_provider,
+    fs_safe::{
+        MAX_DOC_BYTES, check_directory_chain, digest, open_project_identity, open_regular_file,
+        read_regular_text, stage_file, valid_id,
     },
+    provider::provider_routes_for_preset,
     skills::{
         Action as SkillsAction, Options as SkillsOptions, commit as commit_skills,
         prepare as prepare_skills,
@@ -117,6 +118,8 @@ pub struct CheckOutcome {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgenticSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     pub suite_id: String,
     pub suite_name: String,
     pub driver: AgenticDriver,
@@ -201,6 +204,19 @@ pub fn load_suite_manifest(path: &Path) -> Result<(PathBuf, AgenticSuiteManifest
     {
         return Err("suite manifest requires non-empty id, template_dir, and prompt_file".into());
     }
+    for rel in [&manifest.template_dir, &manifest.prompt_file] {
+        if Path::new(rel).components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        }) {
+            return Err("suite inputs must remain inside the suite directory".into());
+        }
+    }
+    if manifest.batch_id.as_deref().is_some_and(|id| !valid_id(id)) {
+        return Err("invalid suite batch ID".into());
+    }
     let suite_dir = manifest_path
         .parent()
         .ok_or_else(|| "invalid suite manifest path".to_owned())?
@@ -216,16 +232,111 @@ pub fn load_suite_manifest(path: &Path) -> Result<(PathBuf, AgenticSuiteManifest
     Ok((suite_dir, manifest))
 }
 
-/// Execute an agentic benchmark suite inside an isolated disposable Git workspace.
-pub async fn run_agentic_suite(
-    install_dir: &Path,
-    opts: &AgenticRunOptions,
-    cancel: CancelToken,
-    finish_now: Arc<AtomicBool>,
-    mut on_progress: impl FnMut(AgenticProgress),
-) -> Result<(PathBuf, RunSummary), String> {
-    let (suite_dir, manifest) = load_suite_manifest(&opts.suite_path)?;
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanupPolicy {
+    #[default]
+    KeepOnFail,
+    KeepAlways,
+    CleanAlways,
+}
 
+#[derive(Default, Clone, Debug)]
+pub struct StageOptions {
+    pub suite_path: PathBuf,
+    pub preset: Option<String>,
+    pub merge_mcp: Option<PathBuf>,
+    pub explicit_out: Option<PathBuf>,
+    pub skip_relay_check: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StagedAgenticRun {
+    pub run_id: String,
+    pub run_dir: PathBuf,
+    pub suite_path: PathBuf,
+    pub suite_dir: PathBuf,
+    pub suite_id: String,
+    pub preset: Option<String>,
+    pub workspace_dir: PathBuf,
+    pub permit_dir: PathBuf,
+    pub base_commits: u32,
+    pub started_unix_s: u64,
+    pub active_run_id: Option<String>,
+    pub driver: AgenticDriver,
+    manifest_sha256: String,
+    diagnostics_path: Option<PathBuf>,
+    workspace_id: [u32; 3],
+    permit_id: [u32; 3],
+    #[serde(skip)]
+    rendered_prompt: String,
+    #[serde(skip)]
+    batch_id: Option<String>,
+}
+
+pub(crate) fn fresh_dir(path: &Path) -> Result<PathBuf, String> {
+    let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let parent = path.parent().ok_or("invalid output directory")?;
+    check_directory_chain(parent)?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    check_directory_chain(parent)?;
+    fs::create_dir(&path).map_err(|e| format!("expected new output directory: {e}"))?;
+    Ok(path)
+}
+
+pub(crate) fn unique_id() -> String {
+    format!(
+        "{}-{}",
+        new_run_id(BenchMode::Agentic),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos()
+    )
+}
+
+pub async fn stage_agentic_run(
+    install_dir: &Path,
+    opts: &StageOptions,
+) -> Result<StagedAgenticRun, String> {
+    stage(install_dir, opts, AgenticDriver::Guided).await
+}
+
+pub(crate) async fn verified_status(install: &Path, id: &str) -> Result<control::Status, String> {
+    let status = control::request(id, false)
+        .await
+        .map_err(|_| "cannot verify relay")?;
+    if status.mode == "operator" {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        if install.canonicalize().map_err(|e| e.to_string())?
+            != exe
+                .parent()
+                .ok_or("missing installation")?
+                .canonicalize()
+                .map_err(|e| e.to_string())?
+        {
+            return Err("use the CLI from the active installation".into());
+        }
+    }
+    Ok(status)
+}
+
+async fn stage(
+    install_dir: &Path,
+    opts: &StageOptions,
+    driver: AgenticDriver,
+) -> Result<StagedAgenticRun, String> {
+    let suite_path = std::path::absolute(&opts.suite_path).map_err(|e| e.to_string())?;
+    let (suite_dir, manifest) = load_suite_manifest(&suite_path)?;
+
+    check_directory_chain(&suite_dir)?;
+    check_directory_chain(
+        suite_dir
+            .join(&manifest.prompt_file)
+            .parent()
+            .ok_or("invalid prompt path")?,
+    )?;
+    let mut preset = opts.preset.clone();
+    let mut relay_url = "http://127.0.0.1:1236/v1".to_owned();
     let active_run_id = if opts.skip_relay_check {
         None
     } else {
@@ -240,11 +351,36 @@ pub async fn run_agentic_suite(
                 .join(" | ");
             return Err(format!("Agentic preflight failed: {msg}"));
         }
-        control::runs().ok().and_then(|v| v.into_iter().next())
+        let ids = control::runs().map_err(|_| "cannot identify relay")?;
+        let [id] = ids.as_slice() else {
+            return Err("expected exactly one active relay".into());
+        };
+        let status = verified_status(install_dir, id).await?;
+        if preset.is_some() && preset != status.active_preset {
+            return Err("requested preset is not active; select it before staging".into());
+        }
+        if !status.listener.ip().is_loopback() {
+            return Err("expected a loopback listener".into());
+        }
+        relay_url = format!("http://{}/v1", status.listener);
+        preset = status.active_preset;
+        Some(id.clone())
     };
 
-    let run_id = new_run_id(BenchMode::Agentic);
-    let run_dir = prepare_run_dir(install_dir, opts.explicit_out.as_deref(), &run_id)?;
+    let run_id = unique_id();
+    let output = opts
+        .explicit_out
+        .clone()
+        .unwrap_or_else(|| install_dir.join("benchmarks").join(&run_id));
+    let template_dir = suite_dir.join(&manifest.template_dir);
+    check_directory_chain(&template_dir)?;
+    if std::path::absolute(&output)
+        .map_err(|e| e.to_string())?
+        .starts_with(&template_dir)
+    {
+        return Err("output inside template".into());
+    }
+    let run_dir = fresh_dir(&output)?;
     let workspace_dir = run_dir.join("workspace");
     let permit_dir = run_dir.join("permits");
     fs::create_dir_all(&workspace_dir)
@@ -252,7 +388,6 @@ pub async fn run_agentic_suite(
     fs::create_dir_all(&permit_dir).map_err(|e| format!("failed to create permit dir: {e}"))?;
     check_directory_chain(&workspace_dir)?;
 
-    let template_dir = suite_dir.join(&manifest.template_dir);
     copy_dir_safe(&template_dir, &workspace_dir)?;
 
     run_git(&workspace_dir, &["init", "-b", "main"])?;
@@ -266,35 +401,30 @@ pub async fn run_agentic_suite(
         let s_opts = SkillsOptions {
             project: workspace_dir.clone(),
             binding: Some(binding.clone()),
-            provider: Some("opencode".into()),
+            provider: None,
             plugins_dir: Some(plugins_dir.clone()),
-            installation_dir: Some(install_dir.to_path_buf()),
+            installation_dir: Some(run_dir.clone()),
         };
-        if let Ok(prep) = prepare_skills(SkillsAction::Install, &s_opts) {
-            let _ = commit_skills(prep);
-        }
+        commit_skills(prepare_skills(SkillsAction::Install, &s_opts)?)?;
     }
-
-    if manifest.install_local_opencode_mcp && plugins_dir.join("pins.json").is_file() {
-        let p_opts = ProviderOptions {
-            plugin: "opencode".into(),
-            target: ProviderTarget::Mcp,
-            config: Some(workspace_dir.join("opencode.json")),
-            relay_url: "http://127.0.0.1:1236/v1".into(),
-            mcp_role: None,
-            plugins_dir: Some(plugins_dir.clone()),
-            installation_dir: Some(install_dir.to_path_buf()),
-            modelrelay_exe: None,
-        };
-        if let Ok(prep) = prepare_provider(ProviderAction::Install, &p_opts) {
-            let _ = commit_provider(prep);
-        }
-    }
+    configure_workspace(
+        install_dir,
+        &workspace_dir,
+        preset.as_deref(),
+        manifest.install_local_opencode_mcp,
+        opts.merge_mcp.as_deref(),
+        relay_url,
+    )?;
 
     run_git(&workspace_dir, &["add", "-A"])?;
     run_git(
         &workspace_dir,
-        &["commit", "-m", "Initial agentic benchmark baseline"],
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Initial agentic benchmark baseline",
+        ],
     )?;
     let base_commits = git_commit_count(&workspace_dir)?;
 
@@ -306,10 +436,117 @@ pub async fn run_agentic_suite(
         .replace("{{permit_dir}}", &permit_dir.display().to_string())
         .replace("{{version}}", modelrelay_core::version::VERSION);
 
-    if let Some(rid) = &active_run_id {
-        let _ = control::diagnostics(rid, DiagOp::Detailed).await;
+    stage_file(
+        &run_dir.join("rendered-prompt.md"),
+        rendered_prompt.as_bytes(),
+    )?;
+    let mut state = StagedAgenticRun {
+        workspace_id: open_project_identity(&workspace_dir)?.0,
+        permit_id: open_project_identity(&permit_dir)?.0,
+        diagnostics_path: None,
+        rendered_prompt,
+        batch_id: manifest.batch_id.clone(),
+        run_id,
+        run_dir,
+        suite_path,
+        suite_dir,
+        suite_id: manifest.id.clone(),
+        preset,
+        workspace_dir,
+        permit_dir,
+        base_commits,
+        started_unix_s: unix_time(),
+        active_run_id,
+        driver,
+        manifest_sha256: manifest_hash(&manifest)?,
+    };
+    let path = state.run_dir.join("stage-state.json");
+    if let Some(id) = &state.active_run_id {
+        let status = control::diagnostics(id, DiagOp::Detailed)
+            .await
+            .map_err(|_| "cannot start detailed diagnostics")?;
+        match wait_for_phase(id, status, "recording")
+            .await
+            .and_then(|s| diagnostics_path(&s.diagnostics).map(Path::to_path_buf))
+        {
+            Ok(path) => state.diagnostics_path = Some(path),
+            Err(e) => {
+                let _ = control::diagnostics(id, DiagOp::Stop).await;
+                return Err(e);
+            }
+        }
     }
+    let saved = serde_json::to_vec_pretty(&state)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| stage_file(&path, &bytes));
+    if let Err(e) = saved {
+        if let Some(id) = &state.active_run_id {
+            let _ = control::diagnostics(id, DiagOp::Stop).await;
+        }
+        return Err(e);
+    }
+    Ok(state)
+}
 
+fn unix_time() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn manifest_hash(m: &AgenticSuiteManifest) -> Result<String, String> {
+    digest(&serde_json::to_vec(m).map_err(|e| e.to_string())?)
+}
+
+/// Execute an agentic benchmark suite inside an isolated disposable Git workspace.
+pub async fn run_agentic_suite(
+    install_dir: &Path,
+    opts: &AgenticRunOptions,
+    cancel: CancelToken,
+    finish_now: Arc<AtomicBool>,
+    on_progress: impl FnMut(AgenticProgress),
+) -> Result<(PathBuf, RunSummary), String> {
+    let stage_opts = StageOptions {
+        suite_path: opts.suite_path.clone(),
+        explicit_out: opts.explicit_out.clone(),
+        skip_relay_check: opts.skip_relay_check,
+        ..Default::default()
+    };
+    let cleanup = if opts.keep_workspace {
+        CleanupPolicy::KeepAlways
+    } else {
+        CleanupPolicy::KeepOnFail
+    };
+    run_configured_suite(
+        install_dir,
+        opts,
+        &stage_opts,
+        cleanup,
+        cancel,
+        finish_now,
+        on_progress,
+    )
+    .await
+}
+
+pub async fn run_configured_suite(
+    install_dir: &Path,
+    opts: &AgenticRunOptions,
+    stage_opts: &StageOptions,
+    cleanup: CleanupPolicy,
+    cancel: CancelToken,
+    finish_now: Arc<AtomicBool>,
+    mut on_progress: impl FnMut(AgenticProgress),
+) -> Result<(PathBuf, RunSummary), String> {
+    let staged = stage(install_dir, stage_opts, opts.driver).await?;
+    let StagedAgenticRun {
+        run_id,
+        workspace_dir,
+        permit_dir,
+        run_dir,
+        ..
+    } = staged;
+    let rendered_prompt = staged.rendered_prompt;
     on_progress(AgenticProgress {
         run_id: run_id.clone(),
         stage: match opts.driver {
@@ -323,12 +560,8 @@ pub async fn run_agentic_suite(
     });
 
     let started = Instant::now();
-    let created_unix_s = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+
     let mut failures = Vec::new();
-    let batch_store_file = batch_current_json_path(&workspace_dir);
 
     match opts.driver {
         AgenticDriver::Guided => {
@@ -337,7 +570,7 @@ pub async fn run_agentic_suite(
                 if cancel.is_cancelled() || finish_now.load(Ordering::Relaxed) {
                     break;
                 }
-                let state = read_batch_state(&batch_store_file);
+                let state = read_batch_state(&workspace_dir, staged.batch_id.as_deref());
                 if let Some(st) = &state {
                     on_progress(AgenticProgress {
                         run_id: run_id.clone(),
@@ -372,9 +605,19 @@ pub async fn run_agentic_suite(
                 use std::os::windows::process::CommandExt;
                 cmd.creation_flags(0x0800_0000);
             }
-            let mut child = cmd
-                .spawn()
-                .map_err(|e| format!("failed to spawn `{bin}` for agentic run: {e}"))?;
+            let mut child = match cmd.spawn() {
+                Ok(child) => child,
+                Err(e) => {
+                    return finalize_agentic_run(
+                        install_dir,
+                        &run_dir,
+                        cleanup,
+                        vec![format!("agent launch failed: {e}")],
+                        cancel.is_cancelled(),
+                    )
+                    .await;
+                }
+            };
             let deadline = started + Duration::from_secs(opts.timeout_s.max(10));
             loop {
                 if cancel.is_cancelled() {
@@ -408,29 +651,80 @@ pub async fn run_agentic_suite(
         }
     }
 
-    let duration_s = round2(started.elapsed().as_secs_f64());
+    finalize_agentic_run(
+        install_dir,
+        &run_dir,
+        cleanup,
+        failures,
+        cancel.is_cancelled(),
+    )
+    .await
+}
 
-    // Seal & analyze diagnostics if relay was active.
-    let diag_report = if let Some(rid) = &active_run_id {
-        let _ = control::diagnostics(rid, DiagOp::Stop).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let _ = control::diagnostics(rid, DiagOp::Export).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        control::diagnostics(rid, DiagOp::Status)
-            .await
-            .ok()
-            .and_then(|s| extract_export_path(&s.diagnostics))
-            .and_then(|p| diagnostics_report::analyze_file(&p).ok())
+pub async fn finalize_agentic_run(
+    install_dir: &Path,
+    run_id_or_dir: impl AsRef<Path>,
+    cleanup: CleanupPolicy,
+    mut failures: Vec<String>,
+    cancelled: bool,
+) -> Result<(PathBuf, RunSummary), String> {
+    let reference = run_id_or_dir.as_ref();
+    let dir = if reference.components().count() == 1
+        && reference.to_string_lossy().starts_with("agentic-")
+    {
+        install_dir.join("benchmarks").join(reference)
+    } else {
+        reference.to_owned()
+    };
+    let run_dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
+    check_directory_chain(&run_dir)?;
+    let lock =
+        open_regular_file(&run_dir.join("stage-state.json"))?.ok_or("missing stage-state.json")?;
+    lock.try_lock().map_err(|_| "finalization in progress")?;
+    if lock.metadata().map_err(|e| e.to_string())?.len() > MAX_DOC_BYTES {
+        return Err("oversized stage state".into());
+    }
+    let state: StagedAgenticRun = serde_json::from_reader(&lock).map_err(|e| e.to_string())?;
+    let workspace_dir = run_dir.join("workspace");
+    let permit_dir = run_dir.join("permits");
+    if run_dir != state.run_dir
+        || workspace_dir != state.workspace_dir
+        || permit_dir != state.permit_dir
+        || !valid_id(&state.run_id)
+        || run_dir.join("summary.json").exists()
+    {
+        return Err("invalid or already finalized stage".into());
+    }
+    let created_unix_s = state.started_unix_s;
+    let duration_s = unix_time().saturating_sub(created_unix_s) as f64;
+    let run_id = state.run_id.clone();
+    let base_commits = state.base_commits;
+    let diag_report = if let Some(id) = &state.active_run_id {
+        match export_diagnostics(install_dir, id, &state).await {
+            Ok(report) => Some(report),
+            Err(e) => {
+                failures.push(e);
+                None
+            }
+        }
     } else {
         None
     };
-
+    let (suite_dir, manifest) = load_suite_manifest(&state.suite_path)?;
+    if manifest_hash(&manifest)? != state.manifest_sha256
+        || suite_dir != state.suite_dir
+        || manifest.id != state.suite_id
+    {
+        return Err("suite changed since staging".into());
+    }
+    verify_directories(&state)?;
     // Run independent verification checks inside the staged disposable workspace.
     // Supports `{{suite_dir}}` and `{{dest}}` placeholders in `args` so suites can
     // invoke hidden oracle verifiers stored outside `template/`.
     let abs_suite_dir = clean_abs_path(&suite_dir);
     let abs_workspace_dir = clean_abs_path(&workspace_dir);
     let mut check_outcomes = Vec::new();
+    let mut log_names = std::collections::BTreeSet::new();
     for chk in &manifest.checks {
         let c_start = Instant::now();
         let expanded_args = expand_check_args(&chk.args, &abs_suite_dir, &abs_workspace_dir);
@@ -447,19 +741,35 @@ pub async fn run_agentic_suite(
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000);
         }
-        let outcome = match cmd.status() {
-            Ok(st) => CheckOutcome {
-                name: chk.name.clone(),
-                passed: st.success(),
-                exit_code: st.code(),
-                duration_s: round2(c_start.elapsed().as_secs_f64()),
-            },
-            Err(_) => CheckOutcome {
-                name: chk.name.clone(),
-                passed: false,
-                exit_code: None,
-                duration_s: round2(c_start.elapsed().as_secs_f64()),
-            },
+        let safe: String = chk
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(100)
+            .collect();
+        let mut name = safe.clone();
+        let mut suffix = 1;
+        while !log_names.insert(name.to_ascii_lowercase()) {
+            suffix += 1;
+            name = format!("{safe}-{suffix}");
+        }
+        let log = run_dir.join(format!("check-{name}.log"));
+        let result = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(log)
+            .and_then(|file| cmd.stdout(file.try_clone()?).stderr(file).status());
+        let outcome = CheckOutcome {
+            name: chk.name.clone(),
+            passed: result.as_ref().is_ok_and(|s| s.success()),
+            exit_code: result.ok().and_then(|s| s.code()),
+            duration_s: round2(c_start.elapsed().as_secs_f64()),
         };
         if !outcome.passed {
             failures.push(format!("check `{}` failed", outcome.name));
@@ -472,7 +782,7 @@ pub async fn run_agentic_suite(
     let git_clean = git_is_clean(&workspace_dir).unwrap_or(false);
     let zero_worktrees = git_worktree_count(&workspace_dir).unwrap_or(2) <= 1;
     let zero_permits = dir_is_empty(&permit_dir);
-    let batch_state = read_batch_state(&batch_store_file);
+    let batch_state = read_batch_state(&workspace_dir, manifest.batch_id.as_deref());
 
     if manifest.assertions.require_clean_git && !git_clean {
         failures.push("workspace git tree is not clean".into());
@@ -496,11 +806,12 @@ pub async fn run_agentic_suite(
         ));
     }
 
-    let passed = !cancel.is_cancelled() && failures.is_empty();
+    let passed = !cancelled && failures.is_empty();
     let agentic = AgenticSummary {
         suite_id: manifest.id.clone(),
         suite_name: manifest.name.clone(),
-        driver: opts.driver,
+        preset: state.preset.clone(),
+        driver: state.driver,
         passed,
         duration_s,
         commits_added,
@@ -523,11 +834,7 @@ pub async fn run_agentic_suite(
             .and_then(|h| h.vram_peak_mib),
     };
 
-    let plan_hash = digest(
-        serde_json::to_string(&manifest)
-            .unwrap_or_default()
-            .as_bytes(),
-    )?;
+    let plan_hash = state.manifest_sha256.clone();
     let summary = RunSummary {
         schema: BENCH_SCHEMA,
         run_id: run_id.clone(),
@@ -537,8 +844,8 @@ pub async fn run_agentic_suite(
         engine: EngineMode::BackendLifecycle,
         suite: WorkloadSuite::Single,
         plan_sha256: plan_hash,
-        completed: !cancel.is_cancelled(),
-        cancelled: cancel.is_cancelled(),
+        completed: !cancelled,
+        cancelled,
         duration_s,
         host: probe_host_info(0),
         candidates: Vec::new(),
@@ -546,15 +853,241 @@ pub async fn run_agentic_suite(
     };
     write_summary(&run_dir, &summary)?;
 
-    if !opts.keep_workspace {
-        let _ = fs::remove_dir_all(&workspace_dir);
-        let _ = fs::remove_dir_all(&permit_dir);
+    if cleanup == CleanupPolicy::CleanAlways || cleanup == CleanupPolicy::KeepOnFail && passed {
+        verify_directories(&state)?;
+        for dir in [&workspace_dir, &permit_dir] {
+            check_directory_chain(dir)?;
+            if let Err(err) = remove_disposable_dir_with_retry(dir) {
+                eprintln!(
+                    "warning: unable to remove disposable directory {} ({err}); remove it once external handles close",
+                    dir.display()
+                );
+            }
+        }
     }
-
     Ok((run_dir, summary))
 }
 
+fn clear_readonly_recursive(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    let mut perms = meta.permissions();
+    if perms.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = fs::set_permissions(path, perms);
+    }
+    if meta.is_dir()
+        && let Ok(entries) = fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            clear_readonly_recursive(&entry.path());
+        }
+    }
+}
+
+fn remove_disposable_dir_with_retry(dir: &Path) -> std::io::Result<()> {
+    clear_readonly_recursive(dir);
+    let backoffs_ms = [0u64, 100, 250, 500, 800];
+    let mut last_err = None;
+    for delay in backoffs_ms {
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+            clear_readonly_recursive(dir);
+        }
+        match fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("cleanup failed")))
+}
+
+fn configure_workspace(
+    install: &Path,
+    workspace: &Path,
+    preset: Option<&str>,
+    mcp: bool,
+    merge: Option<&Path>,
+    relay_url: String,
+) -> Result<(), String> {
+    use modelrelay_core::plugin_host::{PluginClient, sole_plugin_with_capability};
+    use modelrelay_plugin_sdk::provider::{
+        ApplyConfigParams, ApplyConfigReply, ConfigMode, ConfigTarget,
+    };
+    use modelrelay_plugin_sdk::provider::{ProjectConfigParams, ProjectConfigReply};
+    let routes =
+        match load_operator_config(&std::path::absolute(install).map_err(|e| e.to_string())?)? {
+            Some(cfg) => provider_routes_for_preset(&cfg.relay, preset)?,
+            None if preset.is_some() => return Err("preset requires operator configuration".into()),
+            None => vec![],
+        };
+    if preset.is_some() && routes.is_empty() {
+        return Err("empty preset routes".into());
+    }
+    if !mcp && routes.is_empty() && merge.is_none() {
+        return Ok(());
+    }
+    let plugins = install.join("plugins");
+    let id = sole_plugin_with_capability(&plugins, "project_config")
+        .map_err(|_| "expected one pinned project configuration provider")?;
+    let mut caps = vec!["project_config"];
+    if mcp {
+        caps.push("mcp_config")
+    }
+    if !routes.is_empty() {
+        caps.push("provider_routes")
+    }
+    let mut client = PluginClient::start_integration(&plugins, &id, &caps)
+        .map_err(|_| "cannot verify project provider plugin")?;
+    let layout: ProjectConfigReply = client
+        .call_typed("project_config", ProjectConfigParams::default())
+        .map_err(|_| "cannot determine project configuration layout")?;
+    if !modelrelay_ops::fs_safe::safe_rel_path(&layout.file_name)
+        || layout.file_name.contains(['/', '\\'])
+        || layout.file_name.eq_ignore_ascii_case(".git")
+    {
+        return Err("unsafe project configuration path".into());
+    }
+    let path = workspace.join(&layout.file_name);
+    let mut current = read_regular_text(&path, MAX_DOC_BYTES)?.map(|d| d.text);
+    if let Some(source) = merge {
+        let source = std::path::absolute(source).map_err(|e| e.to_string())?;
+        check_directory_chain(source.parent().ok_or("invalid merge path")?)?;
+        let doc = read_regular_text(&source, MAX_DOC_BYTES)?.ok_or("missing MCP file")?;
+        let reply: ProjectConfigReply = client
+            .call_typed(
+                "project_config",
+                ProjectConfigParams {
+                    current_json: current,
+                    merge_mcp_json: Some(doc.text),
+                },
+            )
+            .map_err(|_| "provider rejected MCP merge")?;
+        if reply.file_name != layout.file_name || reply.desired_json.is_none() {
+            return Err("invalid project merge response".into());
+        }
+        current = reply.desired_json;
+    }
+    if mcp || !routes.is_empty() {
+        let target = match (mcp, routes.is_empty()) {
+            (true, true) => ConfigTarget::Mcp,
+            (true, false) => ConfigTarget::All,
+            _ => ConfigTarget::Provider,
+        };
+        let exe = install.join(format!("modelrelay{}", std::env::consts::EXE_SUFFIX));
+        let reply: ApplyConfigReply = client
+            .call_typed(
+                "apply_config",
+                ApplyConfigParams {
+                    mode: ConfigMode::Install,
+                    target,
+                    current_json: current,
+                    routes: (!routes.is_empty()).then_some(routes),
+                    relay_url: Some(relay_url),
+                    modelrelay_exe: Some(clean_abs_path(&exe)),
+                    mcp_role: None,
+                },
+            )
+            .map_err(|_| "provider rejected workspace configuration")?;
+        current = Some(reply.desired_json);
+    }
+    if let Some(text) = current {
+        let tmp = workspace.join(".bench-config.tmp");
+        stage_file(&tmp, text.as_bytes())?;
+        fs::rename(tmp, path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn verify_directories(state: &StagedAgenticRun) -> Result<(), String> {
+    for (dir, id) in [
+        (&state.workspace_dir, state.workspace_id),
+        (&state.permit_dir, state.permit_id),
+    ] {
+        if !check_directory_chain(dir)? || open_project_identity(dir)?.0 != id {
+            return Err("staged directory missing or replaced".into());
+        }
+    }
+    Ok(())
+}
+
+fn diagnostics_path(line: &str) -> Result<&Path, String> {
+    line.match_indices(' ')
+        .map(|(i, _)| Path::new(&line[i + 1..]))
+        .find(|p| p.is_absolute())
+        .ok_or_else(|| "missing diagnostic path".into())
+}
+
+async fn wait_for_phase(
+    id: &str,
+    mut status: control::Status,
+    phase: &str,
+) -> Result<control::Status, String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !status.diagnostics.starts_with(phase) {
+        if Instant::now() >= deadline
+            || status.diagnostics.starts_with("failed")
+            || status.diagnostics.starts_with("export_failed")
+        {
+            return Err("diagnostics failed or timed out".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        status = control::diagnostics(id, DiagOp::Status)
+            .await
+            .map_err(|_| "diagnostics unavailable")?;
+    }
+    Ok(status)
+}
+
+async fn export_diagnostics(
+    install: &Path,
+    id: &str,
+    state: &StagedAgenticRun,
+) -> Result<diagnostics_report::Report, String> {
+    let current = verified_status(install, id).await?;
+    let expected = state
+        .diagnostics_path
+        .as_ref()
+        .ok_or("missing staged diagnostic session")?;
+    if !current.diagnostics.starts_with("recording detailed ")
+        || diagnostics_path(&current.diagnostics)? != expected
+    {
+        return Err("diagnostic session changed since staging".into());
+    }
+    let mut status = current;
+    for (op, phase) in [(DiagOp::Stop, "stopped"), (DiagOp::Export, "exported")] {
+        let next = control::diagnostics(id, op)
+            .await
+            .map_err(|_| "diagnostics command rejected")?;
+        status = wait_for_phase(id, next, phase).await?;
+    }
+    let src = diagnostics_path(&status.diagnostics)?;
+    if src != expected.with_extension("export.jsonl") {
+        return Err("unexpected diagnostics export".into());
+    }
+    let dst = state.run_dir.join("diagnostics.export.jsonl");
+    copy_regular(src, &dst)?;
+    if status.active_preset != state.preset {
+        return Err("active preset changed during benchmark".into());
+    }
+    diagnostics_report::analyze_file(&dst)
+}
+
+fn copy_regular(src: &Path, dst: &Path) -> Result<(), String> {
+    let mut input = open_regular_file(src)?.ok_or("missing source file")?;
+    let mut out = fs::File::create_new(dst).map_err(|e| e.to_string())?;
+    std::io::copy(&mut input, &mut out).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn copy_dir_safe(src: &Path, dst: &Path) -> Result<(), String> {
+    check_directory_chain(src)?;
     fs::create_dir_all(dst).map_err(|e| format!("failed creating {}: {e}", dst.display()))?;
     for entry in fs::read_dir(src).map_err(|e| format!("failed reading {}: {e}", src.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -563,11 +1096,15 @@ fn copy_dir_safe(src: &Path, dst: &Path) -> Result<(), String> {
         if meta.file_type().is_symlink() {
             return Err(format!("refusing to copy symlink {}", sp.display()));
         }
+        if entry.file_name().eq_ignore_ascii_case(".git") {
+            return Err("template contains git metadata".into());
+        }
         let dp = dst.join(entry.file_name());
         if meta.is_dir() {
             copy_dir_safe(&sp, &dp)?;
         } else if meta.is_file() {
-            fs::copy(&sp, &dp).map_err(|e| format!("failed copying {}: {e}", sp.display()))?;
+            copy_regular(&sp, &dp)?;
+            fs::set_permissions(&dp, meta.permissions()).map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -617,43 +1154,53 @@ fn git_worktree_count(cwd: &Path) -> Result<usize, String> {
 fn dir_is_empty(dir: &Path) -> bool {
     fs::read_dir(dir)
         .map(|mut rd| rd.next().is_none())
-        .unwrap_or(true)
+        .unwrap_or(false)
 }
 
-fn batch_current_json_path(workspace_dir: &Path) -> PathBuf {
-    let canon = fs::canonicalize(workspace_dir).unwrap_or_else(|_| workspace_dir.to_path_buf());
-    let mut norm = canon.to_string_lossy().into_owned();
-    if let Some(stripped) = norm.strip_prefix(r"\\?\") {
-        norm = stripped.to_owned();
+fn read_batch_state(workspace: &Path, id: Option<&str>) -> Option<String> {
+    let (root, dir) = modelrelay_mcp::store::store_dir_in(workspace).ok()?;
+    if !check_directory_chain(&dir).ok()? || dir.join("pending.json").try_exists().ok()? {
+        return None;
     }
-    #[cfg(windows)]
-    let norm = norm.to_ascii_lowercase();
-    let key = digest(norm.as_bytes()).unwrap_or_default();
-    let home = std::env::var_os("MODELRELAY_AGENT_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::var_os("LOCALAPPDATA")
-                .or_else(|| std::env::var_os("XDG_DATA_HOME"))
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir)
-                .join("ModelRelay")
-                .join("batches")
-        });
-    home.join(key).join("current.json")
-}
-
-fn read_batch_state(path: &Path) -> Option<String> {
-    let raw = fs::read_to_string(path).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    val.get("state")
-        .and_then(serde_json::Value::as_str)
-        .map(ToOwned::to_owned)
-}
-
-fn extract_export_path(status_line: &str) -> Option<PathBuf> {
-    let token = status_line.split_whitespace().last()?;
-    let p = PathBuf::from(token);
-    p.is_file().then_some(p)
+    let mut files = vec![dir.join("current.json")];
+    if let Some(id) = id {
+        if !valid_id(id) {
+            return None;
+        }
+        files.push(dir.join(format!("batch-{id}.json")));
+    }
+    for path in files {
+        let Some(doc) = read_regular_text(&path, 32 * 1024 * 1024).ok()? else {
+            continue;
+        };
+        if let Ok(state) = modelrelay_mcp::store::decode_state(&root, doc.text.as_bytes()) {
+            if id.is_some_and(|i| i != state.plan.batch) {
+                continue;
+            }
+            return Some(
+                if state.closed {
+                    if state.acceptance.is_some() {
+                        "accepted"
+                    } else {
+                        "abandoned"
+                    }
+                } else if state.blocked {
+                    "blocked"
+                } else {
+                    "active"
+                }
+                .into(),
+            );
+        }
+        #[derive(Deserialize)]
+        struct Legacy {
+            state: String,
+        }
+        return serde_json::from_str::<Legacy>(&doc.text)
+            .ok()
+            .map(|v| v.state);
+    }
+    None
 }
 
 fn clean_abs_path(path: &Path) -> String {
@@ -680,6 +1227,133 @@ fn round2(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture() -> PathBuf {
+        let root = std::env::temp_dir().join(unique_id());
+        fs::create_dir_all(root.join("template")).unwrap();
+        fs::write(root.join("prompt.md"), "work in {{dest}}").unwrap();
+        fs::write(root.join("benchmark-suite.json"),r#"{"schema":1,"id":"sample","name":"Sample","template_dir":"template","prompt_file":"prompt.md","checks":[{"name":"git check","program":"git","args":["status"]}],"assertions":{"require_batch_accepted":false,"min_commits_added":0}}"#).unwrap();
+        root
+    }
+
+    #[test]
+    fn default_retention_depends_on_result() {
+        let root = fixture();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for fail in [false, true] {
+                let staged = stage_agentic_run(
+                    &root,
+                    &StageOptions {
+                        suite_path: root.clone(),
+                        skip_relay_check: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+                if fail {
+                    fs::write(staged.workspace_dir.join("dirty"), "change").unwrap();
+                }
+                let (dir, summary) = finalize_agentic_run(
+                    &root,
+                    staged.run_id,
+                    CleanupPolicy::default(),
+                    vec![],
+                    false,
+                )
+                .await
+                .unwrap();
+                assert_eq!(summary.agentic.unwrap().passed, !fail);
+                assert_eq!(staged.workspace_dir.exists(), fail);
+                assert_eq!(staged.permit_dir.exists(), fail);
+                assert!(dir.join("check-git_check.log").is_file());
+            }
+        });
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn observes_verified_current_and_archived_batches() {
+        use modelrelay_mcp::{
+            contract::{Approval, Plan, State},
+            engine::digest_in,
+            store::open_in,
+        };
+        let root = fixture();
+        run_git(&root, &["init", "-b", "main"]).unwrap();
+        let store = open_in(&root).unwrap();
+        let plan = Plan {
+            schema: 1,
+            batch: "B1".into(),
+            baseline: String::new(),
+            tasks: vec![],
+            protected: vec![],
+        };
+        let mut state = State {
+            binding: digest_in(&root, &plan).unwrap(),
+            plan,
+            started: 1,
+            cursor: 0,
+            records: vec![],
+            base: Default::default(),
+            blocked: false,
+            closed: false,
+            partial_acceptance: false,
+            acceptance: None,
+            head: String::new(),
+            head_base: None,
+            amendments: vec![],
+            prefer_direct: false,
+        };
+        for (blocked, closed, accepted, label) in [
+            (false, false, false, "active"),
+            (true, false, false, "blocked"),
+            (false, true, false, "abandoned"),
+            (false, true, true, "accepted"),
+        ] {
+            state.blocked = blocked;
+            state.closed = closed;
+            state.acceptance = accepted.then(|| Approval {
+                batch: "B1".into(),
+                native_settled: true,
+                pending: 0,
+                scope_reviewed: true,
+                checks_passed: true,
+                reason: "done".into(),
+            });
+            store.save(&state).unwrap();
+            assert_eq!(read_batch_state(&root, Some("B1")).as_deref(), Some(label));
+            assert_eq!(read_batch_state(&root, Some("B2")), None);
+        }
+        store.archive(&state).unwrap();
+        let dir = store.dir.clone();
+        drop(store);
+        fs::remove_file(dir.join("current.json")).unwrap();
+        assert_eq!(
+            read_batch_state(&root, Some("B1")).as_deref(),
+            Some("accepted")
+        );
+        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remove_disposable_dir_clears_readonly_files() {
+        let root = fixture();
+        let nested = root.join("git_like").join("objects");
+        fs::create_dir_all(&nested).unwrap();
+        let ro_file = nested.join("pack");
+        fs::write(&ro_file, b"readonly").unwrap();
+        let mut perms = fs::metadata(&ro_file).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&ro_file, perms).unwrap();
+        remove_disposable_dir_with_retry(&root).unwrap();
+        assert!(!root.exists());
+    }
 
     #[test]
     fn expands_suite_and_workspace_placeholders_in_check_args() {

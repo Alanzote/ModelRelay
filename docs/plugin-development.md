@@ -244,3 +244,12 @@ Before publishing a plugin, verify that it upholds ModelRelay's fail-closed cont
 - **Never leak prompts, responses, credentials, or raw backend secrets** in `detail` strings or stderr output. Keep `detail` messages short, printable ASCII, and actionable.
 - **Fail closed on unknown fields, drift, or invalid state.** Use `#[serde(deny_unknown_fields)]` on incoming parameter structs and reject ambiguous states rather than guessing.
 - **Respect loopback-by-default.** Reject non-loopback backend endpoints unless `allow_remote_backend` is explicitly `true`.
+
+### Disposable project configuration
+
+A pinned provider advertising `project_config` implements the SDK's
+`ProviderPlugin::project_config`. Empty parameters return a single project
+filename. With `current_json` and `merge_mcp_json`, return the merged document
+for that same filename, rejecting conflicts and keeping unrelated configuration.
+Do not access user files. The host confines writes to the staged workspace and
+uses `apply_config` for provider routes and local relay registration.

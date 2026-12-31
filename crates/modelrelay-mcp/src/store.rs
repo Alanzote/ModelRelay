@@ -128,7 +128,7 @@ fn store_dir_for_root(root: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn store_dir_in(project: &Path) -> Result<(PathBuf, PathBuf)> {
+pub fn store_dir_in(project: &Path) -> Result<(PathBuf, PathBuf)> {
     let (main_repo, _) = resolve_git_roots(project)?;
     let dir = store_dir_for_root(&main_repo)?;
     Ok((main_repo, dir))
@@ -215,15 +215,20 @@ fn load_from(project: &Path, dir: &Path) -> Result<Option<State>> {
     if !io(p.try_exists())? {
         return Ok(None);
     }
+    decode_state(project, &io(fs::read(p))?).map(Some)
+}
+
+/// Verify both current and archived batch tuples against their project.
+pub fn decode_state(project: &Path, bytes: &[u8]) -> Result<State> {
     let (checksum, s): (String, State) =
-        serde_json::from_slice(&io(fs::read(p))?).map_err(|_| "corrupt_state")?;
+        serde_json::from_slice(bytes).map_err(|_| "corrupt_state")?;
     require(
         checksum == digest_in(project, &s)?
             && s.plan.schema == SCHEMA
             && s.binding == digest_in(project, &s.plan)?,
         "binding",
     )?;
-    Ok(Some(s))
+    Ok(s)
 }
 
 pub fn peek_in(project: &Path) -> Result<(PathBuf, Option<State>)> {
